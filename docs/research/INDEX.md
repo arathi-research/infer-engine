@@ -1,0 +1,69 @@
+# Qwen4 research results
+
+[Harnesses and tests](../../research/qwen4/README.md) · [Storage map](../../research/README.md) · [Qualified presets](../qualified/presets.md)
+
+**Decision: keep `qwen4-256k` on the adaptive Dec 7 draft.** The combined CUDA changes improve long-context decode, but the adaptive build did not reproduce the original answers. The measurements below are experiments, not advertised picker speeds.
+
+**Planned, not measured:** [Native checkpoint and CUDA replay](native-replay.md). The first diagnostic separates prefill segmentation from immediate restore before changing memory placement or agent scheduling.
+
+## Tracked epochs
+
+[How to run an epoch](../../research/README.md#one-issue-and-one-pr-per-epoch) · [GitHub issue queue](https://github.com/arathi-research/infer-engine/issues?q=is%3Aissue+label%3Aepoch)
+
+| Epoch | Decision |
+| --- | --- |
+| [1 · Request-local draft acceptance](epochs/1.md) | Retain production; no improvement over the existing optimized build |
+| [3 · Adaptive expert exchange cap](epochs/3.md) | Retain 96; neither cap constrained the six long coding replies |
+| [5 · Single-writer split QSA digit selection](epochs/5.md) | Retain production; faster top-k did not improve 240K coding latency |
+| [7 · K8V4 attention query reuse](epochs/7.md) | Retain production; four-cell reuse sped up attention, not coding replies |
+| [9 · Explicit example tracing](epochs/9.md) | Keep the original prompt; no extra solves and nine lost shipping checks |
+| [11 · Bounded example generation](epochs/11.md) | Passed offline only; 35/36 assisted vs 6/36 raw across repeated tasks, one wrong function remained |
+| [13 · Selective Wave164 verification](epochs/13.md) | Retain stock; 11.1% lower median latency at 240K, but answers diverged and only one of six tasks was fully solved across all arms |
+| [14 · Deterministic repository repairs](epochs/14.md) | Retain stock; one of two selective runs cleared uncertainty, fused reset did not. Direct and reviewer both solved 7/8 |
+| [16 · Review only failed repairs](epochs/16.md) | Blocked in first baseline. Fixed a repetition-guard false positive on aligned Python offline; no reviewer comparison |
+| [18 · Failure-only review at 240K](epochs/18.md) | Blocked by one divergent retry. All six recorded batches solved 14/16 on the first attempt; no retry added a solve |
+| [20 · Prompt lookup on a fixed 240K retry](epochs/20.md) | Retain lookup. Same 512-token answer on all 24 retries; stock took 12.4–12.8% less wall time than MTP alone |
+| [22 · Request order and the 240K retry](epochs/22.md) | Swapping two preceding batches changed the final reply. MTP acceptance diverged before window width; every batch still solved 14/16 |
+| [24 · Draft or verifier?](epochs/24.md) | Same MTP proposals, different verifier output in round 6, slot 3. Retain sealed Qwen4 256K for manual testing |
+| [28 · Shared repository checkpoints](epochs/28.md) | Blocked: explicit pin reused 33,761 vs 16,893 tokens, but the second private sibling exhausted its 64-token budget. No trailing control or deployment |
+| [31 · Immediate native replay](epochs/31.md) | Retain: immediate restore matched both segmented controls. Only uninterrupted runs exhausted 64 tokens; first observed difference at the final prompt residual |
+| [33 · Isolating the prefill cut](epochs/33.md) | Retain: cutting without a checkpoint reproduced both exact answers. Adding capture changed no observed output. Uninterrupted controls hit the cap |
+| [35 · Short-tail dispatch](epochs/35.md) | Blocked: native dispatch used verifier windows. Both forced-batch answers were exact but the final prompt residual differed between repeats |
+| [37 · Forced-batch residual probes](epochs/37.md) | Retain: four probes agreed on the pre-cut row and differed on the first batch row. All six workers emitted the same exact answer |
+| [39 · Shared snapshots with a fresh tail](epochs/39.md) | Retain: 14/16 repairs in 21.1 vs 43.9–44.2 s, but return latency regressed and repair signatures varied |
+| [41 · Scoped snapshot reuse](epochs/41.md) | Retain: 2.07× verified repair rate, resume within 1% of stock, but candidate repair signature differed |
+| [43 · Hidden checks and a second coding repository](epochs/43.md) | Retain: 2.05× and 1.28× verified rates with identical final solve sets. One extra retry, differing repair signatures and incomplete historical coverage |
+| [45 · Local edits after a failed writer](epochs/45.md) | Blocked: 18/22 solves throughout, one gain and one loss. Five initial answers varied, preventing paired rate attribution |
+| [47 · Shared first submissions](epochs/47.md) | Retain whole rewrites: matched retries confirmed one consistent regression and one intermittent gain from local edits |
+| [49 · Worked examples on shared failures](epochs/49.md) | Retain ordinary retries: one initial answer benefited, but identical retry prompts sometimes changed verdict |
+| [51 · Fixed writer trace](epochs/51.md) | Blocked before A1: available RAM below release floor. Original 256K service restored and verified |
+| [53 · Fixed expert capacity](epochs/53.md) | Blocked: stable incorrect writer with lookup, variable lengths without it; B trace failed validation |
+| [55 · Terminal acceptance](epochs/55.md) | Retain stock: 11 valid EOS bounds; writer variation persists without lookup, 0/24 warm passes |
+
+[Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
+
+## Long-context coding
+
+RTX 3090, Qwen4 35B-A3B IQ4_XS, one 262,144-token slot, K8V4 cache, speculative depth 4 and minimum probability 0.5. Each process grew one conversation through 40K, 80K, 160K and 240K tokens, then answered six coding prompts sharing 239,988 cached tokens. Medians include all six replies, not just correct ones. Each test used a fresh control, challenger, then another control.
+
+| Routing and build | Decode (tok/s) | Reply time (s) | Correct examples / 192 |
+| --- | ---: | ---: | ---: |
+| Adaptive control before | 296.0 | 2.113 | 167 |
+| Adaptive, wave164 + split | 321.3 | 1.976 | 166 |
+| Adaptive control after | 295.2 | 2.167 | 167 |
+| Fixed control before | 283.0 | 2.198 | 166 |
+| Fixed, wave164 + split | 303.7 | 2.077 | 166 |
+| Fixed control after | 279.8 | 2.223 | 166 |
+
+All six runs passed 241/241 function checks. Only **one of six tasks** per run also had a completely correct example table. Recalculating examples with the [independent grader](../../research/qwen4/deep256_examples.py) does not change the raw score.
+
+- **Adaptive:** combining the balanced row grid with `STRATA_TOPK_SPLIT=1` cut median reply time by 6.5% versus the faster control. Even the two controls differed in answer hashes. The example difference cannot be attributed to the kernel alone.
+- **Fixed:** `STRATA_DETERMINISTIC=1` made all three sets of responses identical. The combined build was faster than the fixed controls, but this was a diagnostic comparison, not full release qualification against the deployed recipe.
+- **Row grid alone:** at 250K the four-row scorer fell from 85.6 to 69.2 µs (best of five warmed measurements). Whole-reply time was 2.119 s versus 2.112 and 2.090 s. The synthetic INT8 benchmark does not measure K8V4 serving throughput.
+
+## Cold prefill
+
+`STRATA_SELECT_TWO_PASS=1` was checked separately from decode changes. At 128,008 and 250,008 uncached input tokens, 3,457,580 queries produced no selected-ID mismatches, rescoring differences or bound violations. With checking disabled, six cold 128K requests per arm yielded median first-token times of **35.993 / 35.221 / 35.967 s**. The challenger saved 0.746 s versus the faster control. It failed the overall gate on answer divergence and prose decode regression.
+
+## Private evidence
+The full receipts, traces and raw measurements remain private and are not published with this repository. They include the deployed configuration and qualification, CUDA patch and compiler inputs, Nsight traces, paired serving results, fixed-routing checks and cold-prefill measurements. Earlier context and parallel-agent reports also remain private.

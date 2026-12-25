@@ -1,0 +1,41 @@
+--- a/engine/src/kernels/cuda/qsa_select.cu
++++ b/engine/src/kernels/cuda/qsa_select.cu
+@@ -2559,30 +2559,26 @@
+ __device__ void sp_digit(const int* __restrict__ h, int width, int above, int& digit, int& above_out, int* s_buf) {
+     const int t = threadIdx.x;
+-    // s_buf[d] = sum of h[d'] for d' > d (exclusive suffix), d in 0..255
+-    const int v = h[t];
+-    int x = v;                                     // inclusive suffix scan over t = 255..0: reverse index r = 255 - t
+     const int lane = t & 31, w = t >> 5;
+     __shared__ int s_w[SP_W];
++    __shared__ int s_best;
++    const int remaining = width - above;
++    if (t == 0) s_best = remaining <= 0 ? 255 : 0;
+     // scan in reverse order: thread t holds element r = 255 - t
+-    int e = h[255 - t];
++    const int count = h[255 - t];
++    int e = count;
+     for (int o = 1; o < 32; o <<= 1) { const int y = __shfl_up_sync(0xffffffffu, e, o); if (lane >= o) e += y; }
+     if (lane == 31) s_w[w] = e;
+     __syncthreads();
+     int add = 0;
+     for (int i = 0; i < w; ++i) add += s_w[i];
+     e += add;                                      // inclusive suffix sum of h from 255 down to r = 255 - t
+-    (void) x; (void) v;
+     s_buf[255 - t] = e;                            // s_buf[r] = sum_{d >= r} h[d]
+-    __syncthreads();
+-    // the scan picks the largest d in 1..255 with above + sum_{d' >= d} h >= width, else 0
+-    __shared__ int s_best;
+-    if (t == 0) s_best = 0;
+-    __syncthreads();
+-    if (t >= 1 && above + s_buf[t] >= width) atomicMax(&s_best, t);
++    // Nonnegative counts partition (0, total] into disjoint (exclusive, inclusive]
++    // intervals. Only the highest qualifying digit writes, even across empty bins.
++    if (e - count < remaining && remaining <= e) s_best = 255 - t;
+     __syncthreads();
+     const int d = s_best;
+     digit = d;
+     above_out = above + (d == 255 ? 0 : s_buf[d + 1]);   // cells strictly above digit d (the scan's cum)
+-    if (d == 0) above_out = above + s_buf[1];
+     __syncthreads();
+ }

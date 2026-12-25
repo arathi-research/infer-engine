@@ -1,0 +1,147 @@
+diff --git a/engine/src/program/generate.cpp b/engine/src/program/generate.cpp
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -23,3 +23,4 @@
+ #include "strata/core/arch_defaults.hpp"
+ #include "strata/core/prompt_checkpoint_grid.hpp"
++#include "deep256_worker.hpp"
+ #include "strata/core/reader_room.hpp"
+@@ -3740,3 +3741,4 @@
+ int main(int argc, char** argv) {
+ #endif
++    if (const int result = replay31::startup(argc, argv); result >= 0) return result;
+     // **UNBUFFERED, BECAUSE THE INTERESTING OUTPUT IS THE OUTPUT BEFORE A CRASH.**  `stdout` redirected to a
+@@ -13952,2 +13954,3 @@
+         std::vector<int64_t> cur;
++        replay31::Worker replay;
+         // ---- the conversation cache (see ConvCheckpoint).  `live` is what the session holds right now: the tokens
+@@ -14911,4 +14914,5 @@
+             if (g_prompt_stop_req.load()) { e = "cancelled"; return false; }
++            if (!replay.sample_prefill(p0, T, R_rows)) { e = "replay37 prefill observation failed"; return false; }
+             std::vector<int32_t> nxt((size_t) T);
+             for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = (int32_t) cur[(size_t) (p0 + t + 1)];
+             // E-9: batched through the prompt path when it can (a layer split: only with STRATA_SPLIT_MTP_BATCH=1)
+@@ -14935,3 +14938,4 @@
+             if (!e.empty() || (use_mtp && !batched && !mtp.prefill(R_rows, nxt.data(), T, p0, e))) return false;
++            if (!replay.drafted(p0, T, nxt.data(), false)) { e = "replay31 draft mismatch"; return false; }
+ #if defined(STRATA_HAVE_DFLASH2)
+             if (use_df2) {
+@@ -18537,4 +18541,12 @@
+             return pmtp_settle();
+         };
++        bool claimed = false;
+         for (;;) {
++            // After any attempt (even a failed restore), only drain the pipe.
++            // Never run maintenance or admit another command on this session.
++            if (claimed) {
++                while (next_line(line) && line != "QUIT")
++                    std::printf("ERR replay31 worker already used\n");
++                break;
++            }
+             line_drain_ms = 0.0;
+@@ -18571,4 +18583,10 @@
+             } else if (!next_line(line)) {
+                 break;
+             }
++            if (line == "QUIT") break;
++            claimed = true;
++            if (line.rfind("GEN ", 0) != 0) {
++                std::printf("ERR replay31 expected one text request\n");
++                continue;
++            }
+             // --batch: BSTOP <slot> ends that slot at its next batch window; BGEN <slot> <max_new> ... reads the
+@@ -19118,2 +19136,14 @@
+             const int64_t n = (int64_t) ids.size();
++            if (max_new != replay31::Worker::cap || req_temperature != 0 || req_seed != 173 || req_ckpt ||
++                req_pin || req_hold_n >= 0 || req_prefill_only || req_slot_read || req_logprobs >= 0 ||
++                req_bias_present || req_penalty_last_n || req_penalty_repeat != 1 || req_penalty_freq != 0 ||
++                req_penalty_present != 0 || req_min_p_set || req_pcie_set || req_pipe >= 0 || req_aux_cpus >= 0 ||
++                multi_gpu || pipe || o.batch || kvg.on || !use_mtp || use_df2 || S_mtp != 4 || req_spec_min_p != 0.5 ||
++                ss.max_cells != 262144 || !ss.qsa_states[ss.qsa_primary()].kv_hybrid ||
++                mtp.cell_floor_enabled() || strata::kernels::cvec().loaded() || !replay.begin(ids)) {
++                std::printf("ERR replay31 request or mode mismatch\n");
++                continue;
++            }
+             // --draft auto: this request's drafter.  Without the DFlash2 drafter loaded every request uses the MTP, as before.
+@@ -20604,3 +20634,4 @@
+                     if (!ver.commit(T, e) || (use_mtp && !mtp.prefill(ver.final_R_all(), nxt.data(), T, q, e))) return false;
++                    if (!replay.drafted(q, T, nxt.data(), true)) { e = "replay31 draft mismatch"; return false; }
+ #if defined(STRATA_HAVE_DFLASH2)
+                     if (use_df2) {
+@@ -21621,3 +21652,3 @@
+             int64_t root_at = -1;
+-            if (o.prompt_cache > 0 && o.turn_token >= 0 && o.prompt_cache_root > 0 && (read_from == 0 || resumed_from0))
++            if (req_ckpt && o.prompt_cache > 0 && o.turn_token >= 0 && o.prompt_cache_root > 0 && (read_from == 0 || resumed_from0))
+                 for (int64_t i = 1; i < last_turn; ++i)
+@@ -21633,3 +21664,3 @@
+             // #6533: allow final turns up to 16384 tokens so branching follow-ups still find the message boundary.
+-            const int64_t message_at = message_checkpoint && !multi_gpu && o.prompt_cache > 0
++            const int64_t message_at = req_ckpt && message_checkpoint && !multi_gpu && o.prompt_cache > 0
+                 ? strata::program::message_checkpoint_boundary(ids, resume, turn_at, o.turn_token, 8192, 16384) : -1;
+@@ -21658,7 +21689,9 @@
+             }
+-            std::vector<int64_t> cuts = {reread_to, root_at, message_at, turn_at, n - 1};
+-            if (pin_at >= 0) {
+-                cuts.push_back(pin_at);
+-                std::sort(cuts.begin(), cuts.end());   // the skipped -1s first, n - 1 still last
++            if (read_from || resume || reread_to > 0 || !checks.empty()) {
++                std::printf("ERR replay31 expected cold session\n");
++                continue;
+             }
++            // Leave all 20050 IDs in cur: cell 20016 consumes cur[20017].
++            const int64_t cuts[] = {replay.needs_split() ? replay31::Worker::split : 0, n - 1};
+             int64_t at = read_from;
+@@ -21689,5 +21722,5 @@
+                 if (to <= at) continue;
+                 err.clear();
+-                const bool win = windows_ok(at, to);
++                const bool win = replay.select_windows(at, to, windows_ok(at, to));
+                 if (win && !refill(err)) {
+                     std::printf("ERR refilling a lent slot failed: %s\n", err.c_str());
+@@ -21719,2 +21752,3 @@
+                 }
++                if (replay31::failed()) break;
+                 if (!sp_ok && nf_hit) {   // #879: DONE nonfinite (the lent slots are refilled below)
+@@ -21745,3 +21779,7 @@
+                 }
+-                at = to;
++                at = pp_reached;
++                if (at != to || !replay.boundary(at, g, ss, mtp, req_imgs, checks, want_cvec)) {
++                    replay31::observer_failed();
++                    break;
++                }
+                 if ((to == turn_at || to == root_at || to == message_at || to == pin_at) &&
+@@ -21760,4 +21798,8 @@
+                                  (long long) message_at, (long long) (turn_at - message_at));
+             }
++            if (replay31::failed()) {
++                std::printf("ERR replay31 prefill observation failed\n");
++                continue;
++            }
+             if (!refill(err)) {
+                 std::printf("ERR refilling a lent slot failed: %s\n", err.c_str());
+@@ -23127,2 +23169,3 @@
+                 if (!ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err) || drive.d.failed) {
++                    if (replay31::failed()) break;
+                     exit_if_gpu_fatal(drive.d.failed && drive.d.fail ? drive.d.fail : err);
+@@ -23249,3 +23292,4 @@
+                 for (int i = merged ? a : 0; i <= a && produced_n < cap_now() && !eos; ++i) {   // (merged: row T-1 only)
+                     std::printf("T %d\n", (int) outv[(size_t) i]);
++                    replay.emit(outv[(size_t) i]);
+                     if (hold_on && (int64_t) outv[(size_t) i] == req_hold_id) hold_on = false;
+@@ -23358,3 +23402,7 @@
+                 p += a + 1;
+             }
++            if (replay31::failed()) {
++                std::printf("ERR replay31 verifier observation failed\n");
++                continue;
++            }
+             // GEN hold=N:ID reached (ID not emitted): the server wraps up the thinking or asks for more
+@@ -23712,3 +23760,7 @@
+             if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
++            if (!replay.complete(produced_n, finish)) {
++                std::printf("ERR replay31 completion observation failed\n");
++                continue;
++            }
+             std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s chunk=%lld "
+                         "experts_streamed=%lld\n",

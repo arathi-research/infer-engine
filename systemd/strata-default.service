@@ -1,0 +1,15 @@
+[Unit]
+Description=Select Qwen4 Strata 1x256K (qwen4-256k) through the guarded picker at boot
+After=network.target
+Before=infer-context-router.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=%h/app/infer-server
+ExecStart=%h/app/infer-server/scripts/switch-engine.sh local qwen4-strata-256k
+TimeoutStartSec=16min
+UMask=0077
+
+[Install]
+WantedBy=default.target

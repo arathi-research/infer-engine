@@ -1,0 +1,1270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>infer · Qwen4 Inference Control</title>
+<style>
+  :root {
+    --bg: #0b1015;
+    --surface: #121a22;
+    --surface-2: #17212b;
+    --surface-3: #1c2834;
+    --border: #22303d;
+    --border-hi: #314557;
+    --text: #e6edf3;
+    --muted: #8b9eb0;
+    --dim: #63778a;
+    --emerald: #10b981;
+    --emerald-bg: rgba(16, 185, 129, 0.12);
+    --emerald-bd: rgba(16, 185, 129, 0.42);
+    --amber: #f59e0b;
+    --amber-bg: rgba(245, 158, 11, 0.12);
+    --amber-bd: rgba(245, 158, 11, 0.42);
+    --sky: #38bdf8;
+    --sky-bg: rgba(56, 189, 248, 0.12);
+    --sky-bd: rgba(56, 189, 248, 0.35);
+    --red: #f87171;
+    --red-bg: rgba(248, 113, 113, 0.12);
+    --red-bd: rgba(248, 113, 113, 0.4);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font: 15px/1.5 var(--sans);
+    color: var(--text);
+    background: var(--bg);
+  }
+  * { box-sizing: border-box; }
+  body, h1, h2, h3, p, dl, dd, pre { margin: 0; }
+  a { color: var(--sky); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  button, input { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
+
+  .skip {
+    position: absolute; left: 1rem; top: -5rem;
+    background: var(--surface-2); color: var(--text);
+    border: 1px solid var(--sky); border-radius: 6px; padding: .45rem .8rem; z-index: 20;
+  }
+  .skip:focus { top: .6rem; }
+
+  .wrap { max-width: 78rem; margin-inline: auto; padding-inline: clamp(.9rem, 3vw, 2.2rem); }
+
+  /* Header */
+  header {
+    position: sticky; top: 0; z-index: 10;
+    background: rgba(11, 16, 21, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: .65rem 1.25rem; min-height: 3.4rem; padding-block: .5rem;
+  }
+  .brand {
+    display: inline-flex; align-items: center; gap: .65rem;
+    font-weight: 700; letter-spacing: -.02em; font-size: .98rem;
+  }
+  .brand-mark {
+    width: 1.75rem; height: 1.75rem; border-radius: 7px;
+    background: linear-gradient(135deg, #0d9468, #10b981);
+    display: inline-flex; align-items: center; justify-content: center; gap: 2px;
+    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.45);
+  }
+  .brand-mark i { width: 3px; height: 8px; border-radius: 2px; background: #041c15; display: block; }
+  .brand-mark i:nth-child(2) { height: 13px; }
+  .brand-sub { color: var(--muted); font-weight: 500; font-family: var(--mono); font-size: .82rem; }
+  .topnav { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1.1rem; font-size: .86rem; font-weight: 600; }
+  .topnav a { color: var(--muted); padding: .25rem 0; }
+  .topnav a:hover { color: var(--text); text-decoration: none; }
+
+  main { padding-block: 1.35rem 3.5rem; }
+
+  /* Top Status Console */
+  .console {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  }
+  .console-top {
+    display: grid;
+    grid-template-columns: minmax(0, 1.45fr) minmax(18rem, 1fr);
+    border-bottom: 1px solid var(--border);
+  }
+  .status-pane {
+    padding: 1.15rem 1.35rem;
+    display: flex; flex-direction: column; gap: .85rem;
+    min-width: 0;
+  }
+  .status-head {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem;
+  }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: .45rem;
+    font-family: var(--mono); font-size: .74rem; font-weight: 700; letter-spacing: .06em;
+    padding: .24rem .62rem; border-radius: 999px;
+    border: 1px solid var(--border-hi); background: var(--surface-2); color: var(--muted);
+    text-transform: uppercase;
+  }
+  .status-pill .dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--dim);
+  }
+  .status-pill.is-online { color: var(--emerald); background: var(--emerald-bg); border-color: var(--emerald-bd); }
+  .status-pill.is-online .dot { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+  .status-pill.is-switching { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-bd); }
+  .status-pill.is-switching .dot { background: var(--amber); animation: pulse 1.1s infinite ease-in-out; }
+  .status-pill.is-error { color: var(--red); background: var(--red-bg); border-color: var(--red-bd); }
+  .status-pill.is-error .dot { background: var(--red); }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .28; } }
+
+  .gpu-tag { font-family: var(--mono); font-size: .75rem; color: var(--muted); }
+
+  .active-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .75rem; min-width: 0; }
+  .active-title {
+    font-family: var(--mono); font-size: clamp(1.35rem, 2.7vw, 1.85rem);
+    font-weight: 750; letter-spacing: -.03em; color: var(--text); line-height: 1.15;
+    overflow-wrap: anywhere;
+  }
+  .active-canonical {
+    font-family: var(--mono); font-size: .84rem; color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  .busy-line {
+    font-size: .86rem; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: .4rem;
+    min-height: 1.3rem;
+  }
+  .busy-line strong { color: var(--emerald); font-weight: 600; font-family: var(--mono); font-size: .82rem; }
+  .busy-line.busy-on strong { color: var(--amber); }
+
+  .telemetry-row {
+    display: grid; grid-template-columns: repeat(3, minmax(0, auto)) minmax(12rem, 1.5fr);
+    gap: .75rem 1.25rem; align-items: end;
+    padding-top: .75rem; border-top: 1px solid var(--border);
+  }
+  .stat-cell { min-width: 0; }
+  .stat-label {
+    font-size: .68rem; font-weight: 700; letter-spacing: .07em;
+    text-transform: uppercase; color: var(--dim); margin-bottom: .15rem;
+  }
+  .stat-val {
+    font-family: var(--mono); font-size: .88rem; font-weight: 650; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .stat-val.sky { color: var(--sky); }
+
+  .vram-head {
+    display: flex; justify-content: space-between; align-items: baseline; gap: .5rem;
+    margin-bottom: .3rem;
+  }
+  .vram-text { font-family: var(--mono); font-size: .78rem; color: var(--text); white-space: nowrap; }
+  .vram-track {
+    height: 8px; border-radius: 999px; background: #0c1218;
+    border: 1px solid var(--border); overflow: hidden;
+  }
+  .vram-fill {
+    height: 100%; width: 0%; border-radius: 999px;
+    background: linear-gradient(90deg, #0ea5e9, #10b981);
+    transition: width .35s ease;
+  }
+  .vram-fill.warn { background: linear-gradient(90deg, #d97706, #f59e0b); }
+  .vram-fill.crit { background: linear-gradient(90deg, #dc2626, #f87171); }
+
+  /* Auth Pane */
+  .auth-pane {
+    padding: 1.15rem 1.35rem;
+    background: var(--surface-2);
+    border-left: 1px solid var(--border);
+    display: flex; flex-direction: column; justify-content: center; gap: .6rem;
+  }
+  .auth-header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+  .kicker {
+    font-family: var(--mono); font-size: .71rem; font-weight: 700;
+    letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+  }
+  .auth-state-ok { color: var(--emerald); }
+  .auth-row { display: flex; gap: .45rem; align-items: center; }
+  .auth-input {
+    min-width: 0; flex: 1 1 auto;
+    background: var(--bg); border: 1px solid var(--border-hi); border-radius: 8px;
+    padding: .5rem .72rem; font-family: var(--mono); font-size: .85rem; color: var(--text);
+  }
+  .auth-input::placeholder { color: var(--dim); }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: .38rem;
+    border-radius: 8px; padding: .48rem .85rem; font-size: .84rem; font-weight: 650;
+    border: 1px solid var(--border-hi); background: var(--surface-3); color: var(--text);
+    cursor: pointer; transition: background .15s ease, border-color .15s ease, opacity .15s ease;
+    white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--sky); background: #21303f; }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--emerald); border-color: var(--emerald); color: #041d15;
+  }
+  .btn-primary:hover:not(:disabled) { background: #14cf91; border-color: #14cf91; }
+  .btn-ghost {
+    background: transparent; border-color: var(--border); color: var(--muted);
+    padding: .36rem .65rem; font-size: .78rem;
+  }
+  .btn-ghost:hover:not(:disabled) { color: var(--text); border-color: var(--border-hi); background: var(--surface-3); }
+  .btn-copy {
+    font-family: var(--mono); font-size: .75rem; font-weight: 600;
+    padding: .32rem .6rem; border-radius: 6px;
+    background: var(--bg); border: 1px solid var(--border); color: var(--muted);
+    cursor: pointer; white-space: nowrap;
+  }
+  .btn-copy:hover { border-color: var(--sky); color: var(--text); }
+  .btn-copy.copied { border-color: var(--emerald-bd); color: var(--emerald); background: var(--emerald-bg); }
+
+  .auth-meta {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: .4rem .8rem; font-size: .79rem; color: var(--muted);
+  }
+  .remember-wrap { display: inline-flex; align-items: center; gap: .4rem; cursor: pointer; user-select: none; }
+  .remember-wrap input[type="checkbox"] { accent-color: var(--emerald); width: 14px; height: 14px; margin: 0; }
+
+  /* Command Strip */
+  .cmd-strip {
+    display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: .65rem; padding: .75rem 1.35rem; background: #0e151c;
+  }
+  .cmd-box {
+    display: flex; align-items: center; justify-content: space-between; gap: .6rem;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 9px;
+    padding: .42rem .55rem .42rem .75rem; min-width: 0;
+  }
+  .cmd-content { min-width: 0; display: flex; align-items: center; gap: .55rem; overflow: hidden; }
+  .cmd-tag {
+    font-family: var(--mono); font-size: .67rem; font-weight: 700; letter-spacing: .06em;
+    text-transform: uppercase; color: var(--sky); background: var(--sky-bg);
+    border: 1px solid var(--sky-bd); padding: .12rem .42rem; border-radius: 5px; flex-shrink: 0;
+  }
+  .cmd-code {
+    font-family: var(--mono); font-size: .81rem; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  /* Error Banner */
+  #err:not(:empty) {
+    margin-top: .85rem; padding: .72rem 1rem; border-radius: 10px;
+    color: #fecaca; background: var(--red-bg); border: 1px solid var(--red-bd);
+    font-size: .88rem; overflow-wrap: anywhere;
+  }
+
+  /* Primary Qwen4 Section */
+  .section { margin-top: 1.65rem; }
+  .section-head {
+    display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+    gap: .35rem 1rem; margin-bottom: .85rem;
+  }
+  .section-head h2 { font-size: 1.18rem; font-weight: 720; letter-spacing: -.02em; }
+  .section-sub { font-size: .86rem; color: var(--muted); }
+
+  .qwen4-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .85rem;
+  }
+  .preset-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.5rem), 1fr));
+    gap: .75rem;
+  }
+
+  /* Model Cards */
+  .model-card {
+    display: flex; flex-direction: column; gap: .62rem;
+    padding: 1.05rem 1.15rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    min-width: 0;
+    transition: border-color .16s ease, background .16s ease, box-shadow .16s ease;
+  }
+  .model-card:hover { border-color: var(--border-hi); }
+  .model-card.hero {
+    grid-column: 1 / -1;
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.08), rgba(18, 26, 34, 0.96) 52%);
+    border-color: rgba(16, 185, 129, 0.34);
+    padding: 1.2rem 1.35rem;
+  }
+  .model-card.active {
+    border-color: var(--emerald);
+    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.28), inset 3px 0 0 var(--emerald);
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.11), rgba(18, 26, 34, 0.98) 60%);
+  }
+  .model-card.missing { opacity: .6; }
+
+  .card-top {
+    display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .5rem;
+  }
+  .card-ids { min-width: 0; }
+  .card-id-row { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+  .card-short {
+    font-family: var(--mono); font-size: 1.1rem; font-weight: 750; letter-spacing: -.02em;
+    color: var(--text); overflow-wrap: anywhere;
+  }
+  .model-card.hero .card-short { font-size: 1.32rem; }
+  .card-canon {
+    font-family: var(--mono); font-size: .77rem; color: var(--dim);
+    margin-top: .12rem; overflow-wrap: anywhere;
+  }
+
+  .badge {
+    display: inline-flex; align-items: center;
+    font-family: var(--mono); font-size: .68rem; font-weight: 700; letter-spacing: .05em;
+    text-transform: uppercase; padding: .2rem .54rem; border-radius: 999px;
+    border: 1px solid var(--border-hi); background: var(--surface-2); color: var(--muted);
+    white-space: nowrap;
+  }
+  .badge.emerald { color: var(--emerald); background: var(--emerald-bg); border-color: var(--emerald-bd); }
+  .badge.sky { color: var(--sky); background: var(--sky-bg); border-color: var(--sky-bd); }
+  .badge.amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-bd); }
+
+  .chips { display: flex; flex-wrap: wrap; gap: .38rem; }
+  .chip {
+    font-family: var(--mono); font-size: .74rem; font-weight: 550;
+    padding: .18rem .52rem; border-radius: 6px;
+    background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+  }
+  .chip.sky { color: var(--sky); background: var(--sky-bg); border-color: var(--sky-bd); }
+  .chip.emerald { color: var(--emerald); background: var(--emerald-bg); border-color: var(--emerald-bd); }
+  .chip.amber { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-bd); }
+
+  .card-desc { font-size: .87rem; color: var(--muted); line-height: 1.45; }
+
+  .card-actions {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: .5rem; margin-top: auto; padding-top: .45rem; border-top: 1px solid rgba(34, 48, 61, 0.7);
+  }
+  .card-actions-left { display: flex; align-items: center; gap: .45rem; }
+  .switch-btn {
+    padding: .42rem .9rem; font-size: .82rem; font-weight: 680;
+    border-radius: 8px; border: 1px solid var(--border-hi);
+    background: var(--surface-3); color: var(--text); cursor: pointer;
+  }
+  .switch-btn:hover:not(:disabled) { border-color: var(--emerald); background: rgba(16, 185, 129, 0.16); color: #d1fae5; }
+  .switch-btn.is-active {
+    background: var(--emerald-bg); border-color: var(--emerald-bd); color: var(--emerald);
+    cursor: default;
+  }
+  .switch-btn:disabled:not(.is-active) { opacity: .5; cursor: not-allowed; }
+  .card-note { font-family: var(--mono); font-size: .74rem; color: var(--dim); }
+
+  /* Collapsible Sections */
+  details.extra {
+    margin-top: .85rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  details.extra > summary {
+    cursor: pointer; padding: .9rem 1.15rem; font-weight: 680; font-size: .95rem;
+    list-style: none; display: flex; align-items: center; justify-content: space-between; gap: .75rem;
+    user-select: none;
+  }
+  details.extra > summary::-webkit-details-marker { display: none; }
+  details.extra > summary::after {
+    content: "▸"; font-family: var(--mono); color: var(--muted); transition: transform .15s ease;
+  }
+  details.extra[open] > summary::after { transform: rotate(90deg); color: var(--sky); }
+  details.extra > summary:hover { background: var(--surface-2); }
+  .summary-meta { font-family: var(--mono); font-size: .76rem; color: var(--muted); font-weight: 500; margin-left: auto; margin-right: .45rem; }
+  .inside { padding: .25rem 1.15rem 1.15rem; border-top: 1px solid var(--border); }
+
+  .group-name {
+    margin: 1rem 0 .55rem;
+    font-family: var(--mono); font-size: .73rem; font-weight: 700;
+    letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+    display: flex; align-items: center; gap: .65rem;
+  }
+  .group-name::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+
+  /* Compact Legacy Buttons (#model-buttons, #buttons) */
+  .legacy-card {
+    display: flex; flex-direction: column; align-items: flex-start; gap: .25rem;
+    width: 100%; padding: .8rem .95rem; text-align: left;
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
+    cursor: pointer; color: var(--text);
+  }
+  .legacy-card:hover:not(:disabled) { border-color: var(--sky); background: var(--surface-3); }
+  .legacy-card.active { border-color: var(--emerald); background: var(--emerald-bg); }
+  .legacy-card:disabled { opacity: .55; cursor: not-allowed; }
+  .legacy-card .l-name { font-weight: 700; font-size: .92rem; }
+  .legacy-card .l-hint { font-size: .8rem; color: var(--muted); }
+  .legacy-card .l-state {
+    font-family: var(--mono); font-size: .71rem; color: var(--emerald);
+    margin-top: .35rem; text-transform: uppercase; letter-spacing: .04em;
+  }
+  .legacy-card:disabled:not(.active) .l-state { color: var(--dim); }
+
+  /* Reference Grid */
+  .ref-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+    gap: .75rem; margin-top: .85rem;
+  }
+  .ref-card {
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
+    padding: .85rem .95rem; display: flex; flex-direction: column; gap: .5rem;
+  }
+  .ref-card h3 { font-size: .84rem; font-weight: 700; color: var(--text); }
+  .ref-line {
+    display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 7px;
+    padding: .42rem .55rem .42rem .68rem; min-width: 0;
+  }
+  .ref-line code {
+    font-family: var(--mono); font-size: .77rem; color: var(--text);
+    overflow-x: auto; white-space: nowrap;
+  }
+  .ref-note { font-size: .8rem; color: var(--muted); }
+
+  @media (max-width: 56rem) {
+    .console-top { grid-template-columns: 1fr; }
+    .auth-pane { border-left: 0; border-top: 1px solid var(--border); }
+    .cmd-strip { grid-template-columns: 1fr; }
+    .telemetry-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .telemetry-row .vram-cell { grid-column: 1 / -1; }
+    .qwen4-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to Qwen4 models</a>
+<header>
+  <div class="wrap topbar">
+    <span class="brand">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span>infer</span>
+      <span class="brand-sub">/ infer-server :8090</span>
+    </span>
+    <nav class="topnav" aria-label="Picker sections">
+      <a href="#presets">Qwen4 Coding</a>
+      <a href="#more">Other Presets</a>
+      <a href="#api">API &amp; Tailscale</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap" id="main">
+  <section class="console" aria-labelledby="selection-heading">
+    <div class="console-top">
+      <div class="status-pane" id="status">
+        <div class="status-head">
+          <span class="status-pill" id="status-badge" role="status"><span class="dot" aria-hidden="true"></span><span id="status-badge-text">LOCKED</span></span>
+          <span class="gpu-tag">RTX 3090 · 24 GiB · Single-GPU Router</span>
+        </div>
+        <div class="active-identity">
+          <h1 class="active-title" id="selection-heading">qwen4-256k</h1>
+          <span class="active-canonical" id="selection-canonical">connect to inspect live GPU preset</span>
+        </div>
+        <div class="busy-line" id="busy-row">
+          <span>Status</span>
+          <strong id="cur-busy" role="status">Connect with LAN bearer key</strong>
+        </div>
+        <div class="telemetry-row">
+          <div class="stat-cell">
+            <div class="stat-label">Slots × Context</div>
+            <div class="stat-val sky" id="cur-slots-ctx">—</div>
+          </div>
+          <div class="stat-cell">
+            <div class="stat-label">Engine</div>
+            <div class="stat-val" id="cur-engine">—</div>
+          </div>
+          <div class="stat-cell">
+            <div class="stat-label">Family</div>
+            <div class="stat-val" id="cur-family">—</div>
+          </div>
+          <div class="stat-cell vram-cell">
+            <div class="vram-head">
+              <span class="stat-label">GPU VRAM</span>
+              <span class="vram-text" id="vram-text">—</span>
+            </div>
+            <div class="vram-track" role="progressbar" aria-label="GPU VRAM usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="vram-bar">
+              <div class="vram-fill" id="vram-fill"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <form class="auth-pane" id="auth-form" autocomplete="off">
+        <div class="auth-header">
+          <span class="kicker" id="auth-state">Router Access · Locked</span>
+          <button type="button" class="btn btn-ghost" id="auth-clear" hidden>Lock / Clear</button>
+        </div>
+        <div class="auth-row" id="auth-input-row">
+          <input class="auth-input" id="lan-key" type="password" placeholder="LAN Bearer API key" autocomplete="off" spellcheck="false" aria-label="LAN API key" aria-describedby="auth-note">
+          <button class="btn btn-primary" id="auth-submit" type="submit">Unlock</button>
+        </div>
+        <div class="auth-meta">
+          <label class="remember-wrap">
+            <input type="checkbox" id="remember-tab" checked>
+            <span>Remember for tab</span>
+          </label>
+          <span id="auth-note">Stored in tab sessionStorage only.</span>
+        </div>
+      </form>
+    </div>
+
+    <div class="cmd-strip" aria-label="Ready-to-use commands">
+      <div class="cmd-box">
+        <div class="cmd-content">
+          <span class="cmd-tag">OMP</span>
+          <code class="cmd-code" id="cmd-omp">omp --model infer/qwen4-256k --thinking low</code>
+        </div>
+        <button type="button" class="btn-copy" id="copy-omp">Copy</button>
+      </div>
+      <div class="cmd-box">
+        <div class="cmd-content">
+          <span class="cmd-tag">API</span>
+          <code class="cmd-code" id="cmd-url">/v1</code>
+        </div>
+        <button type="button" class="btn-copy" id="copy-url">Copy</button>
+      </div>
+    </div>
+  </section>
+
+  <p id="err" role="alert"></p>
+  <noscript><p style="margin-top:.85rem;padding:.72rem 1rem;border-radius:10px;color:#fecaca;background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.4);">Enable JavaScript to connect, view live GPU telemetry, and switch presets.</p></noscript>
+
+  <section class="section" id="presets" aria-labelledby="preset-heading">
+    <div class="section-head">
+      <h2 id="preset-heading">Qwen4 Coding Models</h2>
+      <span class="section-sub">Clean short IDs &amp; canonical IDs both work on <code>:8090/v1</code> · Switching reloads the GPU (~15–55s)</span>
+    </div>
+    <div id="preset-buttons" class="qwen4-grid"></div>
+  </section>
+
+  <details class="extra" id="more">
+    <summary>
+      <span>Other Local &amp; Engine Presets</span>
+      <span class="summary-meta" id="more-count">Strata · SGLang · Hy4 · Qwen3.6 · Infer</span>
+    </summary>
+    <div class="inside" id="more-presets"></div>
+  </details>
+
+  <details class="extra" id="advanced">
+    <summary>
+      <span>Advanced · Legacy infer controls</span>
+      <span class="summary-meta">Direct GGUF alias &amp; context profile</span>
+    </summary>
+    <div class="inside">
+      <p class="section-sub" style="margin-top:.65rem;">Adjust legacy <code>infer</code> model and context separately. Select an infer preset above to switch from another engine.</p>
+      <h3 class="group-name">Infer Models</h3>
+      <div class="preset-grid" id="model-buttons"></div>
+      <h3 class="group-name">Context Profiles</h3>
+      <p class="section-sub" id="context-note" style="margin-bottom:.6rem;">Unlock with your LAN key to inspect infer context options.</p>
+      <div class="preset-grid" id="buttons"></div>
+    </div>
+  </details>
+
+  <details class="extra" id="api">
+    <summary>
+      <span>API &amp; Tailscale Quick Reference</span>
+      <span class="summary-meta">OMP thinking levels · OpenAI /v1 · curl</span>
+    </summary>
+    <div class="inside">
+      <div class="ref-grid">
+        <div class="ref-card">
+          <h3>OMP Thinking Efforts (no reload needed)</h3>
+          <div class="ref-line">
+            <code id="ref-omp-low">omp --model infer/qwen4-256k --thinking low</code>
+            <button type="button" class="btn-copy" data-copy-target="ref-omp-low">Copy</button>
+          </div>
+          <div class="ref-line">
+            <code id="ref-omp-high">omp --model infer/qwen4-256k --thinking high</code>
+            <button type="button" class="btn-copy" data-copy-target="ref-omp-high">Copy</button>
+          </div>
+          <div class="ref-line">
+            <code id="ref-omp-off">omp --model infer/qwen4-256k --thinking off</code>
+            <button type="button" class="btn-copy" data-copy-target="ref-omp-off">Copy</button>
+          </div>
+          <p class="ref-note">Configure an OMP provider named <code>infer</code>, or substitute your provider name. Effort is per-request via Qwen4 chat template (<code>off</code>, <code>low</code>, <code>high</code>, <code>xhigh</code>).</p>
+        </div>
+
+        <div class="ref-card">
+          <h3>OpenAI-Compatible Endpoints</h3>
+          <div class="ref-line">
+            <code id="ref-ts-url">/v1</code>
+            <button type="button" class="btn-copy" data-copy-target="ref-ts-url">Copy</button>
+          </div>
+          <div class="ref-line">
+            <code id="ref-local-url">http://127.0.0.1:8090/v1</code>
+            <button type="button" class="btn-copy" data-copy-target="ref-local-url">Copy</button>
+          </div>
+          <p class="ref-note">Aliases: <code>qwen4-coder</code>, <code>qwen4-duo</code>, <code>qwen4-256k</code>, <code>qwen4-solo</code>, <code>qwen4-fallback</code>, <code>qwen4-fallback-256k</code>. Requests to an inactive local model return HTTP 503 without auto-switching.</p>
+        </div>
+
+        <div class="ref-card">
+          <h3>curl Quick Test</h3>
+          <div class="ref-line">
+            <code id="ref-curl">curl -s /v1/chat/completions -H "Authorization: Bearer $INFER_KEY" -H "Content-Type: application/json" -d '{"model":"qwen4-256k","messages":[{"role":"user","content":"Reply OK"}],"max_tokens":32}'</code>
+            <button type="button" class="btn-copy" data-copy-target="ref-curl">Copy</button>
+          </div>
+          <p class="ref-note">Set <code>$INFER_KEY</code> from your LAN bearer config. Keys are never exposed by the router UI.</p>
+        </div>
+      </div>
+    </div>
+  </details>
+</main>
+
+<script>
+'use strict';
+const presetSeed = __UI_PRESETS_JSON__;
+const modelSeed = __UI_MODELS_JSON__;
+
+const SESSION_KEY = 'infer_router_bearer_v1';
+const PRIMARY_QWEN4_IDS = [
+  'qwen4-strata-256k',
+  'qwen4-strata-4x128k',
+  'qwen4-strata-2x128k',
+  'qwen4-strata',
+  'qwen4-35b-a3b',
+];
+
+const CARD_CHIPS = {
+  'qwen4-strata-4x128k': [
+    ['4 × 128K Parallel', 'sky'],
+    ['~320 tok/s agg · ~301 solo', 'emerald'],
+    ['8 RAM Slots · Auto Prefix', ''],
+    ['Strata v2', ''],
+  ],
+  'qwen4-strata-2x128k': [
+    ['2 × 128K Parallel', 'sky'],
+    ['~163 tok/s ea · ~326 agg', 'emerald'],
+    ['100% VRAM Experts', ''],
+  ],
+  'qwen4-strata-256k': [
+    ['1 × 256K Long Context', 'sky'],
+    ['Boot Default', 'emerald'],
+    ['Strata UD-IQ4_XS + MTP Q4_0 (Dec 7) · spec 4', ''],
+  ],
+  'qwen4-strata': [
+    ['1 × 128K Solo', 'sky'],
+    ['Strata UD-IQ4_XS + MTP', ''],
+  ],
+  'qwen4-35b-a3b': [
+    ['1 × 128K', 'amber'],
+    ['llama.cpp Q4_K_M', ''],
+  ],
+  'qwen4-35b-a3b-256k': [
+    ['1 × 256K', 'amber'],
+    ['llama.cpp Q4_K_M', ''],
+  ],
+};
+
+const GROUP_ORDER = ['qwen4', 'strata', 'sglang', 'local', 'infer'];
+const GROUP_LABELS = {
+  qwen4: 'Qwen4 · Extended Fallback',
+  strata: 'Strata · Flash-Next & Vision',
+  sglang: 'SGLang · Dense Coding',
+  local: 'Other Local Models',
+  infer: 'Infer · Everyday & Long Context',
+};
+
+const actions = {
+  preset: ['/switch-preset', 'preset'],
+  alias: ['/switch-model', 'alias'],
+  profile: ['/switch', 'profile'],
+};
+
+const byId = id => document.getElementById(id);
+function text(id, value) {
+  const el = byId(id);
+  if (el && el.textContent !== value) el.textContent = value;
+}
+function node(tag, value, cls) {
+  const el = document.createElement(tag);
+  if (value) el.textContent = value;
+  if (cls) el.className = cls;
+  return el;
+}
+
+function fmtCtx(n) {
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  if (n % 1024 === 0) return `${Math.round(n / 1024)}K`;
+  return String(n);
+}
+
+function defaultApiUrl() {
+  return window.location.origin + '/v1';
+}
+
+function flashCopied(btn, originalLabel) {
+  btn.textContent = 'Copied!';
+  btn.classList.add('copied');
+  clearTimeout(btn._copyTimer);
+  btn._copyTimer = setTimeout(() => {
+    btn.textContent = originalLabel;
+    btn.classList.remove('copied');
+  }, 1400);
+}
+
+function copyText(value, btn) {
+  const original = btn.dataset.origLabel || btn.textContent;
+  btn.dataset.origLabel = original;
+  const finish = ok => { if (ok) flashCopied(btn, original); };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(value).then(() => finish(true), () => fallbackCopy(value, finish));
+    return;
+  }
+  fallbackCopy(value, finish);
+}
+
+function fallbackCopy(value, done) {
+  const ta = document.createElement('textarea');
+  ta.value = value;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+  ta.remove();
+  done(ok);
+}
+
+function loadSessionBearer() {
+  try { return sessionStorage.getItem(SESSION_KEY) || ''; } catch (_) { return ''; }
+}
+function saveSessionBearer(token) {
+  try {
+    if (token && byId('remember-tab').checked) sessionStorage.setItem(SESSION_KEY, token);
+    else sessionStorage.removeItem(SESSION_KEY);
+  } catch (_) {}
+}
+function clearSessionBearer() {
+  try { sessionStorage.removeItem(SESSION_KEY); } catch (_) {}
+}
+
+let bearer = '', status = null, pending = '', connecting = false, requestError = '', statusError = '';
+let revision = 0, timer;
+const signatures = new Map();
+
+function badgeTone(row) {
+  if (row.id === 'qwen4-strata-256k') return 'emerald';
+  if (row.id === 'qwen4-strata-2x128k' || row.id === 'qwen4-strata-4x128k' || row.id === 'qwen4-strata') return 'sky';
+  if (row.id === 'qwen4-35b-a3b' || row.id === 'qwen4-35b-a3b-256k' || row.id === 'strata-flash') return 'amber';
+  return '';
+}
+
+function displayId(row) {
+  if (row.engine === 'local' && row.alias) return row.alias;
+  return row.id;
+}
+
+function buildPresetCard(row, isHero) {
+  const article = node('article', '', 'model-card' + (isHero ? ' hero' : ''));
+  article.dataset.presetCard = row.id;
+
+  const shortId = displayId(row);
+  const showCanonical = shortId !== row.id;
+
+  const top = node('div', '', 'card-top');
+  const ids = node('div', '', 'card-ids');
+  const idRow = node('div', '', 'card-id-row');
+  idRow.append(node('span', shortId, 'card-short'));
+  ids.append(idRow);
+  if (showCanonical) {
+    ids.append(node('div', row.id, 'card-canon'));
+  } else if (row.label && row.label !== row.id) {
+    ids.append(node('div', row.label, 'card-canon'));
+  }
+  top.append(ids);
+
+  const badgeText = row.badge || (row.engine === 'local' ? 'Local' : row.engine.toUpperCase());
+  top.append(node('span', badgeText, 'badge ' + badgeTone(row)));
+  article.append(top);
+
+  const chipSpecs = CARD_CHIPS[row.id];
+  const chips = node('div', '', 'chips');
+  if (chipSpecs) {
+    for (const [label, tone] of chipSpecs) {
+      chips.append(node('span', label, 'chip' + (tone ? ' ' + tone : '')));
+    }
+  } else {
+    const slots = Number(row.parallel || 1);
+    if (row.context) {
+      chips.append(node('span', `${slots} × ${fmtCtx(row.context)}`, slots > 1 ? 'chip sky' : 'chip'));
+    }
+    if (row.speed) chips.append(node('span', row.speed, 'chip'));
+    if (row.engine) chips.append(node('span', row.engine, 'chip'));
+  }
+  if (chips.childNodes.length) article.append(chips);
+
+  const desc = row.summary || row.hint || '';
+  if (desc) article.append(node('p', desc, 'card-desc'));
+
+  const foot = node('div', '', 'card-actions');
+  const left = node('div', '', 'card-actions-left');
+  const copyBtn = node('button', 'Copy ID', 'btn-copy');
+  copyBtn.type = 'button';
+  copyBtn.setAttribute('aria-label', `Copy model ID ${shortId}`);
+  copyBtn.addEventListener('click', () => copyText(shortId, copyBtn));
+  left.append(copyBtn);
+
+  const note = node('span', '', 'card-note');
+  left.append(note);
+  foot.append(left);
+
+  const sw = node('button', 'Connect to switch', 'switch-btn');
+  sw.type = 'button';
+  sw.disabled = true;
+  sw.dataset.preset = row.id;
+  sw.addEventListener('click', () => {
+    if (!sw.disabled) postSwitch('preset', row.id);
+  });
+  foot.append(sw);
+
+  article.append(foot);
+  return article;
+}
+
+function buildLegacyButton(kind, row) {
+  const btn = node('button', '', 'legacy-card');
+  btn.type = 'button';
+  btn.disabled = true;
+  btn.dataset[kind] = row.id;
+  btn.append(
+    node('span', row.label || row.id, 'l-name'),
+    node('span', row.hint || row.id, 'l-hint'),
+    node('span', '', 'l-state'),
+  );
+  btn.addEventListener('click', () => {
+    if (!btn.disabled) postSwitch(kind, row.id);
+  });
+  return btn;
+}
+
+function renderPrimaryQwen4(presets) {
+  const rows = PRIMARY_QWEN4_IDS.map(id => presets.find(p => p.id === id)).filter(Boolean);
+  const sig = JSON.stringify(rows.map(r => [r.id, r.alias, r.badge, r.summary, r.parallel, r.context]));
+  if (signatures.get('preset-buttons') === sig) return;
+  signatures.set('preset-buttons', sig);
+  const frag = document.createDocumentFragment();
+  for (const row of rows) {
+    frag.append(buildPresetCard(row, row.id === 'qwen4-strata-256k'));
+  }
+  byId('preset-buttons').replaceChildren(frag);
+}
+
+function renderMorePresets(presets) {
+  const rows = presets.filter(p => !PRIMARY_QWEN4_IDS.includes(p.id));
+  const sig = JSON.stringify(rows.map(r => [r.id, r.alias, r.group, r.engine, r.badge, r.hint, r.context, r.parallel]));
+  if (signatures.get('more-presets') === sig) return;
+  signatures.set('more-presets', sig);
+  const frag = document.createDocumentFragment();
+  const groupKeys = new Set([...GROUP_ORDER, ...rows.map(r => r.group || r.engine)]);
+  for (const grp of groupKeys) {
+    const members = rows.filter(r => (r.group || r.engine) === grp);
+    if (!members.length) continue;
+    if (grp === 'strata') {
+      members.sort((a, b) => Number(b.id === 'strata-iq3') - Number(a.id === 'strata-iq3'));
+    }
+    frag.append(node('h3', GROUP_LABELS[grp] || grp, 'group-name'));
+    const grid = node('div', '', 'preset-grid');
+    for (const row of members) grid.append(buildPresetCard(row, false));
+    frag.append(grid);
+  }
+  byId('more-presets').replaceChildren(frag);
+  text('more-count', `${rows.length} presets · Strata · SGLang · Hy4 · Qwen3.6 · Infer`);
+}
+
+function renderLegacyGrid(id, rows, kind) {
+  const sig = JSON.stringify(rows.map(r => [r.id, r.label, r.hint]));
+  if (signatures.get(id) === sig) return;
+  signatures.set(id, sig);
+  const frag = document.createDocumentFragment();
+  for (const row of rows) frag.append(buildLegacyButton(kind, row));
+  byId(id).replaceChildren(frag);
+}
+
+function switchLine(s) {
+  const target = s.switching_to || pending;
+  const parts = [target ? `switching → ${target}` : 'switching'];
+  if (s.switch_stage) parts.push(s.switch_stage.replaceAll('_', ' '));
+  if (s.switch_detail) parts.push(s.switch_detail);
+  if (s.switch_elapsed_s != null) parts.push(`${Math.round(s.switch_elapsed_s)}s elapsed`);
+  if (s.switch_expected_s) parts.push(`~${s.switch_expected_s}s expected`);
+  return parts.join(' · ');
+}
+
+function updateVram(s) {
+  const fill = byId('vram-fill');
+  const bar = byId('vram-bar');
+  const v = s?.gpu_vram;
+  if (!v || !v.total_mib) {
+    text('vram-text', s ? 'telemetry unavailable' : 'unlock to read');
+    fill.style.width = '0%';
+    fill.classList.remove('warn', 'crit');
+    bar.setAttribute('aria-valuenow', '0');
+    return;
+  }
+  const usedG = (v.used_mib / 1024).toFixed(1);
+  const totalG = (v.total_mib / 1024).toFixed(1);
+  const freeG = (v.free_mib / 1024).toFixed(1);
+  const pct = Math.max(0, Math.min(100, Math.round((v.used_mib / v.total_mib) * 100)));
+  text('vram-text', `${usedG} / ${totalG} GiB · ${freeG} GiB free`);
+  fill.style.width = `${pct}%`;
+  fill.classList.toggle('crit', v.free_mib < 1024);
+  fill.classList.toggle('warn', v.free_mib >= 1024 && v.free_mib < 2048);
+  bar.setAttribute('aria-valuenow', String(pct));
+}
+
+function render() {
+  const s = status;
+  const presets = s ? s.presets : presetSeed;
+  const models = s ? s.models : modelSeed;
+  const profiles = s ? s.profiles : [];
+
+  renderPrimaryQwen4(presets);
+  renderMorePresets(presets);
+  renderLegacyGrid('model-buttons', models, 'alias');
+  renderLegacyGrid('buttons', profiles, 'profile');
+
+  const busy = Boolean(pending || s?.busy);
+  const eng = s?.engine || 'none';
+  const live = Boolean(s && !s.busy && eng !== 'none');
+  const activePreset = live ? presets.find(p => p.id === s.preset) : null;
+  const str = live && eng === 'strata';
+  const inf = live && eng === 'infer';
+
+  // Status badge
+  const badge = byId('status-badge');
+  badge.classList.remove('is-online', 'is-switching', 'is-error');
+  if (busy) {
+    badge.classList.add('is-switching');
+    text('status-badge-text', 'SWITCHING');
+  } else if (live) {
+    badge.classList.add('is-online');
+    text('status-badge-text', 'ONLINE');
+  } else if (statusError || s?.switch_error) {
+    badge.classList.add('is-error');
+    text('status-badge-text', 'ERROR');
+  } else if (s) {
+    text('status-badge-text', 'OFFLINE');
+  } else {
+    text('status-badge-text', connecting ? 'CONNECTING' : 'LOCKED');
+  }
+
+  // Active model headline + canonical subtitle
+  let headline = 'qwen4-256k';
+  let canonicalSub = 'Unlock with LAN bearer key for live status & switching';
+  let cmdModel = 'qwen4-256k';
+
+  if (s) {
+    if (busy) {
+      headline = s.switching_to || pending || 'Switching…';
+      canonicalSub = 'GPU reload in progress — waiting for /health';
+    } else if (live) {
+      const shortAlias = s.active_alias || (activePreset && activePreset.engine === 'local' ? activePreset.alias : null);
+      const canonId = s.active_preset || s.preset || (str ? s.strata_preset : s.model_id || s.model) || '—';
+      headline = shortAlias || canonId;
+      canonicalSub = shortAlias && shortAlias !== canonId
+        ? `${canonId}${activePreset?.label ? ' · ' + activePreset.label : ''}`
+        : (activePreset?.label && activePreset.label !== headline ? activePreset.label : `${eng} backend active`);
+      cmdModel = shortAlias || (s.preset || s.model_id || 'qwen4-256k');
+    } else {
+      headline = 'No active engine';
+      canonicalSub = 'Select a model card below to launch on GPU';
+    }
+  } else if (statusError) {
+    headline = 'Status unavailable';
+    canonicalSub = statusError;
+  }
+
+  text('selection-heading', headline);
+  text('selection-canonical', canonicalSub);
+
+  // Slots x Context, Engine, Family, VRAM
+  const slotsVal = live ? (s.slots || activePreset?.parallel || 1) : null;
+  const ctxVal = live ? (s.n_ctx || activePreset?.context || (str ? 131072 : null)) : null;
+  text('cur-slots-ctx', live && ctxVal ? `${slotsVal} × ${fmtCtx(ctxVal)}` : '—');
+  text('cur-engine', live ? (str && s.strata_preset ? `strata · ${s.strata_preset}` : eng) : (s && !busy ? 'none' : '—'));
+  text('cur-family', live ? (str ? 'strata' : (s.family || '—')) : '—');
+  updateVram(s);
+
+  // Dynamic command strip
+  text('cmd-omp', `omp --model infer/${cmdModel} --thinking low`);
+  text('cmd-url', defaultApiUrl());
+
+  // Busy & Error lines
+  const unavailable = s && !busy && !live && s.selected_engine
+    ? `Selected ${s.selected_engine}${s.selected_strata_preset && ['strata', 'local'].includes(s.selected_engine) ? ' · ' + s.selected_strata_preset : ''} is unavailable. Select a preset to recover.`
+    : '';
+  text(
+    'cur-busy',
+    s?.busy ? switchLine(s)
+      : pending ? `Checking switch → ${pending}`
+      : s?.switch_error ? 'switch failed'
+      : unavailable ? 'unavailable'
+      : live ? 'ready · idle'
+      : s ? 'idle'
+      : statusError ? 'unreachable'
+      : 'locked'
+  );
+  byId('busy-row').classList.toggle('busy-on', Boolean(busy || s?.switch_error || unavailable));
+  text('err', [...new Set([requestError, statusError, s?.switch_error, unavailable].filter(Boolean))].join(' '));
+
+  // Auth bar state
+  const connected = Boolean(bearer && !connecting && s);
+  const authState = byId('auth-state');
+  authState.classList.toggle('auth-state-ok', connected);
+  text(
+    'auth-state',
+    connecting ? 'Router Access · Connecting…'
+      : connected ? 'Router Access · Unlocked'
+      : bearer ? 'Router Access · Verifying…'
+      : 'Router Access · Locked'
+  );
+  byId('auth-input-row').hidden = connected;
+  byId('auth-clear').hidden = !connected;
+  byId('auth-submit').disabled = Boolean(connecting || pending);
+  byId('auth-clear').disabled = Boolean(connecting || pending);
+  text(
+    'auth-note',
+    connected
+      ? (byId('remember-tab').checked ? 'Saved in tab sessionStorage.' : 'In memory only (cleared on reload).')
+      : 'Never leaves this browser tab.'
+  );
+
+  // Preset cards live state
+  for (const cardEl of document.querySelectorAll('article[data-preset-card]')) {
+    const pid = cardEl.dataset.presetCard;
+    const row = presets.find(p => p.id === pid);
+    if (!row) continue;
+    const isInferMissing = row.engine === 'infer' && row.alias && s && models.find(m => m.id === row.alias)?.on_disk !== true;
+    const missing = row.available === false || isInferMissing;
+    const active = Boolean(activePreset && pid === s.preset);
+    cardEl.classList.toggle('active', active);
+    cardEl.classList.toggle('missing', Boolean(missing));
+
+    const sw = cardEl.querySelector('button.switch-btn');
+    const note = cardEl.querySelector('.card-note');
+    sw.classList.toggle('is-active', active);
+    sw.setAttribute('aria-pressed', String(active));
+    sw.disabled = Boolean(!s || busy || missing || active);
+
+    const targetLabel = displayId(row);
+    const isTarget = busy && (pending === pid || s?.switching_to === pid || s?.switching_to === `local:${pid}`);
+    let btnLabel;
+    if (missing) btnLabel = 'Weights unavailable';
+    else if (active) btnLabel = 'Active on GPU';
+    else if (isTarget) btnLabel = 'Switching…';
+    else if (!s) btnLabel = 'Unlock to switch';
+    else if (busy) btnLabel = 'Switch in progress';
+    else btnLabel = `Switch to ${targetLabel} →`;
+    if (sw.textContent !== btnLabel) sw.textContent = btnLabel;
+
+    const noteText = active ? 'Live' : missing ? 'Missing on disk' : '';
+    if (note.textContent !== noteText) note.textContent = noteText;
+  }
+
+  // Legacy infer buttons (#model-buttons, #buttons)
+  text(
+    'context-note',
+    !s ? 'Unlock with your LAN key to inspect infer context options.'
+      : inf ? 'Applies to the current infer model.'
+      : 'Context controls require a running infer model. Select an infer preset above to return.'
+  );
+  for (const b of document.querySelectorAll('button.legacy-card')) {
+    const {alias, profile} = b.dataset;
+    const row = alias ? models.find(m => m.id === alias) : profiles.find(p => p.id === profile);
+    if (!row) continue;
+    const missing = row.available === false || row.on_disk === false;
+    const active = Boolean(inf && (alias ? alias === s.model : profile === s.profile));
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', String(active));
+    b.disabled = Boolean(!s || busy || missing || (profile && !inf));
+    const caption = missing ? (row.reason || 'Unavailable')
+      : active ? 'Active'
+      : !s ? 'Unlock to select'
+      : busy ? 'Switch in progress'
+      : profile && !inf ? 'Infer only'
+      : `Select ${alias ? 'model' : 'context'} →`;
+    const st = b.querySelector('.l-state');
+    if (st.textContent !== caption) st.textContent = caption;
+  }
+}
+
+function headers() {
+  if (!bearer) throw new Error('Enter the LAN API key to unlock.');
+  return {Authorization: 'Bearer ' + bearer};
+}
+
+async function responseData(r) {
+  const data = await r.json().catch(() => null);
+  if (!r.ok) {
+    const error = new Error(data?.error?.message || `Router returned HTTP ${r.status}.`);
+    error.status = r.status;
+    throw error;
+  }
+  if (!data || typeof data.busy !== 'boolean' || !Array.isArray(data.presets) || !Array.isArray(data.models) || !Array.isArray(data.profiles)) {
+    throw new Error('Router returned an incomplete status.');
+  }
+  return data;
+}
+
+async function readStatus() {
+  return responseData(await fetch('/status', {
+    cache: 'no-store',
+    headers: headers(),
+    signal: AbortSignal.timeout(30000),
+  }));
+}
+
+function statusFailed(error) {
+  status = null;
+  if (error.status === 401 || error.status === 403) {
+    bearer = '';
+    clearSessionBearer();
+    statusError = 'Access denied. Enter the LAN API key to unlock.';
+  } else {
+    statusError = 'Could not read live status: ' + error.message;
+  }
+}
+
+function schedule(token) {
+  if (bearer && token === revision) {
+    timer = setTimeout(() => poll(token), status?.busy ? 1000 : 2000);
+  }
+}
+
+async function poll(token) {
+  try {
+    const data = await readStatus();
+    if (token !== revision) return;
+    status = data;
+    statusError = '';
+    saveSessionBearer(bearer);
+  } catch (error) {
+    if (token !== revision) return;
+    statusFailed(error);
+    if (connecting) bearer = '';
+  }
+  connecting = false;
+  render();
+  schedule(token);
+}
+
+async function postSwitch(kind, id) {
+  if (!bearer || !status || status.busy || pending) return;
+  const startingEngine = status.engine;
+  const targetEngine = kind === 'preset' && status.presets.find(p => p.id === id)?.engine;
+  const token = ++revision;
+  clearTimeout(timer);
+  pending = id;
+  requestError = '';
+  statusError = '';
+  render();
+  try {
+    const [url, field] = actions[kind];
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: {...headers(), 'Content-Type': 'application/json'},
+      body: JSON.stringify({[field]: id}),
+    });
+    const data = await responseData(r);
+    status = data;
+    render();
+    if (r.status === 202 || data.async || data.busy) {
+      const engineSwitch = [startingEngine, targetEngine, data.engine].some(e => ['strata', 'sglang', 'local'].includes(e));
+      const deadline = performance.now() + (engineSwitch ? 910000 : 200000);
+      while (true) {
+        status = await readStatus();
+        render();
+        if (!status.busy) break;
+        if (performance.now() >= deadline) {
+          throw new Error('Timed out waiting for the switch. Check live status before selecting again.');
+        }
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    }
+    if (status.switch_error) throw new Error(status.switch_error);
+  } catch (error) {
+    // Transport failure is not proof the switch failed. Never replay a POST.
+    requestError = error.message;
+    if (error.status === 401 || error.status === 403) {
+      statusFailed(error);
+    } else {
+      status = null;
+      render();
+      try { status = await readStatus(); } catch (e) { statusFailed(e); }
+    }
+  } finally {
+    pending = '';
+    render();
+    schedule(token);
+  }
+}
+
+// Event bindings
+byId('auth-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (connecting || pending) return;
+  const input = byId('lan-key');
+  const raw = input.value.trim();
+  if (!raw) { input.focus(); return; }
+  clearTimeout(timer);
+  bearer = raw;
+  input.value = '';
+  status = null;
+  connecting = true;
+  statusError = '';
+  requestError = '';
+  render();
+  poll(++revision);
+});
+
+byId('auth-clear').addEventListener('click', () => {
+  if (connecting || pending) return;
+  clearTimeout(timer);
+  ++revision;
+  bearer = '';
+  status = null;
+  statusError = '';
+  requestError = '';
+  clearSessionBearer();
+  render();
+  byId('lan-key').focus();
+});
+
+byId('remember-tab').addEventListener('change', () => {
+  if (byId('remember-tab').checked && bearer && status) saveSessionBearer(bearer);
+  else clearSessionBearer();
+  render();
+});
+
+byId('copy-omp').addEventListener('click', function () {
+  copyText(byId('cmd-omp').textContent, this);
+});
+byId('copy-url').addEventListener('click', function () {
+  copyText(byId('cmd-url').textContent, this);
+});
+text('cmd-url', defaultApiUrl());
+text('ref-ts-url', defaultApiUrl());
+text('ref-curl', `curl -s ${defaultApiUrl()}/chat/completions -H "Authorization: Bearer $INFER_KEY" -H "Content-Type: application/json" -d '{"model":"qwen4-256k","messages":[{"role":"user","content":"Reply OK"}],"max_tokens":32}'`);
+for (const btn of document.querySelectorAll('button[data-copy-target]')) {
+  btn.addEventListener('click', () => {
+    const target = byId(btn.dataset.copyTarget);
+    if (target) copyText(target.textContent, btn);
+  });
+}
+
+// Auto-unlock from tab sessionStorage on reload
+const saved = loadSessionBearer();
+if (saved) {
+  bearer = saved;
+  connecting = true;
+  render();
+  poll(++revision);
+} else {
+  render();
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+[Unit]
+Description=Strata generation-checked metrics exporter
+PartOf=strata-observe.target
+After=strata-default.service
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/state/strata-observability/service
+ExecStart=/usr/bin/python3 -B -m monitoring.sealed serve %h/.local/state/strata-observability/sealed
+Restart=on-failure
+RestartSec=10s
+Nice=10
+UMask=0077
+NoNewPrivileges=yes

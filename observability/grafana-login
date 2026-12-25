@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -eu
+password_file="$HOME/.local/state/strata-observability/credentials/grafana.password"
+if [[ ! -s "$password_file" || ! -r "$password_file" ]]; then
+  echo 'Grafana password file missing or unreadable. Run as the monitoring user.' >&2
+  exit 1
+fi
+printf 'Grafana: http://127.0.0.1:13000\nUsername: admin\nPassword: '
+cat -- "$password_file"

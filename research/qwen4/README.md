@@ -1,0 +1,121 @@
+# Qwen4 experiments
+
+Historical issue, PR and commit records referenced below remain private.
+
+The single-session target is `qwen4-256k` on the serving host. Start with the [results index](../../docs/research/INDEX.md) and [storage map](../README.md). Historical `run_phase*` and `run_strata_*` drivers describe earlier configurations; they are not the current picker entry point.
+
+The evaluation fixtures included here are public benchmark material, not unseen or private tests for future evaluations. “Held-out” and “hidden” describe their separation from model feedback during the historical runs; they do not imply present-day secrecy.
+
+## Offline checks
+
+From the engine checkout on the serving host, set `INFER_DATA_DIR` to the canonical shared data root described in the [storage map](../README.md), with the installed runtime, tokenizer and sealed deployment helpers available:
+
+```bash
+python3 -B -m unittest discover -s research/qwen4 -p 'test_deep256*.py'
+python3 -B research/qwen4/deep256_ncu.py  # pinned binaries and sections only
+```
+
+These checks don't reserve the GPU. `test_qwen4_efforts.py --live` is a separate **live** OMP tool-call test, not part of offline discovery.
+
+Historical artifact locations are supplied explicitly, without defaults. Set only
+the variables needed by the driver you are running:
+
+- `DEEP256_REPLAY_PLAN`: epoch 28 plan file, required by the replay fixture and replay runner.
+- `DEEP256_REPEAT_PARENT`: epoch 18 run directory, required by the repeat, history and replay runners.
+- `DEEP256_HISTORY_PLAN`: epoch 20 plan file, required by the history runner.
+- `DEEP256_HISTORY_BASELINE`: epoch 22 run directory, required by the history runner with `--split`.
+- `DEEP256_RETRY_PRIOR_PLAN`: epoch 16 plan file, required by retry workload verification.
+- `DEEP256_REPAIRS_PARENT`: original parent campaign directory, required by the repairs and retry runners.
+- `DEEP256_REPAIRS_REFERENCE`: epoch 13 qualification directory containing `parity/` and `sweep/`, required by the repairs runner.
+- `DEEP256_REPAIRS_SELECTIVE`: epoch 13 selective build's `strata` executable, required by the repairs runner.
+- `DEEP256_PREFIX_AUDIT_PRIOR`: epoch 41 run directory containing `comparison/`, required by the epoch 43 prefix screen.
+
+These must refer to the original matching private artifacts; the existing hash
+and identity checks still apply. Setting paths does not authorize GPU execution
+or replace the exclusive GPU handoff.
+
+### Native replay · epoch 31
+
+From `research/qwen4`, run the portable tests (also in CI; the synthetic I/O test uses C++20 `g++` and `libcrypto.so.3`):
+
+```bash
+python3 -B -m unittest -v test_deep256_replay_fixture test_deep256_replay \
+  test_deep256_worker test_deep256_worker_state test_deep256_worker_io
+```
+
+On the serving host only, check the branch-B split with the installed tokenizer, run the [CPU checkpoint and adapter gate](test_deep256_native.py), then build and freeze a private diagnostic **offline**:
+
+```bash
+set -e
+umask 077
+export CUDA_VISIBLE_DEVICES=''
+python3 -B deep256_replay_fixture.py
+python3 -B -m unittest -v test_deep256_native
+RUN=$(mktemp -d "$INFER_DATA_DIR/qwen4-trial/optimization/epoch31-XXXXXXXX")
+python3 -B deep256_worker_build.py "$RUN"
+python3 -B run_deep256_replay.py "$RUN"
+```
+
+The [builder](deep256_worker_build.py) patches a private export of `~/dev/Strata` at `fcb3e827`, compiles serially with CUDA 12.8 headers and links pinned epoch 13 `q4_lite` archives. `build.json` binds the inputs and binary. The freeze checks the linked worker's private input parser for all five arms, not device parity. Keep the entire run private. Never install this binary or substitute it for the serving build.
+
+Live `--execute` requires separate authorization, an exclusive guarded GPU handoff and recovery. One fresh worker per arm, one C1/S1/R/S2/C2 bracket, text only, host-authoritative K8V4 with draft, no retained checkpoints, no retries or timing claims. See the [native replay roadmap](../../docs/research/native-replay.md).
+
+### Prefill cut · epoch 33
+
+For #33, use the same offline commands with `epoch33-XXXXXXXX` in `mktemp`. The directory selects the frozen order **C1 T1 S1 S2 T2 C2**. C reads straight through; T splits at 20,017 without saving; S adds a synchronized snapshot there. No arm restores. Each pair must agree before comparing the cut (C/T) and capture (T/S). Grade the exact branch-B key separately; a length stop cannot pass. The same exclusive handoff and recovery rules apply.
+
+### Short-tail dispatch · epoch 35
+
+For #35, use the same offline sequence with `epoch35-XXXXXXXX`. The order is **C1 D1 W1 B1 B2 W2 D2 C2**. C is uninterrupted. At the same cut, D uses native dispatch, W selects verifier windows and B selects batched prefill for the remaining 32 cells only. No snapshots. Completed tail widths and the actual route must agree within pairs and between D and its corresponding forced control. The final prompt token stays in the verifier in all arms. Same exclusive handoff and recovery rules.
+
+### Batch residual probes · epoch 37
+
+For #37, `epoch37-XXXXXXXX` selects **B1 P1 P2 P3 P4 B2**. All six workers force a single 32-row batch after the same cut. Only P workers copy the last pre-cut residual and 32 tail rows from synchronized prefill callbacks. Compare private row hashes in prompt order, then the original final prompt and decode observations. A changing sampled row without a changing final prompt residual does not reproduce #35. The B pair tracks repeatability without extra readback. Same offline checks and exclusive handoff as above.
+
+### Shared snapshot tail · epoch 39
+
+For #39, run `python3 -B run_deep256_prefix.py "$run"` from this directory with a fresh private `epoch39-XXXXXXXX` directory on the optimization volume. Only after admission, `--execute` runs the guarded A1/B/A2 comparison. B leaves the last 512 characters of each explicitly shared snapshot out of the pin, not out of the prompt. The epoch 28 quality and reuse gates still apply. Screening also requires higher verified repair throughput than both controls and incremental first-writer reuse for every repair after the seed.
+
+### Scoped reuse and hidden checks · epochs 41 and 43
+
+The same prefix runner accepts `epoch41-XXXXXXXX` for pins limited to shared jobs, not private branch conversations. `epoch43-XXXXXXXX` adds [hidden checks](deep256_hidden_cases.py) for all four tasks whose submissions differed, including retries, and a [second coding workload](deep256_transfer_cases.py). Both use the same release and guarded handoff. A historical result requires the matching arm, task, attempt, prompt and answer hashes. Hidden checks count towards elapsed time but never steer retries. The two repositories have separate solve counts and throughput; neither can compensate for a regression in the other.
+
+### Localized retries · epoch 45
+
+Run the prefix screen in a fresh private `epoch45-XXXXXXXX` directory. All arms use the scoped pins from epoch 43 B. Only the candidate changes the failed writer’s retry to [one exact edit](deep256_local_edit.py) against the original broken function. The same sandbox grades the reconstructed submission. A malformed edit consumes the retry. Compare verified rates per repository only when the first attempts match and both controls reproduce.
+
+### Paired retries · epoch 47
+
+Use the prefix runner with a fresh private `epoch47-XXXXXXXX` directory. Each of three fresh workers generates the first answer once per task. [Paired retries](deep256_shared_writer.py) use those same failures in whole/edit/edit/whole order, never feeding one retry into another. Each policy pays for the shared writer and its own sweep. Do not sum those four costs as actual elapsed time or select the best retry.
+
+### Public contract examples · epoch 49
+
+Use a private `epoch49-XXXXXXXX` directory for the same shared-writer comparison with whole-function retries throughout. Only X1 and X2 add a [worked example](deep256_contract_examples.py) for three previously unsolved tasks. The other failures are unchanged controls. Offline checks require examples to be distinct from grading inputs and to distinguish the reference from the broken function. Five additional route cases were graded without entering retry feedback in the historical run; the included cases are public.
+
+## Experiment components
+
+| Task | Source |
+| --- | --- |
+| Freeze a run, bracket candidates and evaluate retention | [Coordinator](run_deep256.py) · [Picker lease and recovery](deep256_host.py) |
+| Render identical workloads and grade outputs | [Fixtures](deep256_fixture_pool.py) · [Panel](deep256_panel.py) · [Example validation](deep256_examples.py) |
+| Measure the machine and interpret traces | [CUDA probe](deep256_probe.cu) · [Bounds](deep256_bounds.py) · [Trace analysis](deep256_traces.py) |
+| Compare selection and row-scoring kernels | [Isolated build](deep256_build.sh) · [Scorer variants](deep256_rows_build.py) · [Graph parity](deep256_rows_parity.cpp) |
+| Grade repository repairs and retries | [Repairs](run_deep256_repairs.py) · [Retry panel](run_deep256_retry.py) · [Repeatability](run_deep256_repeat.py) |
+| Track order-dependent verifier output | [History and split driver](run_deep256_history.py) · [Epoch 24](../../docs/research/epochs/24.md) |
+| Compare explicit repository prefix checkpoints | [Screen](run_deep256_prefix.py) · [Decision rules](deep256_prefix_gate.py) · [Epoch 28 blocker](../../docs/research/epochs/28.md) |
+| Inspect GPU kernels | [Nsight Compute launcher](deep256_ncu.py) |
+
+Use a new private run directory for new inputs. Existing manifests pin file identity as well as hashes. Never edit a frozen build, overwrite a receipt or run two GPU trials concurrently. The original `--run` campaign assumes its original control, not an arbitrary later deployment.
+
+## Nsight Compute
+
+Reserve an idle maintenance window. Both profiling modes temporarily take `:8090` offline and require interactive approval on the server. They profile `qsa_rows_bench`, **not** the serving process. Run as the picker owner, not as root.
+
+```bash
+cd ~/dev/infer-server/research/qwen4
+python3 -B deep256_ncu.py --attach wave164  # or --attach stock
+```
+
+Match the Windows Nsight Compute version to the pinned Linux CLI (2025.4.1). Wait for the listener message, then use **Interactive Profile → Attach**, with clock control **None**. The target listens on port 49152 for up to ten minutes. Keep the desktop scan range at 49152–49215. If the desktop scans the host directly rather than forwarding over SSH, the loopback-only target will not appear. Don't expose the profiler publicly.
+
+For non-interactive collection use `python3 -B deep256_ncu.py --run` instead. It compares wide and split selection on the stock benchmark and prints a copy command after validating both reports. Open `.ncu-rep` in Nsight Compute and `.nsys-rep` in Nsight Systems. After a session check `~/dev/infer-deploy/bin/status` before resuming traffic.

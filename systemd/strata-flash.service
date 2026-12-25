@@ -1,0 +1,30 @@
+[Unit]
+Description=Strata Flash-Next on :8080 (boot-default engine)
+Documentation=file://%h/app/infer-server/README.md
+After=network.target
+# One brain on the card / :8080 — starting this stops infer llama-server.
+Conflicts=infer-qwen.service
+# Do NOT Wants=infer-qwen. Router (:8090) stays independent for the picker.
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=%h/app/infer-server
+# Strata CLI lives in ~/.local/bin; systemd user PATH often omits it.
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=STRATA_BIN=%h/.local/bin/strata
+Environment=STRATA_ACCESS=lan
+Environment=STRATA_API_KEY=local
+Environment=DEFAULT_STRATA_PRESET=Qwen3.8-Flash-Q2_0-128K
+# Prevent switch-engine → systemctl start → ExecStart recursion.
+Environment=STRATA_UNIT_BOOTSTRAP=1
+# Reuses switch-engine so .engine-state + OMP api-key sync stay consistent.
+ExecStart=%h/app/infer-server/scripts/switch-engine.sh strata Qwen3.8-Flash-Q2_0-128K
+# Runtime is reparented to PID 1 after launch; stop via strata CLI (not cgroup kill).
+ExecStop=%h/.local/bin/strata launch --stop --yes
+# Model load can take ~30–120s; leave headroom.
+TimeoutStartSec=300
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target

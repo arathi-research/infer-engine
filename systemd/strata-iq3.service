@@ -1,0 +1,21 @@
+[Unit]
+Description=Picker-operated Strata IQ3_XXS (three 128K slots)
+After=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=%h/app/infer-server
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+UMask=0077
+# Strata's plain launcher can print connection details. Never send these to the journal.
+StandardOutput=null
+StandardError=null
+ExecStart=/usr/bin/python3 -B %h/app/infer-server/scripts/quality-runtime.py iq3-bootstrap
+ExecStop=%h/.local/bin/strata launch --stop --preset Qwen3.8-Flash-IQ3_XXS-128K --yes
+KillMode=control-group
+TimeoutStartSec=180
+TimeoutStopSec=90
+Restart=no
+
+# Deliberately static: only the picker starts this unit, after proving release.

@@ -1,0 +1,87 @@
+--- a/engine/src/core/verify.cpp
++++ b/engine/src/core/verify.cpp
+@@ -13,4 +13,5 @@
+ #include "strata/kernels/gfx_arch.hpp"
+ #include "strata/core/verify.hpp"
++#include "deep256_worker_verify.hpp"
+ #include "strata/core/peer_experts.hpp"
+ #include "strata/core/pending_cuda_error.hpp"
+@@ -3156,6 +3157,18 @@
+                 return false;
+             }
+         }
++        // Record only dispatch metadata here, including an actual bitplane
++        // fallback to MMVQ. A peer split never has a complete local result.
++        if (!batch_rec_ && T <= replay31::verify_detail::max_rows && h0 + HT == T) {
++            using replay31::verify_detail::Head;
++            auto& replay = replay31::verify_detail::graphs[ar_off_][sel_long_][T];
++            replay = {};
++            if (lb_ == 0 && ple_on && !(mix_q8 && fuse_head_gr) && !(head_ && head_->is_split())) {
++                if (!head_bitplane_used_) replay.head = Head::logits;
++                // Multiple chunks reuse xq_ and can even take different paths.
++                else if (T <= kFusedGrMaxT) replay.head = Head::reduction;
++            }
++        }
+       }   // the head's column chunks
+         // Greedy, the default, is recorded here as before (no extra launch or sync per window). A request that
+         // samples or penalizes is sampled again host-side after the replay (run()) with its own parameters and a
+@@ -3441,5 +3454,7 @@
+     const bool made = instantiate_evicting(exec_t, graph, {}, "verify: instantiate: ", err, T, iflags);
+     cudaGraphDestroy(graph);
+     if (!made) return false;
++    if (T <= replay31::verify_detail::max_rows)
++        replay31::verify_detail::graphs[ar_off_][sel_long_][T].exec = exec_t;
+     const cudaError_t ue = cudaGraphUpload(exec_t, cs_);
+     const cudaError_t us = cudaStreamSynchronize(cs_);
+@@ -3861,4 +3876,15 @@
+     const ModelGeometry& g = *g_;
+     SessionState& ss = *ss_;
++    const bool replay_window = replay31::verify_detail::pending();
++    if (replay_window && (T > replay31::verify_detail::max_rows || lb_ != 0 || le_ != g.n_layers || next_ ||
++                          g.n_embd != kCompiledGeometry.n_embd || g.hc != kCompiledGeometry.hc ||
++                          g.n_head != kCompiledGeometry.n_head || g.n_head_kv != kCompiledGeometry.n_head_kv ||
++                          g.idx_q_heads != kCompiledGeometry.idx_q_heads ||
++                          n_vocab_ != kCompiledGeometry.n_vocab || !nan_guard_on() || !h_nf_ ||
++                          !head_sampling_ || !sampling_.greedy || sampling_.temperature != 0.0f ||
++                          hist_d_ || sampling_.logit_bias || measure || prelaunched_ ||
++                          std::getenv("STRATA_LOGITS_DUMP") || std::getenv("STRATA_DBG_NAN"))) {
++        return replay31::verify_detail::fail(err);
++    }
+     if (pos0 + T > ss.qsa_states[ss.qsa_primary()].max_cells) { err = "verify: the window runs past the context"; return false; }
+     // the overlapped split launched this stage's window already: keep the graph variant (#871) chosen for it then,
+@@ -3871,4 +3897,12 @@
+     sel_long_ = select_long_on() && pos0 + T >= select_long_at() ? 1 : 0;
+     if (!capture(T, err) || !capture_commit(err)) return false;
++    auto replay_head = replay31::verify_detail::Head::unsupported;
++    if (replay_window) {
++        const auto& graph = replay31::verify_detail::graphs[ar_off_][sel_long_][T];
++        const auto exec = ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T];
++        if (!exec || graph.exec != exec || graph.head == replay31::verify_detail::Head::unsupported)
++            return replay31::verify_detail::fail(err);
++        replay_head = graph.head;
++    }
+     const bool chain = chain_overlap();
+     if (chain) {   // capture the next stage's window here, on this thread, so the helper only stages and launches
+@@ -4350,7 +4384,22 @@
+     VDBG("window done\n");
+     if (megakernel_stall_take()) {
++        if (replay_window) return replay31::verify_detail::fail(err);
+         megakernel_off();
+         return run(T, tokens, pos0, pool, user, out, err);
+     }
++    if (replay_window) {
++        // The graph is synchronized, the mapped picks consumed, and no
++        // resampling, commit or subsequent window has reused its buffers.
++        try {
++            if (nf_mask_) return replay31::verify_detail::fail(err);
++            // note_nonfinite scans only the first kVerifyMaxT rows.
++            for (int i = kVerifyMaxT * kNonfiniteBlocks; i < T * kNonfiniteBlocks; ++i)
++                if (h_nf_[i]) return replay31::verify_detail::fail(err);
++            replay31::verify_detail::observe(replay_head, T, pos0, tokens, out, tok_, step_,
++                                            pos_, max_t_, emb_, ple_, R_, head_logits_, xq_);
++        } catch (const std::exception&) {
++            return replay31::verify_detail::fail(err);
++        }
++    }
+     ++windows;
+     progress_at("decode");

@@ -1,0 +1,62 @@
+--- a/engine/include/strata/spec/draft_policy.hpp
++++ b/engine/include/strata/spec/draft_policy.hpp
+@@ -154,6 +154,15 @@
+     static constexpr int kCtxBuckets = 3;   // STRATA_SPEC_COST: row costs per context length (< 6K, < 24K, longer)
+ 
+     explicit DraftPolicy(int max_t, double margin = 0.03);
++
++    // Prompt-specific outcomes start from their priors. Keep measured window
++    // costs, timing probe history, calibration and disabled graph sizes.
++    void reset_acceptance() {
++        mtp_tok_ = {}; mtp_n_ = {};
++        ok_ = {}; bad_ = {};
++        cok_ = {}; cbad_ = {};
++        pa_ok_ = {}; pa_n_ = {};
++    }
+ 
+     struct Pick {
+         bool lookup = false;
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -21808,6 +21808,7 @@
+                 extra_sources_reset();
+                 for (int64_t t : ids) { const int32_t t32 = (int32_t) t; extra_sources_append(&t32, 1); }
+             }
++            policy.reset_acceptance();
+             // This request's source planner: the live policy at its start, then only committed outcomes (no round
+             // times, no rows past the accepted ones: their Philox counters are drawn again by the next rounds).
+             auto source_policy = policy;
+--- a/engine/src/spec/draft_policy_test.cpp
++++ b/engine/src/spec/draft_policy_test.cpp
+@@ -29,6 +29,31 @@
+ 
+ int main() {
+     std::printf("draft_policy_test\n");
++    {
++        DraftPolicy p(6), fresh(6);
++        p.disable(6);
++        for (int t = 1; t <= 5; ++t) p.observe_forced(t, 12.0);
++        const float prob = 0.8f;
++        for (int i = 0; i < 50; ++i) {
++            p.observe(false, 4, 0, 0, 12.0);
++            p.observe(true, 3, 0, 30, 12.0);
++            p.observe_chain(2, 1, 2, 12, 12.0);
++            p.observe_probs(&prob, 1, 0);
++        }
++        check(p.choose(4, 1, 4).lookup && p.lookup_rate(30) < fresh.lookup_rate(30) &&
++              p.chain_rate(12) > fresh.chain_rate(12) && p.draft_rate(prob) < fresh.draft_rate(prob),
++              "first request learns MTP, suffix, chain and confidence outcomes");
++        const double learned = p.cost_ms(4);
++        p.reset_acceptance();
++        check(!p.choose(4, 1, 4).lookup && p.lookup_rate(30) == fresh.lookup_rate(30) &&
++              p.chain_rate(12) == fresh.chain_rate(12) && p.draft_rate(prob) == fresh.draft_rate(prob),
++              "second request uses fresh acceptance priors");
++        check(p.top_size() == 5 && p.cost_ms(4) == learned && learned != fresh.cost_ms(4),
++              "request boundary retains measured costs and disabled graph sizes");
++        p.observe(true, 4, 3, 30, 6.0);
++        check(p.cost_ms(4) < learned && p.lookup_rate(30) > fresh.lookup_rate(30),
++              "both timing and acceptance continue adapting within a request");
++    }
+     {
+         DraftPolicy p(6);
+         for (int i = 0; i < 50; ++i) p.observe(false, 4, 2, 0, cost(4));   // MTP windows of 4: 3 tokens each

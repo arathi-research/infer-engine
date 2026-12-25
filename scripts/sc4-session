@@ -1,0 +1,178 @@
+#!/usr/bin/python3 -B
+"""Use the installed stock SC4 on loopback for a bounded session, without changing boot."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import time
+from urllib.error import HTTPError, URLError
+
+BASE = Path(os.environ['INFER_DATA_DIR']) / 'inference-skill-20261117'
+V3 = BASE/'next128-decision-v3'
+PRIVATE = V3/'speed'
+PRIOR = Path(os.environ['INFER_SC4_PRIOR']) if os.environ.get('INFER_SC4_PRIOR') else None
+sys.path[:0] = [str(PRIVATE), str(BASE/'next128-v1')]
+from comparison_trial import applied, idle_q2, finish_without_interruption, request, protocol, rt
+from arms import INPUT, effective, redact
+from baseline import inventory, same_fallback
+from installed import unchanged
+from normal_return import sockets
+from track_guard import counters, validate
+
+UNIT = 'sc4-direct.service'
+SELF = Path(__file__).resolve()
+POINTER = Path('/run/user')/str(os.getuid())/'sc4-direct.json'
+PY = '/usr/bin/python3'
+
+
+def ensure(ok, why):
+    if not ok: raise RuntimeError(why)
+
+
+def active():
+    return rt.unit_info(UNIT).get('ActiveState') in ('active', 'activating')
+
+
+def current():
+    root = Path(rt.load(POINTER)['root'])
+    ensure(root.parent == BASE and root.name.startswith('sc4-direct-') and root == root.resolve(), 'invalid session pointer')
+    return root
+
+
+def check(root, watcher, baseline):
+    validate(baseline, counters())
+    beat = rt.load(root/'swapwatch/heartbeat.json')
+    ensure(watcher.poll() is None and not (root/'swapwatch/failure.json').exists() and 0 <= time.monotonic()-beat['monotonic'] <= 5, 'resource watcher lost or failed')
+
+
+def settle(root, watcher, baseline, group):
+    deadline = time.monotonic()+30
+    clean = 0
+    while time.monotonic() < deadline:
+        time.sleep(1); check(root,watcher,baseline)
+        free = not rt.cgroup_members(group) and not rt.gpu_processes() and not sockets('listening',(8080,18080)) and counters()['mem_available_bytes'] >= 52*1024**3
+        clean = clean+1 if free else 0
+        if clean == 10 and time.monotonic() <= deadline: return
+    raise RuntimeError('between-engine release did not settle')
+
+
+def owner(root):
+    data_dir = Path(os.environ['INFER_DATA_DIR'])
+    manager = dict(line.split('=', 1) for line in
+                   subprocess.check_output(['systemctl', '--user', 'show-environment'], text=True).splitlines()
+                   if '=' in line)
+    manager_dir = Path(manager.get('INFER_DATA_DIR', ''))
+    ensure(data_dir.is_absolute() and manager_dir.is_absolute()
+           and data_dir.resolve(strict=True) == manager_dir.resolve(strict=True)
+           and data_dir.is_dir(), 'shared data directory differs from systemd user manager')
+    ensure(rt.unit_info(UNIT)['MainPID']==str(os.getpid()), 'requires dedicated session owner')
+    lock=(BASE/'.next128-gpu-campaign.lock').open('a+'); fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    ensure(PRIOR is not None and PRIOR.is_absolute() and PRIOR.is_dir(), 'INFER_SC4_PRIOR must name an existing absolute directory')
+    baseline=counters(); initial=rt.load(PRIOR/'inventory.json'); same_fallback(initial)
+    unchanged(rt.load(PRIOR/'installed.json'))
+    ensure(rt.digest(INPUT/'runtime-config.json')=='475230611dbb7df78875f9ae81a1e030d8581f25ad8c6ec97a4c01e418cc6d1d','stock final evidence changed')
+    stock=rt.load(INPUT/'runtime-config.json'); model=stock['model']; cfg={'base_url':'http://127.0.0.1:18080/v1','model':model,'api_key':'sc4-'+secrets.token_urlsafe(32)}
+    argv=effective(protocol.sglang_command(cfg,stock['variant']),'SC4-control')
+    ensure(redact(argv)==redact(stock['argv']) and stock['logical_context']==131072,'stock runtime changed')
+    rt.save(root/'client.json',cfg)
+    rt.save(root/'runtime-config.json',dict(stock,argv=redact(argv)))
+    for name in ('variant.json','candidate-env.json'): rt.atomic(root/name,(INPUT/name).read_bytes())
+    ensure(stock['variant']==rt.load(root/'variant.json') and stock['environment']==rt.load(root/'candidate-env.json'),'stock environment mismatch')
+    # The frozen dense worker validates the original model path/argv via its stock-control schema.
+    # This session runs no benchmark evaluator.
+    rt.save(root/'comparison-spec.json',{'speed_arm':'SC4-control','engine':'sglang','model_path':stock['model_path'],'phases':['context']})
+    rt.save(root/'phase.json',{'phase':'passive','warmed':True})
+    with (root/'watch.log').open('xb') as log:
+        watch=subprocess.Popen([PY,'-B',V3/'swapwatch.py',root/'swapwatch','--owner-pid',str(os.getpid())],stdout=log,stderr=subprocess.STDOUT)
+    interrupted=False
+    try:
+        until=time.monotonic()+8
+        while not (root/'swapwatch/ready.json').exists() and watch.poll() is None and time.monotonic()<until: time.sleep(.1)
+        check(root,watch,baseline)
+        start=time.monotonic()
+        while time.monotonic()-start<60: check(root,watch,baseline);time.sleep(1)
+        idle_q2(rt.load(rt.FALLBACK_CONFIG));rt.snapshot(root)
+        rt.register_start(root,'supervisor',[PY,'-B',BASE/'tools/candidate_trial.py','supervise','--root',root,'--owner-pid',str(os.getpid())],log_path=root/'supervisor.log',lifecycle=False)
+        end=time.monotonic()+60
+        while True:
+            check(root,watch,baseline)
+            try:rt.armed(root);break
+            except (rt.Blocked,FileNotFoundError):
+                ensure(time.monotonic()<end,'independent watchdog not ready');time.sleep(.2)
+        live=inventory();group=live['units'][rt.FALLBACK_UNIT]['ControlGroup'];ensure(group,'missing Q2 cgroup')
+        rt.save(root/'phase.json',{'phase':'launch','warmed':False})
+        idle_q2(rt.load(rt.FALLBACK_CONFIG));check(root,watch,baseline)
+        with rt.locked(root):rt.armed(root);rt.update(root,production_interrupted=True)
+        interrupted=True
+        rt.systemctl('stop',rt.ROUTER_UNIT);idle_q2(rt.load(rt.FALLBACK_CONFIG));rt.systemctl('stop',rt.FALLBACK_UNIT,timeout=180)
+        settle(root,watch,baseline,group)
+        worker=rt.register_start(root,'worker',[PY,'-B',PRIVATE/'dense_worker.py',root],log_path=root/'candidate.log',deadline=45000,properties=('MemoryMax=48G','MemorySwapMax=0','OOMPolicy=stop','TasksMax=1024','LimitNOFILE=65536'))
+        state={'operation':UNIT,'stage':'startup','warmed':False,'worker':worker,'worker_must_run':True,'worker_log':str(root/'candidate.log'),'baseline':baseline,'deadline':time.monotonic()+44000}
+        rt.save(root/'trial-state.json',state); until=time.monotonic()+900
+        while True:
+            check(root,watch,baseline);rt.armed(root);ensure(time.monotonic()<until,'SC4 startup timed out')
+            try:request(cfg,'/health',timeout=2);break
+            except HTTPError as e:
+                if e.code!=503:raise
+            except (URLError,TimeoutError):pass
+            time.sleep(1)
+        applied('SC4-control',argv,argv,(root/'candidate.log').read_text());ensure(rt.load(root/'scratch/artifacts/launch-plan.json')['command']==redact(argv),'different launcher arguments')
+        wg=rt.unit_info(worker)['ControlGroup'];gpu=rt.gpu_processes();ensure(gpu and all(p['pid'] in rt.cgroup_members(wg) for p in gpu),'GPU ownership mismatch')
+        cards=request(cfg,'/v1/models')['data'];ensure(any(c['id']==model and c.get('max_model_len')==131072 for c in cards),'SC4 model/context mismatch')
+        try:request(dict(cfg,api_key='invalid'),'/v1/models');raise RuntimeError('unauthorized model access')
+        except HTTPError as e:ensure(e.code in (401,403),'unexpected auth status')
+        reply=ask(cfg,'What is 3+4? Return only the integer.',smoke=True);ensure(reply.strip()=='7','authenticated generation failed')
+        state.update(stage='serving',warmed=True);rt.save(root/'trial-state.json',state);rt.save(root/'phase.json',{'phase':'serving','warmed':True})
+        until=time.monotonic()+6
+        while True:
+            check(root,watch,baseline);h=rt.load(root/'swapwatch/heartbeat.json')
+            if h['phase']=='serving' and h['warmed']:break
+            ensure(time.monotonic()<until,'no warmed resource sample');time.sleep(.1)
+        deadline=time.monotonic()+12*3600
+        rt.save(root/'ready.json',{'model':model,'context':131072,'answer':reply,'base_url':cfg['base_url'],'expires_monotonic':deadline})
+        while not (root/'stop').exists() and time.monotonic()<deadline:
+            check(root,watch,baseline);rt.armed(root);time.sleep(1)
+        state.update(stage='normal-return',worker_must_run=False);rt.save(root/'trial-state.json',state)
+        rt.stop_unit(root,worker);settle(root,watch,baseline,wg)
+    finally:
+        try:
+            if (root/'campaign.json').exists():
+                s=rt.state(root)
+                if not interrupted and s['mode']=='armed':finish_without_interruption(root,'admission ended before session')
+                elif interrupted:
+                    rt.restore(root,reason='direct SC4 session ended')
+                    until=time.monotonic()+1200
+                    while rt.state(root)['mode']=='restoring' and not (root/'restore-error.json').exists() and time.monotonic()<until:time.sleep(1)
+                    ensure(rt.state(root)['mode']=='restored' and rt.load(root/'restore-proof.json')['passed'],'restoration not proven');rt.save(root/'returned.json',same_fallback(initial))
+        finally:
+            if watch.poll() is None and (root/'swapwatch').is_dir():(root/'swapwatch/finish').touch();watch.wait(timeout=10)
+
+
+def ask(cfg,text,smoke=False):
+    body={'model':cfg['model'],'messages':[{'role':'user','content':text}],'stream':False,'max_tokens':8192}
+    if smoke:body.update(max_tokens=32,temperature=0,chat_template_kwargs={'enable_thinking':False})
+    return request(cfg,'/v1/chat/completions',body,timeout=600)['choices'][0]['message']['content']
+
+
+def main():
+    os.umask(0o077);mode,*args=sys.argv[1:] or ['status']
+    if mode=='owner':owner(Path(args[0]));return
+    if mode=='start' and not active():
+        ensure(PRIOR is not None and PRIOR.is_absolute() and PRIOR.is_dir(), 'INFER_SC4_PRIOR must name an existing absolute directory')
+        root=BASE/('sc4-direct-'+time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+secrets.token_hex(3));root.mkdir(mode=0o700)
+        subprocess.run(['systemd-run','--user','--quiet','--collect','--service-type=exec','--unit='+UNIT,'-p','Restart=no','-p','MemorySwapMax=0','-p','UMask=0077','-p','StandardOutput=append:'+str(root/'owner.log'),'-p','StandardError=append:'+str(root/'owner.log'),'--setenv=INFER_DATA_DIR='+str(BASE.parent),'--setenv=INFER_SC4_PRIOR='+str(PRIOR),'--',PY,'-B',str(SELF),'owner',str(root)],check=True);rt.save(POINTER,{'root':str(root)})
+    ensure(POINTER.exists(),'no session: run sc4-session start');root=current()
+    if mode=='start':
+        while active() and not (root/'ready.json').exists():time.sleep(1)
+        ensure(active() and (root/'ready.json').exists(),'session did not start: '+str(root/'owner.log'));print('SC4 ready:',rt.load(root/'ready.json')['base_url']);return
+    if mode=='stop':
+        ensure(active(),'SC4 is not running');(root/'stop').touch();print('Return to Q2 requested.');return
+    if mode=='status':print('SC4 ready' if active() and (root/'ready.json').exists() and not (root/'stop').exists() and rt.state(root)['mode']=='armed' else 'SC4 not ready');return
+    ensure(mode in ('ask','config') and active() and (root/'ready.json').exists() and rt.state(root)['mode']=='armed','start SC4 before using ask/config')
+    if mode=='config':print(root/'client.json');return
+    ensure(args,'usage: sc4-session ask "your question"');print(ask(rt.load(root/'client.json'),' '.join(args)))
+
+if __name__=='__main__':main()

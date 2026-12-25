@@ -1,0 +1,26 @@
+[Unit]
+Description=Measured SGLang dense quality runtime (text/tools; vision unqualified)
+After=network.target
+Conflicts=strata-flash.service strata-quality.service infer-qwen.service
+
+[Service]
+Type=exec
+WorkingDirectory=%h/app/infer-server
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONNOUSERSITE=1
+UMask=0077
+StandardOutput=append:%h/.local/state/strata/sglang-quality.engine.log
+StandardError=inherit
+ExecStart=/usr/bin/python3 %h/app/infer-server/scripts/quality-sglang-launch-v1.py --config %h/.config/strata/sglang-quality.json --public-8080
+ExecStartPost=/usr/bin/python3 %h/app/infer-server/scripts/quality-runtime.py mark-ready --config %h/.config/strata/sglang-quality.json --state-file %h/app/infer-server/.engine-state
+MemoryMax=48G
+MemorySwapMax=0
+OOMPolicy=stop
+TasksMax=1024
+KillMode=control-group
+TimeoutStartSec=660
+TimeoutStopSec=90
+Restart=no
+
+[Install]
+WantedBy=default.target

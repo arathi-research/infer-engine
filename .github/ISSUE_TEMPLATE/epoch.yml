@@ -1,0 +1,33 @@
+name: Optimization epoch
+description: Register one falsifiable inference experiment before measuring it.
+title: "[Epoch] "
+labels: [epoch]
+body:
+  - type: textarea
+    id: hypothesis
+    attributes:
+      label: Hypothesis
+      description: What measured bottleneck are we targeting? What single change should improve it?
+    validations:
+      required: true
+  - type: textarea
+    id: comparison
+    attributes:
+      label: Control and challenger
+      description: Pin engine revision, model, quant, context, slots, draft, workload and run order. Separate diagnostics from uninstrumented timing.
+    validations:
+      required: true
+  - type: textarea
+    id: gates
+    attributes:
+      label: Acceptance and stop conditions
+      description: Name the primary metric, sample count, quality and safety gates, noise rule and conditions for stopping. Do not change them after seeing the results.
+    validations:
+      required: true
+  - type: textarea
+    id: resources
+    attributes:
+      label: Resources and recovery
+      description: Identify the GPU owner, maintenance impact, evidence location and how the serving preset will be verified after release. Never paste prompts or credentials.
+    validations:
+      required: true

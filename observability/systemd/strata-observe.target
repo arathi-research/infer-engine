@@ -1,0 +1,6 @@
+[Unit]
+Description=Local Strata inference monitoring
+Wants=strata-observe-exporter.service strata-observe-history.service strata-observe-prometheus.service strata-observe-grafana.service
+
+[Install]
+WantedBy=default.target

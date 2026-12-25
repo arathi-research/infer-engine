@@ -1,0 +1,17 @@
+[Unit]
+Description=Grafana on private Tailscale addresses
+# This optional socket follows Grafana, not early sockets.target.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+PartOf=strata-observe.target
+After=strata-observe-grafana.service
+Requisite=strata-observe-grafana.service
+
+[Socket]
+# Local-only default; replace it with explicit addresses in a per-user drop-in.
+ListenStream=%t/strata-observe-tailnet.sock
+SocketMode=0600
+
+[Install]
+WantedBy=strata-observe.target sys-subsystem-net-devices-tailscale0.device

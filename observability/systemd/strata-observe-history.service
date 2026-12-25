@@ -1,0 +1,14 @@
+[Unit]
+Description=Strata private request history
+PartOf=strata-observe.target
+After=strata-default.service
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/state/strata-observability/service
+ExecStart=/usr/bin/python3 -B observe.py collect --watch --picker --key-file %h/.local/state/strata-observability/native/worker.key
+Restart=on-failure
+RestartSec=10s
+Nice=10
+UMask=0077
+NoNewPrivileges=yes

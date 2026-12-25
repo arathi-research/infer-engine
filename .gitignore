@@ -1,0 +1,34 @@
+# Local runtime env (may hold paths or tokens later)
+infer-server.env
+.engine-state
+
+# Model weights / GGUF (keep outside git)
+*.gguf
+models/
+*.bin
+*.safetensors
+*.strata
+*.safetensors.index.json
+
+# Keep local CUDA builds, profiler exports and private campaign data off Git.
+*.cubin
+*.o
+*.ncu-rep
+*.nsys-rep
+*.qdstrm
+/research/qwen4/deep256-*/
+/research/qwen4/row-opt/
+/research/qwen4/row-parity/
+/research/qwen4/ledger.jsonl
+/research/qwen4/COORDINATION.json
+
+# Local scratch
+*.log
+/tmp/
+.bench-logs/
+*.partial
+__pycache__/
+*.pyc
+
+# Staged llama Web UI (produced by scripts/patch-llama-ui.sh)
+.ui-llama/

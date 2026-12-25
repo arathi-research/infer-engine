@@ -1,0 +1,14 @@
+[Unit]
+Description=Strata local Grafana
+PartOf=strata-observe.target
+After=strata-observe-prometheus.service
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/state/strata-observability/runtime/usr/share/grafana
+ExecStart=%h/.local/state/strata-observability/runtime/usr/share/grafana/bin/grafana server --homepath %h/.local/state/strata-observability/runtime/usr/share/grafana --config %h/.local/state/strata-observability/native/grafana.ini
+Restart=on-failure
+RestartSec=10s
+Nice=10
+UMask=0077
+NoNewPrivileges=yes

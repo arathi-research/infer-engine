@@ -1,0 +1,31 @@
+[Unit]
+Description=Local Qwen2.5-Coder llama-server (infer-server)
+Documentation=file://%h/app/infer-server/README.md
+After=network.target
+# One brain on the card / :8080 — starting this stops Strata Flash boot unit.
+Conflicts=strata-flash.service
+# GPU model load can take tens of seconds; avoid tight crash loops.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/app/infer-server
+# Must include LD_LIBRARY_PATH for CUDA 13.1 lib64 (see infer-server.env)
+EnvironmentFile=%h/app/infer-server/infer-server.env
+ExecStart=%h/app/infer-server/scripts/run-llama-server.sh
+Restart=on-failure
+RestartSec=10
+# Soft limit; llama-server needs enough open files under load.
+LimitNOFILE=65536
+# Give CUDA + GGUF load room before watchdog kills a healthy start.
+TimeoutStartSec=180
+
+# Uncomment for a system unit that runs as a specific user:
+# User=<service-user>
+# Group=<service-user>
+
+[Install]
+# Prefer installing as a user unit (~/.config/systemd/user/) with default.target.
+# For /etc/systemd/system/, change to WantedBy=multi-user.target.
+WantedBy=default.target

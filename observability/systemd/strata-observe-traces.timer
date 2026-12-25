@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh OMP agent traces
+PartOf=strata-observe.target
+
+[Timer]
+OnActiveSec=15s
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=strata-observe.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Import local OMP counters and publish agent trace summaries
+PartOf=strata-observe.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/state/strata-observability/service
+ExecStart=/usr/bin/python3 -B trace_index.py
+Nice=15
+IOSchedulingClass=idle
+UMask=0077
+NoNewPrivileges=yes
+MemoryMax=256M
+TimeoutStartSec=45s

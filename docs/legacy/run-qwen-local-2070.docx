@@ -1,0 +1,214 @@
+Running Qwen(-Coder) Locally on an RTX 2070 (8GB) — Setup & Tuning Guide
+Target hardware: RTX 2070 (8GB VRAM), i7-6700 (4c/8t), 32GB DDR4, Ubuntu. Use case: local coding/office assistant, single user, single GPU.
+
+
+1. Model & Quant Choice
+Model
+Quant
+Approx size
+Fit on 8GB
+Qwen2.5-Coder-3B
+Q4_K_M
+~2GB
+Easy, fast
+Qwen2.5-Coder-7B
+Q4_K_M / EXL2 4.5bpw
+~4.5-5GB
+Sweet spot
+Qwen2.5-Coder-14B
+Q4_K_M
+~9GB
+Tight, partial offload likely
+Qwen2.5-Coder-32B+
+any
+—
+Not realistic fully on-GPU
+
+
+Recommendation: Qwen2.5-Coder-7B-Instruct, Q4_K_M (GGUF) or ~4.5bpw (EXL2). Drop to 3B if you want more context headroom or faster responses on lighter tasks.
+
+
+2. Inference Backends (no-GUI, CLI/API)
+Option A — llama.cpp (llama-server)
+Simplest, huge model-format ecosystem (GGUF), solid speed with flash attention.
+
+git clone https://github.com/ggerganov/llama.cpp
+
+cd llama.cpp && cmake -B build -DGGML_CUDA=ON
+
+cmake --build build --config Release -j
+
+./build/bin/llama-server \
+
+  -m qwen2.5-coder-7b-instruct-q4_k_m.gguf \
+
+  -ngl 999 \
+
+  -c 8192 \
+
+  -fa \
+
+  --host 127.0.0.1 --port 8080
+
+-ngl 999 — full GPU offload
+-fa — flash attention (supported on Turing)
+-c 8192 — context window; tune to VRAM headroom
+-b 512 — optional, tune prompt-processing batch size
+
+Exposes an OpenAI-compatible API at http://localhost:8080. Do not expose an unauthenticated API or UI to a network; use an authenticated, access-controlled gateway or SSH tunnel for remote access.
+Option B — ExLlamaV2 / TabbyAPI (faster, more setup)
+Typically 20-40% faster than GGUF on single consumer GPUs.
+
+git clone https://github.com/theroyallab/tabbyAPI
+
+cd tabbyAPI
+
+pip install -r requirements.txt --break-system-packages
+
+Download an EXL2 quant of Qwen2.5-Coder-7B-Instruct (~4.0–4.5bpw for 8GB) from Hugging Face.
+Point TabbyAPI's config at the model folder, run the server.
+Also exposes an OpenAI-compatible API.
+Skip for this use case
+Triton Inference Server + TensorRT-LLM — built for datacenter/newer-GPU throughput and concurrent users; Turing (2070) lacks FP8, so you lose TensorRT-LLM's newest tricks. Heavy setup for no gain at batch size 1.
+TileLang — a Chinese-origin DSL for hand-writing GPU kernels (e.g., custom decode attention plugged into vLLM). Useful for learning kernel internals, not for "just run Qwen faster."
+vLLM / HF TGI — built for serving throughput/multi-user scale, not single-GPU solo use.
+Editor integration
+Plug whichever server (llama-server or TabbyAPI) into Continue.dev (VS Code/JetBrains) for inline completion + chat instead of copy-pasting into a terminal.
+
+
+3. GUI / Web UI Access on a Headless Server
+You don't need a desktop environment to use GUI-style tools — it depends on whether the tool is a native desktop app or a browser-based web UI.
+
+Needs a desktop (won't run on a headless box):
+
+LM Studio — native Electron desktop app, can't run without a GUI environment.
+
+Works fine headless (serves a web UI you access remotely from another device):
+
+text-generation-webui (oobabooga) — Python server with a Gradio web UI:
+
+python server.py --api
+
+Access locally at http://127.0.0.1:7860, or use an SSH tunnel for remote access.
+
+Open WebUI — ChatGPT-style frontend that talks to Ollama or any OpenAI-compatible backend (e.g. llama-server):
+
+docker run -d -p 127.0.0.1:3000:8080 --add-host=host.docker.internal:host-gateway \
+
+  -v open-webui:/app/backend/data --name open-webui \
+
+  ghcr.io/open-webui/open-webui:main
+
+Access locally at http://127.0.0.1:3000, or use an SSH tunnel for remote access.
+
+llama-server — ships its own minimal built-in web chat UI at its root URL (http://127.0.0.1:8080), in addition to the API. May already cover your needs with nothing extra installed.
+
+Resource cost — this is not the same as a desktop environment:
+
+Browser on your laptop/phone: zero cost on the server. Rendering happens entirely on your device; the server just sends HTML/JSON over the network, same as any website.
+The web UI server process itself (Open WebUI, oobabooga, llama-server's UI) does run on the headless box, but costs only a small amount of CPU/RAM — comparable to any lightweight web server. Easily absorbed by 32GB RAM / i7-6700.
+VRAM/GPU: essentially zero. These web UIs are just chat frontends — they format messages and call the inference backend's API; they don't touch the GPU directly. All GPU/VRAM cost is the model itself, identical to querying via curl.
+
+Why this differs from the desktop-GUI VRAM problem (Section 6): a desktop environment (GNOME/KDE) continuously reserves VRAM for compositing every window/frame, whether visible or not — an active rendering pipeline sitting on the GPU. A web UI server is just pushing text over HTTP; there's no persistent GPU rendering involved.
+
+Bottom line: run a web-based UI (Open WebUI, oobabooga, or llama-server's built-in UI) on the headless box, and access it from a browser on your laptop or phone — full GUI convenience, no VRAM tax.
+
+
+4. Hardware Reality Check
+RAM (32GB DDR4): More than enough. With full GPU offload the model lives in VRAM, not RAM. RAM matters for: initial mmap load, CPU-offloaded layers if you exceed VRAM (e.g., 14B+ without enough offload), and general OS overhead. Not a bottleneck for 7B-class models.
+
+CPU (i7-6700): Not a meaningful bottleneck. Handles tokenization, prompt-processing orchestration, and sampling between GPU passes — all light. ~95%+ of token generation time is GPU-bound with full offload. Might show slightly on very large pasted files during prompt ingestion, not on typical snippets.
+
+Disk:
+
+Size: budget a few tens of GB if testing multiple quants; individual model files are 2-10GB.
+Speed: SSD (any modern one, NVMe not required) makes model load time snappy (seconds vs. tens of seconds on HDD). No effect on token generation speed once loaded — that's fully GPU-bound.
+
+Bottleneck order: VRAM size (8GB) > GPU compute (2070/Turing) > everything else.
+
+
+5. OS Choice
+Ubuntu is already close to optimal — don't distro-hop. Linux beats Windows for CUDA workloads (more mature driver stack, no WDDM overhead). Distro choice among Linux options (Debian/Arch/Fedora) doesn't meaningfully affect inference speed; Ubuntu just has the smoothest NVIDIA driver support/documentation.
+
+If actually renting a cloud VPS rather than running your local box headless: consumer GPU passthrough (2070) is rare/unsupported by most providers — verify before assuming this applies to a rented instance.
+
+
+6. OS / Driver Tuning
+NVIDIA driver
+ubuntu-drivers devices
+
+sudo ubuntu-drivers autoinstall   # or explicit: nvidia-driver-550 (or latest)
+
+Reboot, confirm with nvidia-smi.
+GPU persistence mode
+Avoids driver reload latency between requests.
+
+sudo nvidia-smi -pm 1
+Check power/thermal throttling
+nvidia-smi -q -d POWER
+
+nvidia-smi -q -d CLOCK
+
+If boost clocks are well below spec under load, check cooling/airflow.
+Disable the desktop GUI (biggest single win for VRAM on 8GB)
+sudo systemctl set-default multi-user.target
+
+sudo systemctl disable gdm3   # or your display manager
+
+Reboot into CLI-only, SSH in for everything else. Frees ~300-500MB VRAM depending on desktop environment — meaningful headroom on an 8GB card.
+Swap (safety net, not performance-critical given 32GB RAM)
+free -h
+CUDA toolkit version
+Match the version your backend (llama.cpp / ExLlamaV2) recommends rather than grabbing latest — bleeding-edge CUDA sometimes breaks Turing-era code paths before patches land.
+
+
+7. Low-Level Kernel/System Tuning
+Diminishing returns individually, but stacks up. Ranked roughly by value-for-effort:
+Worth doing (low risk)
+CPU governor → performance
+
+sudo apt install cpupower
+
+sudo cpupower frequency-set -g performance
+
+Make persistent via a systemd service or /etc/default/cpupower.
+
+Swappiness (low, since RAM is ample)
+
+sudo sysctl vm.swappiness=10
+Worth doing if this is a dedicated inference box (real tradeoff: higher idle power/heat)
+Disable deep CPU C-states — reduces wake-up latency in the CPU↔GPU sampling loop. Add to GRUB_CMDLINE_LINUX in /etc/default/grub:
+
+intel_idle.max_cstate=1 processor.max_cstate=1
+
+Then:
+
+sudo update-grub
+
+Disable PCIe ASPM — avoids link-state power throttling adding latency to CPU↔GPU transfer. Add to GRUB_CMDLINE_LINUX:
+
+pcie_aspm=off
+Marginal / situational — not recommended to chase
+Transparent huge pages — only relevant if using PyTorch/Transformers with pinned host memory; not typically impactful for llama.cpp/ExLlamaV2. Check with cat /sys/kernel/mm/transparent_hugepage/enabled; leave as default unless you observe allocation stalls.
+IRQ affinity / pinning GPU interrupts — genuinely marginal on a 4c/8t CPU for single-GPU single-user inference. Flagged for completeness, not recommended.
+Real tradeoff — security vs. speed
+mitigations=off (disables Spectre/Meltdown CPU mitigations) — can recover 5-15% on syscall-heavy workloads. Add to GRUB_CMDLINE_LINUX:
+
+mitigations=off
+
+Only reasonable on a single-user local box not exposed to untrusted code or network access. Know what you're trading away before enabling.
+Combined GRUB line example
+GRUB_CMDLINE_LINUX="intel_idle.max_cstate=1 processor.max_cstate=1 pcie_aspm=off mitigations=off"
+
+Then sudo update-grub and reboot. Drop mitigations=off if you're not comfortable with the tradeoff.
+
+
+8. Priority Summary
+If you only do a few things, do these, in order:
+
+Pick Qwen2.5-Coder-7B-Instruct in Q4_K_M (GGUF) or ~4.5bpw (EXL2)
+Run via llama-server -ngl 999 -fa or TabbyAPI, no GUI wrapper needed
+Disable the desktop GUI to reclaim VRAM — biggest single win on 8GB
+Set CPU governor to performance
+Everything else in Section 6 is polish, not a multiplier
+

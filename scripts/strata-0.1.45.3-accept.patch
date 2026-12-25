@@ -1,0 +1,16 @@
+--- serve/server.py
++++ serve/server.py
+@@ -6876,6 +6876,13 @@
+     # (STRATA_HTTP_BACKLOG overrides it)
+     request_queue_size = max(5, int(os.environ.get("STRATA_HTTP_BACKLOG") or 256))
+ 
++    def get_request(self):
++        from serve.coding_cpu_accept_emit import emit_accepted
++
++        sock, address = super().get_request()
++        emit_accepted(sock)
++        return sock, address
++
+     def handle_error(self, request, client_address):
+         if not isinstance(sys.exc_info()[1], ConnectionError):   # a client that hangs up needs no stack trace
+             super().handle_error(request, client_address)

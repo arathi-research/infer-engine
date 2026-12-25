@@ -1,0 +1,70 @@
+name: Research
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, ready_for_review, converted_to_draft, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: research-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Test streaming, raw grading and promotion decisions
+        working-directory: research/qwen4
+        run: >-
+          python3 -B -m unittest -v test_deep256_panel.Streams
+          test_deep256_panel.Decisions test_deep256_examples test_deep256_productivity
+          test_deep256_retry_stats test_deep256_retry test_deep256_repeat test_deep256_history test_deep256_split
+          test_deep256_prefix_gate test_deep256_prefix_repairs test_deep256_prefix_audit test_deep256_local_edit
+          test_deep256_shared_writer test_deep256_fixed_trace
+          test_deep256_replay_fixture test_deep256_replay
+          test_deep256_worker test_deep256_worker_state test_deep256_worker_io
+
+  epoch:
+    if: github.event_name == 'pull_request' && (startsWith(github.head_ref, 'epoch/') || contains(github.event.pull_request.labels.*.name, 'epoch'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      issues: read
+      pull-requests: read
+    steps:
+      # No checkout or execution of PR code in the job with API access.
+      - name: Check issue, outcome and evidence
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [[ $GITHUB_HEAD_REF =~ ^epoch/([1-9][0-9]*)-[a-z0-9-]+$ ]] || fail 'Use epoch/<issue>-<slug>'
+          issue=${BASH_REMATCH[1]}
+          jq -e --arg line "Closes #$issue" '
+            .pull_request.body // "" | gsub("\r"; "") | split("\n") | index($line) != null
+          ' "$GITHUB_EVENT_PATH" >/dev/null || fail "Add a standalone Closes #$issue line"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$issue" | jq -e '
+            (has("pull_request") | not) and .state == "open" and any(.labels[]; .name == "epoch")
+          ' >/dev/null || fail "Expected open epoch issue #$issue"
+          if jq -e '.pull_request.draft' "$GITHUB_EVENT_PATH" >/dev/null; then
+            echo 'Draft linked. Outcome and report required before review.'
+            exit 0
+          fi
+          jq -e '[.pull_request.labels[].name | select(. == "result: qualify" or . == "result: retain" or . == "result: blocked")] | length == 1' \
+            "$GITHUB_EVENT_PATH" >/dev/null || fail 'Choose exactly one result label: qualify, retain or blocked'
+          pr=$(jq -er '.number' "$GITHUB_EVENT_PATH")
+          report="docs/research/epochs/$issue.md"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$pr/files?per_page=100" \
+            --jq '.[] | select(.status != "removed" and .additions > 0) | .filename' | grep -Fx "$report" \
+            || fail "Include the measured result or blocker in $report"

@@ -1,0 +1,13 @@
+---
+description: Operating the infer inference picker and isolated GPU experiments
+globs: scripts/**/*,systemd/**/*,research/qwen4/**/*
+alwaysApply: false
+---
+
+# infer operations
+
+- Read `README.md` and `docs/ops/floors-and-locks.md` before working on the live service. `~/dev/infer-server` is source; `~/app/infer-server` is the sealed installation.
+- Inspect `~/dev/infer-deploy/bin/status` before assuming which preset is active. The boot preset is `qwen4-256k` (one 256K slot); `qwen4-coder` is for four 128K slots.
+- Use the authenticated picker on `:8090`. Keep `:8080` private. Never print bearer tokens or save credentials in the repository.
+- Use the guarded picker switch for live changes and `infer-deploy` for releases. Do not edit `.engine-state`, stop arbitrary GPU processes or overwrite frozen campaign inputs.
+- Use `research/qwen4/README.md` for offline checks. Reserve the GPU before live experiments. Keep model assets and raw receipts on `the private data volume`.

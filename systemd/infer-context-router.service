@@ -1,0 +1,40 @@
+[Unit]
+Description=OpenAI-compatible context router (infer-server :8090)
+Documentation=file://%h/app/infer-server/README.md
+After=network.target
+# Do NOT Wants=infer-qwen: restarting the router must not yank a live Strata
+# :8080 session by auto-starting llama-server. Engine handoff is via
+# switch-engine.sh / the :8090 picker only.
+StartLimitIntervalSec=120
+StartLimitBurst=8
+
+[Service]
+Type=simple
+WorkingDirectory=%h/app/infer-server
+Environment=ENV_FILE=%h/app/infer-server/infer-server.env
+Environment=SWITCH_CONTEXT_SCRIPT=%h/app/infer-server/scripts/switch-context.sh
+Environment=SWITCH_MODEL_SCRIPT=%h/app/infer-server/scripts/switch-model.sh
+Environment=SWITCH_ENGINE_SCRIPT=%h/app/infer-server/scripts/switch-engine.sh
+# Strata CLI lives in ~/.local/bin; systemd user PATH often omits it.
+Environment=STRATA_BIN=%h/.local/bin/strata
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Set ROUTER_HOST explicitly to enable access beyond loopback.
+Environment=ROUTER_HOST=127.0.0.1
+Environment=ROUTER_PORT=8090
+# Upstream on loopback (llama/Strata always reachable at 127.0.0.1 when bound 0.0.0.0).
+Environment=UPSTREAM_BASE=http://127.0.0.1:8080
+# Completions rewrite to infer-server.env MODEL_ALIAS (real GGUF name on :8080).
+# /v1/models on this port still advertises gpt-4o-mini* for Cursor.
+Environment=SWITCH_TIMEOUT_S=180
+Environment=ENGINE_SWITCH_TIMEOUT_S=300
+ExecStart=/usr/bin/python3 %h/app/infer-server/scripts/context-router.py
+# Strata/llama started via switch-engine.sh must OUTLIVE this unit. Default
+# KillMode=control-group would SIGKILL the whole cgroup on restart — including
+# a live Strata serve that the router spawned — which looked like a hung/dead
+# :8080 after every router bounce.
+KillMode=process
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

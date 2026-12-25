@@ -1,0 +1,45 @@
+--- a/engine/src/program/generate.cpp
++++ b/engine/src/program/generate.cpp
+@@ -15475,4 +15475,11 @@
+         std::function<void()> adapt_fence;
+         int64_t adapt_nswaps = 0;   // the blocking tier's swaps chosen, cumulative (the decode timing line's swaps/window)
++        // Diagnostic build only. One blocking adaptation worker writes these
++        // counters; the single-slot decode thread reads them after joining it.
++        struct SwapTrace {
++            size_t rounds = 0, peak = 0, clipped = 0, above_half = 0;
++            size_t incoming_bytes = 0;
++        } swap_trace;
++        const bool trace_swaps = std::getenv("STRATA_DECODE_TIMING") != nullptr;
+         // #6560: request thread owns drive.d.usage exclusively (no race with expert_pool_dispatch_multi's += 1.0f
+         // under --pipeline-windows 2); snapshot + heat + decay run on the request thread before spawning adapt().
+@@ -15515,3 +15522,12 @@
+             std::sort(swaps.begin(), swaps.end(), [](const Swap& a, const Swap& b) { return a.gain > b.gain; });
++            if (trace_swaps) {
++                ++swap_trace.rounds;
++                swap_trace.peak = std::max(swap_trace.peak, swaps.size());
++                swap_trace.clipped += swaps.size() > (size_t) o.adapt_swaps;
++                swap_trace.above_half += swaps.size() > (size_t) o.adapt_swaps / 2;
++            }
+             if ((int) swaps.size() > o.adapt_swaps) swaps.resize((size_t) o.adapt_swaps);
++            if (trace_swaps)
++                for (const Swap& s : swaps)
++                    swap_trace.incoming_bytes += strata::kernels::cpu::expert_layout().blob_bytes(s.layer);
+             if (aov) {   // 0.1.43: the copies go in layer order and each layer's landing is told to the verify window
+@@ -21928,4 +21944,5 @@
+             double dt_adapt_wait = 0, dt_adapt_join = 0;   // the tier's wait before a window / join after the draft (ms, summed)
+             const int64_t dt_sw0 = ajob ? a_swapped : adapt_nswaps;
++            if (trace_swaps) swap_trace = {};
+             int64_t dec_windows = 0, dec_T = 0;
+             const int64_t decode_hits0 = drive.d.cache_hits;
+@@ -23492,3 +23509,11 @@
+                 if (!pl_ran) {
++                    if (!ajob)
++                        std::fprintf(stderr, "strata swap trace: cap=%d every=%d decay=%.3f warm_every=%d warm_rounds=%lld "
++                                     "rounds=%zu peak=%zu clipped=%zu above_half=%zu selected=%lld incoming_bytes=%zu "
++                                     "windows=%lld wait_ms=%.6f join_ms=%.6f\n",
++                                     o.adapt_swaps, o.adapt_every, o.adapt_decay, o.adapt_warm_every,
++                                     (long long) o.adapt_warm_rounds, swap_trace.rounds, swap_trace.peak,
++                                     swap_trace.clipped, swap_trace.above_half, (long long) (adapt_nswaps - dt_sw0),
++                                     swap_trace.incoming_bytes, (long long) dec_windows, dt_adapt_wait, dt_adapt_join);
+                     const double dt_other = decode_ms - dt_adapt_wait - dt_run - dt_commit - dt_draft - dt_adapt_join;
+                     std::fprintf(stderr,

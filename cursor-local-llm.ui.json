@@ -1,0 +1,32 @@
+{
+  "_comment": "Historical RTX 2070 client example, not the current authenticated infer picker. Cursor does not read this file. See docs/ops/serving.md for current access.",
+  "openaiApiKey": "local",
+  "overrideOpenAIBaseUrlEnabled": true,
+  "overrideOpenAIBaseUrl": "http://127.0.0.1:8090/v1",
+  "overrideOpenAIBaseUrlTailscale": "http://<your-tailnet-ip>:8090/v1",
+  "overrideOpenAIBaseUrlLan": "http://<your-lan-host>:8090/v1",
+  "tailscaleNotes": "Use the authenticated picker on :8090/v1. Configure the actual bearer in client secure storage. Do not expose the private backend on :8080.",
+  "customModelsToAdd": [
+    "gpt-4o-mini",
+    "gpt-4o-mini-spec",
+    "gpt-4o-mini-long",
+    "gpt-4o-mini-long-ram"
+  ],
+  "customModelToAdd": "gpt-4o-mini",
+  "customModelNotes": "Point Override Base URL at the context router (:8090), not llama-server (:8080). Add all four Cursor catalog ids. Picker gpt-4o-mini → daily (default/fast); gpt-4o-mini-spec → daily-spec (0.5B draft); gpt-4o-mini-long → long-gpu (64k); gpt-4o-mini-long-ram → long-ram (128k). :8080 /v1/models uses the real GGUF name (Qwen2.5-Coder-7B-Instruct, Bonsai-27B-Q1_0, …) — do not add those to Cursor. First token after a profile change waits ~10–30s for switch-context.sh restart — not zero-downtime. Cursor rejects custom ids like local-qwen.",
+  "modelIdToProfile": {
+    "gpt-4o-mini": "daily",
+    "gpt-4o-mini-spec": "daily-spec",
+    "gpt-4o-mini-long": "long-gpu",
+    "gpt-4o-mini-long-ram": "long-ram"
+  },
+  "verifiedFromV1ModelsAtConfigureTime": {
+    "ids": ["gpt-4o-mini", "gpt-4o-mini-spec", "gpt-4o-mini-long", "gpt-4o-mini-long-ram"],
+    "service": "infer-context-router (systemctl --user) → infer-qwen :8080",
+    "check": "curl -sS http://127.0.0.1:8090/v1/models ; curl -sS 'http://<your-tailnet-ip>:8090/v1/models' ; curl -sS 'http://<your-lan-host>:8090/v1/models' # Replace placeholders first"
+  },
+  "settingsJson": {
+    "supported": false,
+    "reason": "Cursor stores OpenAI API key and Override OpenAI Base URL in secure storage; only the Models UI can set them (Cursor staff, 2026-01)."
+  }
+}

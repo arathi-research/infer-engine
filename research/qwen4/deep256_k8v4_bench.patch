@@ -1,0 +1,170 @@
+--- a/engine/src/kernels/qsa_rows_bench.cpp
++++ b/engine/src/kernels/qsa_rows_bench.cpp
+@@ -18,6 +18,7 @@
+ //
+ //   qsa_rows_bench [--device N] [--iters 100] [--ctx 131072] [--max-context 262144] [--rows] [--no-dense]
+ //   exit 0 (77: no GPU; 1: a --rows parity failure)
++#include "strata/kernels/kv_q4.hpp"
+ #include "strata/kernels/kv_q8.hpp"
+ #include "strata/kernels/native_qsa_indexer.hpp"
+ #include "strata/kernels/qsa.hpp"
+@@ -93,6 +94,61 @@
+ constexpr int NH = strata::core::kCompiledGeometry.n_head, HD = 256, NKV = 2, IQ = 4, ID = 128;
+ constexpr int MAXT = 4;
+ 
++// Check the actual captured cache format and kernel, not just the requested flags.
++void check_k8v4(const float* q, const k::QsaAttnPools& pools, const int32_t* ids, int32_t* steps,
++                 int64_t cap, const k::QsaShapes& s, float* scratch, float* attn, int rows) {
++    cudaGraph_t graph;
++    ck(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal), "begin attention");
++    k::qsa_decode_attn_batch(q, pools, ids, steps, cap, s, scratch, attn, rows, st);
++    ck(cudaStreamEndCapture(st, &graph), "end attention");
++    size_t n = 0;
++    ck(cudaGraphGetNodes(graph, nullptr, &n), "node count");
++    std::vector<cudaGraphNode_t> nodes(n);
++    ck(cudaGraphGetNodes(graph, nodes.data(), &n), "nodes");
++    int chunks = 0;
++    for (auto node : nodes) {
++        cudaKernelNodeParams params{};
++        ck(cudaGraphKernelNodeGetParams(node, &params), "attention params");
++        const char* name = nullptr;
++        ck(cudaFuncGetName(&name, params.func), "attention kernel");
++        if (std::strstr(name, "attn_chunk_kernel_pre75ILi3E")) {
++            std::printf("K8V4 rows=%d kernel=%s\n", rows, name);
++            ++chunks;
++        }
++    }
++    if (chunks != 1 || n != 2) {
++        std::fprintf(stderr, "expected one K8V4 Daily chunk and one merge\n");
++        std::exit(1);
++    }
++    cudaGraphExec_t exec;
++    ck(cudaGraphInstantiate(&exec, graph, 0), "instantiate attention");
++    const size_t count = (size_t) rows * NH * HD;
++    const auto original = download(steps, (size_t) rows * k::kStepCount);
++    auto host = original;
++    for (int width : {int(cap), 63, 64, 65, 1, int(cap)}) {
++        for (int i = 0; i < rows; ++i) host[i * k::kStepCount + k::kStepWidth] = width;
++        ck(cudaMemcpyAsync(steps, host.data(), host.size() * sizeof(int32_t), cudaMemcpyHostToDevice, st), "width");
++        k::qsa_decode_attn_chunks_only(q, pools, ids, steps, cap, s, scratch, rows, 0, st);
++        k::qsa_decode_attn_merge_only(steps, cap, s, scratch, attn, rows, 0, st);
++        ck(cudaStreamSynchronize(st), "reference");
++        const auto ref = download(attn, count);
++        ck(cudaMemsetAsync(attn, 0xff, count * sizeof(float), st), "poison output");
++        ck(cudaMemsetAsync(scratch, 0xff, rows * k::qsa_decode_attn_scratch_floats(cap, s) * sizeof(float), st), "poison partials");
++        ck(cudaGraphLaunch(exec, st), "replay attention");
++        ck(cudaStreamSynchronize(st), "replay sync");
++        const auto got = download(attn, count);
++        if (!std::all_of(ref.begin(), ref.end(), [](float x) { return std::isfinite(x); }) ||
++            std::memcmp(ref.data(), got.data(), count * sizeof(float))) {
++            std::fprintf(stderr, "attention mismatch rows=%d width=%d\n", rows, width);
++            std::exit(1);
++        }
++    }
++    ck(cudaMemcpy(steps, original.data(), original.size() * sizeof(int32_t), cudaMemcpyHostToDevice), "restore steps");
++    ck(cudaGraphExecDestroy(exec), "destroy exec");
++    ck(cudaGraphDestroy(graph), "destroy graph");
++    std::printf("K8V4 rows=%d replays=6 bit-identical\n", rows);
++}
++
+ struct Table {   // us[T] for T = 1..MAXT
+     double us[MAXT + 1] = {};
+     void print(const char* what) const {
+@@ -106,7 +162,7 @@
+ int main(int argc, char** argv) {
+     int device = 0, iters = 100;
+     int64_t ctx = 131072, max_ctx = 262144;
+-    bool rows = false, dense = true;
++    bool rows = false, dense = true, k8v4 = false;
+     for (int i = 1; i < argc; ++i) {
+         if (std::strcmp(argv[i], "--device") == 0 && i + 1 < argc) device = std::atoi(argv[++i]);
+         else if (std::strcmp(argv[i], "--iters") == 0 && i + 1 < argc) iters = std::atoi(argv[++i]);
+@@ -114,12 +170,17 @@
+         else if (std::strcmp(argv[i], "--max-context") == 0 && i + 1 < argc) max_ctx = std::atoll(argv[++i]);
+         else if (std::strcmp(argv[i], "--rows") == 0) rows = true;
+         else if (std::strcmp(argv[i], "--no-dense") == 0) dense = false;
++        else if (std::strcmp(argv[i], "--k8v4") == 0) k8v4 = true;
+         else {
+             std::fprintf(stderr, "usage: qsa_rows_bench [--device N] [--iters 100] [--ctx 131072] [--max-context 262144] "
+-                                 "[--rows] [--no-dense]\n");
++                                 "[--rows] [--no-dense] [--k8v4]\n");
+             return 2;
+         }
+     }
++    if (k8v4 && dense) {
++        std::fprintf(stderr, "--k8v4 requires --no-dense (the drafter uses INT8)\n");
++        return 2;
++    }
+     int devices = 0;
+     if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
+         std::puts("SKIP: no GPU");
+@@ -138,31 +199,46 @@
+     const int64_t pages = cells / PS, prows = pages * NKV * PS;
+     const int64_t dense_win = 32768, dense_cap = dense_win;                       // the drafter's --mtp-window
+     std::printf("qsa_rows_bench on device %d (%s, %d.%d), %d iterations: context %lld, capacity %lld cells (max_blocks "
+-                "%lld), selection cap %lld, int8 pools over %lld cells%s\n",
++                "%lld), selection cap %lld, %s pools over %lld cells%s\n",
+                 device, prop.name, prop.major, prop.minor, iters, (long long) ctx, (long long) max_cells,
+-                (long long) max_blocks, (long long) cap, (long long) cells,
++                (long long) max_blocks, (long long) cap, k8v4 ? "k8v4" : "int8", (long long) cells,
+                 std::getenv("STRATA_QSA_ROWS") ? ", STRATA_QSA_ROWS set" : "");
+     std::mt19937 rng(20261012u);
+     std::normal_distribution<float> nd(0.0f, 1.0f);
+ 
+-    // ---- INT8 K/V pools, every page resident, identity page table
++    // ---- INT8 keys and INT8 or Q4_0 values, every page resident, identity page table
+     std::vector<int8_t> c8((size_t) (prows * HD));
+     for (auto& x : c8) x = (int8_t) ((int) (rng() % 255u) - 127);
+     int8_t* k8 = upload(c8);
+-    for (auto& x : c8) x = (int8_t) ((int) (rng() % 255u) - 127);
+-    int8_t* v8 = upload(c8);
++    int8_t* v8 = nullptr;
++    if (!k8v4) {
++        for (auto& x : c8) x = (int8_t) ((int) (rng() % 255u) - 127);
++        v8 = upload(c8);
++    }
+     c8.clear(); c8.shrink_to_fit();
+     std::vector<uint16_t> sc((size_t) (prows * (HD / k::KV_Q8_GROUP)));
+     for (auto& x : sc) x = f16_scale_q8(rng());
+     uint16_t* k8s = upload(sc);
+-    for (auto& x : sc) x = f16_scale_q8(rng());
+-    uint16_t* v8s = upload(sc);
++    uint16_t* v8s = nullptr;
++    k::block_q4_0* v4 = nullptr;
++    if (k8v4) {
++        std::vector<k::block_q4_0> blocks((size_t) prows * (HD / k::QK4_0));
++        for (auto& block : blocks) {
++            block.d = (13u << 10) | (rng() & 0x3ffu);
++            for (auto& byte : block.qs) byte = (uint8_t) rng();
++        }
++        v4 = upload(blocks);
++    } else {
++        for (auto& x : sc) x = f16_scale_q8(rng());
++        v8s = upload(sc);
++    }
+     std::vector<int32_t> tab((size_t) pages);
+     for (int64_t i = 0; i < pages; ++i) tab[(size_t) i] = (int32_t) i;
+     int32_t* table = upload(tab);
+     k::QsaAttnPools pools;
+     pools.page_table = table;
+     pools.k_q = k8; pools.v_q = v8; pools.k_scale = k8s; pools.v_scale = v8s;
++    pools.v_q4 = reinterpret_cast<const uint8_t*>(v4);
+ 
+     // ---- the indexer's state: pooled keys (unit-ish rows), the spare, a tail, the block position
+     std::vector<float> hp((size_t) (max_blocks * ID));
+@@ -245,6 +321,7 @@
+         ck(cudaGraphLaunch(exec, st), "dispatch");
+         ck(cudaStreamSynchronize(st), "dispatch sync");
+         ck(cudaGraphExecDestroy(exec), "destroy");
++        if (k8v4) check_k8v4(q, pools, ids, steps, cap, s, scratch, attn, T);
+         t_scores.us[T] = tm.us([&] { k::qsa_block_scores(pooled, dead, q_idx, steps, T, max_blocks, s, scores, st); }, iters);
+         t_topk.us[T] = tm.us([&] { k::qsa_block_topk(scores, steps, T, max_blocks, cap, s, ids, st); }, iters);
+         t_attn.us[T] = tm.us([&] { k::qsa_decode_attn_batch(q, pools, ids, steps, cap, s, scratch, attn, T, st); }, iters);
+@@ -350,6 +427,7 @@
+         ck(cudaFree(scores_b), "free");
+         ck(cudaFree(ids_b), "free");
+     }
++    if (v4) ck(cudaFree(v4), "free K8V4");
+     for (void* p : {(void*) k8, (void*) v8, (void*) k8s, (void*) v8s, (void*) table, (void*) pooled, (void*) dead,
+                     (void*) tail, (void*) block_pos, (void*) gamma, (void*) q_idx, (void*) raw, (void*) q, (void*) steps,
+                     (void*) steps_d, (void*) ids_d, (void*) scores, (void*) ids, (void*) scratch, (void*) attn,

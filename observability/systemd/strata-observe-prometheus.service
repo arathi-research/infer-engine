@@ -1,0 +1,14 @@
+[Unit]
+Description=Strata local Prometheus
+PartOf=strata-observe.target
+After=strata-observe-exporter.service
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/state/strata-observability
+ExecStart=%h/.local/state/strata-observability/runtime/prometheus --config.file=service/prometheus.yml --web.config.file=native/prometheus-web.yml --web.listen-address=127.0.0.1:19090 --storage.tsdb.path=sealed/prometheus-data --storage.tsdb.retention.time=7d --storage.tsdb.retention.size=512MB
+Restart=on-failure
+RestartSec=10s
+Nice=10
+UMask=0077
+NoNewPrivileges=yes

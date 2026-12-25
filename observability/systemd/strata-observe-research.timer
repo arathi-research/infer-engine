@@ -1,0 +1,11 @@
+[Unit]
+Description=Discover completed Qwen4 campaigns
+PartOf=strata-observe.target
+
+[Timer]
+OnActiveSec=15s
+OnUnitInactiveSec=2min
+AccuracySec=5s
+
+[Install]
+WantedBy=strata-observe.target

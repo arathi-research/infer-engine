@@ -1,0 +1,10 @@
+[Unit]
+Description=Forward private Tailscale connections to Grafana
+PartOf=strata-observe.target strata-observe-tailnet.socket
+After=strata-observe-grafana.service
+Requisite=strata-observe-grafana.service
+
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=64 --exit-idle-time=5min 127.0.0.1:13000
+NoNewPrivileges=yes
+UMask=0077

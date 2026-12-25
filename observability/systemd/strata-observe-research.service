@@ -1,0 +1,15 @@
+[Unit]
+Description=Index finalized Qwen4 experiments for Grafana
+PartOf=strata-observe.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/state/strata-observability/service
+EnvironmentFile=%h/.config/strata-observability/research.env
+ExecStart=/usr/bin/python3 -B research.py --root ${RESEARCH_ROOT}
+Nice=15
+IOSchedulingClass=idle
+UMask=0077
+NoNewPrivileges=yes
+MemoryMax=256M
+TimeoutStartSec=45s
