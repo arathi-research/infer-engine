@@ -60,6 +60,20 @@ class Composition(unittest.TestCase):
             with self.assertRaises(Invalid):
                 combined._bindings(bad)
 
+    def test_reviewed_or_partial_remainder_cannot_fall_back_to_offline_sources(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            for name in ('paging-review.json', 'remainder.jsonl'):
+                path = directory/name
+                path.touch()
+                with self.assertRaisesRegex(Invalid, 'reviewed remainder required'):
+                    combined.audit(None, None, directory, None)
+                path.unlink()
+                path.symlink_to('missing')
+                with self.assertRaisesRegex(Invalid, 'reviewed remainder required'):
+                    combined.audit(None, None, directory, None)
+                path.unlink()
+
     def test_stopped_evidence_does_not_reopen_or_complete_a_ledger(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root).resolve()
@@ -125,6 +139,15 @@ class Composition(unittest.TestCase):
                         native={}, verdict_s=seconds, queue_s=0, ttft_s=.01, visible_ttft_s=.01, reply_s=seconds*.8)
         return dict(cases=[row(t.name) for t in c.tasks()], tool=dict(row('tool'), finish='tool_calls'),
                     wall_s=22*seconds+.2, tool_s=.2)
+
+    def test_serial_overhead_is_charged_once_and_cannot_mask_missing_work(self):
+        arms = [self.arm(1), self.arm(.8), self.arm(1)]
+        arms[1]['wall_s'] += .25
+        result = combined.compare(arms)
+        self.assertAlmostEqual(result['incremental']['ratio'], (22+.2)/(22*.8+.2+.25))
+        arms[1]['wall_s'] -= .26
+        with self.assertRaisesRegex(Invalid, 'serial costs'):
+            combined.compare(arms)
 
     def test_incremental_win_is_not_a_net_win(self):
         inner = [self.arm(1), self.arm(.8), self.arm(1)]

@@ -187,10 +187,11 @@ def main():
     need(args.issue and args.issue > 0 and args.track, 'positive --issue and --track required')
     policy.private(run, h.D, args.issue)
     if args.track == 'combined':
-        # The stopped-ledger reducer cannot create a launch plan or execute.
-        need(not args.execute and args.after_paging is None, 'no authorized live combination')
+        # Neither the stopped nor the reviewed ledger authorizes a live pair.
+        need(not args.execute, 'no authorized live combination')
         import deep256_campaign_combined as combined
-        combined.review(run, directory, args.issue, revision(args.issue, args.track))
+        code = revision(args.issue, args.track, after_paging=args.after_paging)
+        combined.review(run, directory, args.issue, code, after_paging=args.after_paging)
         return
     with policy.locked(directory, h.D, h.rt.boot_id(), after_paging=args.after_paging) as ledger:
         need(args.issue not in ledger.issues and args.track not in ledger.tracks, 'issue or track consumed')
