@@ -22,6 +22,7 @@ ALIAS = 'qwen4-256k'
 TRIAL_ENV = ('QWEN4_TRIAL_ARM', 'QWEN4_STRATA_ARM')
 sys.path[:0] = [str(R), str(SRC)]
 import coding_cpu_guard as guard
+import deep256_agent_clients
 import handoff_resources as hr
 import picker_local_native as native
 import picker_paging
@@ -108,11 +109,10 @@ def check_api(key):
 
 
 def check_clients(text, owned=None):
-    for line in text.splitlines():
-        fields = line.split()
-        need(len(fields)>=5, 'incomplete client inventory')
-        need(owned and fields[3] == '127.0.0.1:8080' and fields[4] == '127.0.0.1:'+str(owned),
-             f'foreign client: {fields[0]} on port {fields[3].rsplit(":",1)[-1]}')
+    try:
+        deep256_agent_clients.check(text, owned)
+    except RuntimeError as exc:
+        raise Blocked(str(exc)) from exc
 
 
 def client_inventory():

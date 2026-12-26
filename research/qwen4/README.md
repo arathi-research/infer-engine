@@ -29,6 +29,7 @@ the variables needed by the driver you are running:
 - `DEEP256_REPAIRS_REFERENCE`: epoch 13 qualification directory containing `parity/` and `sweep/`, required by the repairs runner.
 - `DEEP256_REPAIRS_SELECTIVE`: epoch 13 selective build's `strata` executable, required by the repairs runner.
 - `DEEP256_PREFIX_AUDIT_PRIOR`: epoch 41 run directory containing `comparison/`, required by the epoch 43 prefix screen.
+- `DEEP256_NANO_BASE_LAUNCH`: canonical absolute path to the original private epoch 63 `launch.json`, required for [Nano comparisons](run_deep256_nano.py) with `--mode`. It must be directly inside an `epoch63-XXXXXXXX` directory (eight alphanumeric characters) under `$INFER_DATA_DIR/qwen4-trial/optimization/`. Without `--mode`, the host runner uses the new run directory’s own `launch.json`.
 
 These must refer to the original matching private artifacts; the existing hash
 and identity checks still apply. Setting paths does not authorize GPU execution
@@ -112,7 +113,7 @@ Use a new private run directory for new inputs. Existing manifests pin file iden
 Reserve an idle maintenance window. Both profiling modes temporarily take `:8090` offline and require interactive approval on the server. They profile `qsa_rows_bench`, **not** the serving process. Run as the picker owner, not as root.
 
 ```bash
-cd ~/dev/infer-server/research/qwen4
+cd ~/dev/infer-engine/research/qwen4
 python3 -B deep256_ncu.py --attach wave164  # or --attach stock
 ```
 
