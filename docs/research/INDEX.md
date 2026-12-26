@@ -39,6 +39,12 @@
 | [51 · Fixed writer trace](epochs/51.md) | Blocked before A1: available RAM below release floor. Original 256K service restored and verified |
 | [53 · Fixed expert capacity](epochs/53.md) | Blocked: stable incorrect writer with lookup, variable lengths without it; B trace failed validation |
 | [55 · Terminal acceptance](epochs/55.md) | Retain stock: 11 valid EOS bounds; writer variation persists without lookup, 0/24 warm passes |
+| [57 · IQ4_XS AVX and PTX unpack](epochs/57.md) | Retain serving build. CPU rows took 14–28% less time with bit parity. SM86 code shrank by two instructions; not device-timed |
+| [59 · Native AVX integration and SM86 unpack](epochs/59.md) | Retain sealed build. SM86 parity but no device speedup; AVX solved 7/8, only 1.36% faster than the faster control and answers varied |
+| [61 · Mistral 5 Nano 128K screen](epochs/61.md) | Blocked by host paging. Mapped worker solved 5 of 6 completed repairs; tool and long recall unmeasured. Qwen4 restored |
+| [63 · Mistral Nano direct I/O at 128K](epochs/63.md) | Retain Qwen4. Nano passed tool and 128,565-token recall, solved 7/8 repairs at 139 median generated tok/s. Zero worker swap |
+| [65 · Nano and Qwen4 agent profiles](epochs/65.md) | Retain Qwen4 for speed. Nano solved 7/8 vs 5/8; cache and exact n-grams each improved verified throughput by 6.6% separately. Two independent 128K slots passed retrieval |
+| [67 · Single-slot 256K and combined Nano profiles](epochs/67.md) | Both retrieved three keys at 260K+ tokens. Nano n-grams + 11 GiB solved 14/16 on first pass versus 11–12 for Qwen4. Retain Qwen4 for speed |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 

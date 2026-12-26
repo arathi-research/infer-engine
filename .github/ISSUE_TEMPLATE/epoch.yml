@@ -28,6 +28,6 @@ body:
     id: resources
     attributes:
       label: Resources and recovery
-      description: Identify the GPU owner, maintenance impact, evidence location and how the serving preset will be verified after release. Never paste prompts or credentials.
+      description: Identify the GPU owner, maintenance impact, sanitized evidence reference and how the serving preset will be verified after release. Never paste private paths, prompts or credentials.
     validations:
       required: true

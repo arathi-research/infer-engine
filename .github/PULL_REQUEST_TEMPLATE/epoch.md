@@ -6,7 +6,7 @@ Closes #<!-- issue number -->
 
 ## Evidence and decision
 
-<!-- Link docs/research/epochs/<issue>.md. State the bottleneck, measured effect, uncertainty, failed gates and next decision. -->
+<!-- Link docs/research/epochs/public-<issue>.md. State the bottleneck, measured effect, uncertainty, failed gates and next decision. Use only sanitized evidence references. -->
 
 - [ ] Portable checks pass. Host-only checks and any incomplete runs are recorded.
 - [ ] Controls and candidate used matched inputs. Diagnostics are separate from timing claims.

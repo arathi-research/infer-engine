@@ -37,8 +37,16 @@ class HandoffTest(unittest.TestCase):
             locks = [Path(d)/str(i) for i in range(2)]
             for path in locks:
                 path.touch()
-            with patch.object(h.guard,'LOCKS',locks), h.guard.locks(), self.assertRaises(h.guard.GuardError):
-                with h.window(Path(d),Path(d)):
+            # Exercise real flock contention without relying on the live user manager.
+            with patch.object(h.guard, 'LOCKS', locks), patch.dict(os.environ, INFER_DATA_DIR=d):
+                with patch.object(h.guard, 'cmd', return_value=''), \
+                     self.assertRaisesRegex(h.guard.GuardError, 'shared data directory differs'), \
+                     h.window(Path(d), Path(d)):
+                    self.fail('accepted a missing manager root')
+                with patch.object(h.guard, 'cmd', return_value=f'INFER_DATA_DIR={d}\n'), \
+                     h.guard.locks(), \
+                     self.assertRaisesRegex(h.guard.GuardError, 'another coordinator, switch or request holds'), \
+                     h.window(Path(d), Path(d)):
                     self.fail('leased twice')
 
     def test_late_client(self):
