@@ -15,6 +15,7 @@ import deep256_campaign_guard as guard
 import deep256_campaign_effort as effort
 import deep256_campaign_overlap as overlap
 import deep256_campaign_prefix as prefix
+import deep256_campaign_remainder as remainder
 from deep256_campaign_profile import Profile
 import deep256_campaign_width as width
 import deep256_panel as p
@@ -158,10 +159,13 @@ def compare(arms, *, lossless=True):
         return [[row[k] for k in keys] for row in (*arm['cases'], arm['tool'])]
     identity = inputs(arms[0])
     for arm in arms:
+        # Admissions and durable receipt writes are outside the case clocks.
+        # compare() charges that time once as part of the measured wall.
         need(inputs(arm) == identity and arm['tool']['finish'] == 'tool_calls' and
              arm['tool']['answer'] == arms[0]['tool']['answer'] and
-             math.isclose(sum(row['verdict_s'] for row in arm['cases'])+arm['tool_s'], arm['wall_s'],
-                          abs_tol=1e-6), 'unmatched jobs, tool or serial costs')
+             c._positive(arm['wall_s']) and c._positive(arm['tool_s']) and
+             sum(row['verdict_s'] for row in arm['cases'])+arm['tool_s'] <= arm['wall_s']+1e-6,
+             'unmatched jobs, tool or serial costs')
     i = len(arms)//2
     incremental = c.compare(arms[i-1:i+2], lossless=lossless)
     net = c.compare([arms[0], arms[i], arms[-1]], lossless=lossless) if i == 2 else None
@@ -188,18 +192,25 @@ def headroom(fixtures):
     return rows
 
 
-def audit(run, root, directory, fixtures):
+def audit(run, root, directory, fixtures, *, ledger=None, after_paging=None):
+    marked = any(p.exists() or p.is_symlink() for p in (directory/'paging-review.json', directory/'remainder.jsonl'))
+    need(marked == (ledger is not None) == (after_paging is not None), 'reviewed remainder required')
     rows = _sealed(run/'sources.json')
     _bindings(rows)
     stop = _stop(directory, root)
+    live = remainder.reservations(directory, ledger, stop[1]) if marked else {}
+    need(set(live) <= set(SINGLES[2:]), 'not a serving-only remainder')
     baseline = c.manifest(fixtures)
     singles, specs, bindings = {}, {}, []
     for source in rows:
         track = source['track']
         folder = root/source['run']
         guard.private(folder, root, source['issue'])
-        if track in ('avx-prefetch', 'cuda-down'):
-            obj, reason = _native(directory, source, folder, stop)
+        if track in live or track in ('avx-prefetch', 'cuda-down'):
+            if track in live:
+                obj, reason = remainder.serving(directory, source, folder, live[track], after_paging)
+            else:
+                obj, reason = _native(directory, source, folder, stop)
             bindings.append(guard.digest([obj['binary'], obj['cfg'], obj['controls'], obj['independent']]))
             cases = obj['cases']
         else:
@@ -223,14 +234,22 @@ def audit(run, root, directory, fixtures):
     pairs = matrix(singles)
     need(all(row['obstacles'] for row in pairs) and all(row['reason'] for row in singles.values()),
          'a serving lead requires separate comparison')
-    return dict(singles=singles, pairs=pairs, workload=workload, headroom=headroom(fixtures),
-                controls=bindings[0], charged_s=0, measured=False, deployment=False,
-                confirmation='no eligible end-to-end candidate', ledger=guard.digest(stop))
+    report = dict(singles=singles, pairs=pairs, workload=workload, headroom=headroom(fixtures),
+                  controls=bindings[0], charged_s=0, measured=False, deployment=False,
+                  confirmation='no eligible end-to-end candidate', ledger=guard.digest(stop))
+    if marked:
+        report.update(review_tip=ledger.prev, cumulative_s=ledger.used, attempts=list(live))
+    return report
 
 
-def review(run, directory, issue, code):
+def review(run, directory, issue, code, *, after_paging=None):
     import deep256_host as h
     need({path.name for path in run.iterdir()} == {'sources.json'}, 'composition run already used')
-    report = audit(run, h.D, directory, p.fixtures())
+    fixtures = p.fixtures()
+    if after_paging is None:
+        report = audit(run, h.D, directory, fixtures)
+    else:
+        with guard.locked(directory, h.D, h.rt.boot_id(), after_paging=after_paging) as ledger:
+            report = audit(run, h.D, directory, fixtures, ledger=ledger, after_paging=after_paging)
     h.save(run/'offline.json', dict(issue=issue, track='combined', revision=code, **report))
     print('Offline composition:', len(report['pairs']), 'pairs;', report['confirmation'])

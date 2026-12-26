@@ -1,5 +1,11 @@
 # Public epoch 18 · Composition and confirmation decision
 
+## Reviewed continuation
+
+[Scope](https://github.com/arathi-research/infer-engine/issues/18#issuecomment-8103417962) · [paging review](https://github.com/arathi-research/infer-engine/pull/21). Reconcile all seven sources against the original stop and the separate follow-on ledger. Replace an offline-only source only with its own reserved, verified attempt. Recompute complete serving scores and bind partial receipts without scoring them. Rebuild the 22 writers, independent checks, tool inputs and 14 confirmation prompts. Check all 21 pairs; neither a microbenchmark nor isolation alone can establish a coding improvement. This is a read-only decision, not a launch or a new time allowance.
+
+## Original offline screen
+
 **Blocked, offline evidence only.** [Issue #18](https://github.com/arathi-research/infer-engine/issues/18) · [reviewed source](https://github.com/arathi-research/infer-engine/commit/20faa3d16ac46ffe25f3d55d59f08333a1a1fadb). The [device safety stop](public-4.md) prevents another live reservation. The original ledger was not reset. No model invocation, interruption or deployment in this epoch.
 
 No end-to-end single completed, so **0 of 21 pairs are eligible**, including exploratory pairs. Eleven cross different serving profiles. The other ten pair solo interventions, but none has two non-regressing coding results. The only timed change regressed; the CUDA guard rejected the other native comparison. This is not a finding that either a wider worker or a reasoning policy is slower. There is no verified coding-rate ranking, quality lead or net speed estimate. Keep stock.
