@@ -40,10 +40,15 @@ class Monitor(h.Monitor):
         super().__init__(api, work, cfg, profile=window.profile)
         self.window, self.deadline = window, window.deadline
         self.current = {}
+        self.sent = set()
+        self.changed = threading.Condition(self.lock)
+        self.aborted = False
         self.window.host.interrupt = self.abort
 
     def abort(self):
-        with self.lock:
+        with self.changed:
+            self.aborted = True
+            self.changed.notify_all()
             for sock in self.current.values():
                 interrupt(sock)
 
@@ -86,16 +91,37 @@ class Monitor(h.Monitor):
             self.window.host.interrupt = None
             self.stop()
 
-    def slots(self, key):
-        # The diagnostic GET is not an extra generation. Exclude our own
-        # inventory thread only while the short authenticated GET is open.
-        with self.lock:
-            h.clients(self.port, profile=self.profile_id)
+    def slots(self, key, *, wait_busy=False):
+        # One authenticated observation, not repeated polling until a lucky hit.
+        profile = self.profile_id
+
+        def inventory():
+            if not wait_busy:
+                h.clients(self.port, profile=profile)
+                return
+            text = h.client_inventory()
+            h.check_clients(text, self.port, profile=profile)
+            need(len(text.splitlines()) == profile.width, 'missing diagnostic connection')
+
+        with self.changed:
+            if wait_busy:
+                def sent():
+                    return self.aborted or len(self.sent) == profile.width
+
+                need(profile.width > 1 and self.changed.wait_for(sent, min(5, self.budget()))
+                     and not self.aborted, 'incomplete diagnostic sends')
+                # Give the server one scheduling interval after the last POST.
+                # A finishing or failed client invalidates the observation.
+                lost = self.changed.wait_for(lambda: self.aborted or not sent(), min(.03, self.budget()))
+                need(not lost and self.sent == self.port, 'diagnostic stream ended early')
+            inventory()
             start = now()
-            rows = h.request(8080, '/slots', key, timeout=min(2, self.budget()))
-            end = now()
-            h.clients(self.port, profile=self.profile_id)
-        self.profile_id.slots(rows)
+            try:
+                rows = h.request(8080, '/slots', key, timeout=min(2, self.budget()))
+                end = now()
+            finally:
+                inventory()
+        profile.slots(rows)
         return start, end, rows
 
     def chat(self, key, body):
@@ -105,7 +131,7 @@ class Monitor(h.Monitor):
                                stream_options={'include_usage': True}), allow_nan=False).encode()
         with closing(http.client.HTTPConnection('127.0.0.1', 8080, timeout=min(3, self.budget()))) as conn:
             with self.lock:
-                need(len(self.current) < profile.width, 'too many campaign requests')
+                need(not self.aborted and len(self.current) < profile.width, 'cancelled or full campaign worker')
                 h.clients(self.port, profile=profile)
                 self.budget()
                 conn.connect()
@@ -123,17 +149,27 @@ class Monitor(h.Monitor):
                 start = now()
                 conn.request('POST', '/v1/chat/completions', data,
                              {'Authorization': 'Bearer '+key, 'Content-Type': 'application/json', 'Connection': 'close'})
+                if profile.width > 1:
+                    with self.changed:
+                        need(not self.aborted, 'cancelled campaign send')
+                        self.sent.add(port)
+                        self.changed.notify_all()
                 with conn.getresponse() as response:
                     result = panel.sse(response, start, profile=profile)
+                received = now()
                 self.budget()
-                need(now() <= end, 'stream over deadline')
+                need(received <= end, 'stream over deadline')
+                if profile.width > 1:
+                    result['stream_lifetime'] = (start, received)
                 return result
             finally:
                 timer.cancel()
-                with self.lock:
+                with self.changed:
                     conn.close()
+                    self.sent.discard(port)
                     del self.current[port]
                     self.port = frozenset(self.current) if self.current else None
+                    self.changed.notify_all()
 
 
 class Window:
@@ -229,7 +265,10 @@ class Window:
 
             mon.sample_worker(mon.owner, 'ready')
             need(not self.profile.slots(mon.slots(key)[2]), 'busy before panel')
-            result = measure(chat, mon.budget, emit, lambda: mon.slots(key), mon.abort)
+            def slots(*, wait_busy=False):
+                return mon.slots(key, wait_busy=wait_busy)
+
+            result = measure(chat, mon.budget, emit, slots, mon.abort)
             save(arm/'panel.json', result)
             need(not self.profile.slots(mon.slots(key)[2]), 'busy after panel')
             mon.sample_worker(mon.owner, 'panel_end')

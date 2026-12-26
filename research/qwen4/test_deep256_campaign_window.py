@@ -122,10 +122,46 @@ class Handoff(unittest.TestCase):
         self.restore.assert_called_once()
         self.window.lane.transition.assert_called_with('blocked')
 
-    def test_abort_interrupts_only_owned_sockets(self):
+    def monitor(self):
         mon = window.Monitor.__new__(window.Monitor)
         mon.lock = threading.Lock()
-        mon.current = {}
+        mon.changed = threading.Condition(mon.lock)
+        mon.current, mon.sent, mon.port = {}, set(), None
+        mon.aborted = False
+        mon.profile_id = window.Profile.DUO
+        mon.budget = lambda: 5
+        return mon
+
+    def test_busy_sample_binds_all_sent_ports_through_one_authenticated_get(self):
+        mon = self.monitor()
+        mon.sent = {45001, 45002}
+        mon.port = frozenset(mon.sent)
+        lines = [f'ESTAB 0 0 127.0.0.1:8080 127.0.0.1:{port}' for port in mon.sent]
+        inventory = self.mock(h, 'client_inventory', '\n'.join(lines))
+        rows = [dict(id=i, is_processing=True, n_ctx=131072) for i in range(2)]
+        get = self.mock(h, 'request', rows)
+        self.assertEqual(mon.slots('key', wait_busy=True)[2], rows)
+        get.assert_called_once_with(8080, '/slots', 'key', timeout=2)
+        self.assertEqual(inventory.call_count, 2)
+        inventory.side_effect = ['\n'.join(lines), lines[0]]
+        with self.assertRaisesRegex(h.Blocked, 'missing diagnostic connection'):
+            mon.slots('key', wait_busy=True)
+        inventory.side_effect = None
+        inventory.return_value = lines[0]
+        with self.assertRaisesRegex(h.Blocked, 'missing diagnostic connection'):
+            mon.slots('key', wait_busy=True)
+        self.assertEqual(get.call_count, 2)
+
+    def test_aborted_wave_cannot_open_another_generation_or_observe_busy(self):
+        mon = self.monitor()
+        mon.abort()
+        with self.assertRaisesRegex(h.Blocked, 'cancelled'):
+            mon.chat('key', {})
+        with self.assertRaisesRegex(h.Blocked, 'incomplete diagnostic sends'):
+            mon.slots('key', wait_busy=True)
+
+    def test_abort_interrupts_only_owned_sockets(self):
+        mon = self.monitor()
         for i in range(5):
             sock, peer = socket.socketpair()
             self.addCleanup(sock.close)
@@ -141,10 +177,7 @@ class Handoff(unittest.TestCase):
                 self.assertEqual(peer.recv(1), b'x')
 
     def test_denied_connect_publishes_no_port(self):
-        mon = window.Monitor.__new__(window.Monitor)
-        mon.profile_id = window.Profile.DUO
-        mon.current, mon.port, mon.lock = {}, None, threading.Lock()
-        mon.budget = lambda: 5
+        mon = self.monitor()
         self.mock(h, 'clients')
         self.mock(window.http.client.HTTPConnection, 'connect', side_effect=TimeoutError())
         with self.assertRaises(TimeoutError):

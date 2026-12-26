@@ -1,0 +1,136 @@
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import deep256_campaign as c
+import deep256_campaign_width as w
+from deep256_campaign_profile import Profile
+
+
+class WidthTests(unittest.TestCase):
+    def bundle(self, tokens, header, marks, question):
+        return header + marks[0][1] + question
+
+    def test_group_order_and_separate_tools(self):
+        for n in (2, 4):
+            waves = w.groups(n)
+            self.assertEqual(len(waves), 24//n)
+            self.assertTrue(all(len(x) == n for x in waves))
+            self.assertNotEqual(next(i for i, x in enumerate(waves) if 'tool0' in x),
+                                next(i for i, x in enumerate(waves) if 'tool1' in x))
+            self.assertEqual([x for wave in waves for x in wave if x not in ('tool0', 'tool1')],
+                             [t.name for t in c.tasks()])
+        with self.assertRaises(w.p.Invalid):
+            w.groups(3)
+
+    def test_quad_requires_explicit_activation(self):
+        with self.assertRaisesRegex(w.p.Invalid, 'unsupported width profile'):
+            w.prepare(None, 'quad', None)
+
+    def test_early_failure_aborts_other_connection(self):
+        entered = threading.Event()
+        cancelled = threading.Event()
+        def chat(body):
+            if body == 0:
+                entered.set()
+                self.assertTrue(cancelled.wait(3))
+                return 'cancelled'
+            self.assertTrue(entered.wait(3))
+            raise RuntimeError('connect failed')
+        with self.assertRaisesRegex(RuntimeError, 'connect failed'):
+            w._parallel([0, 1], chat, cancelled.set)
+        self.assertTrue(cancelled.is_set())
+
+    def test_diagnostic_requires_busy_topology_overlap_and_own_answer(self):
+        entered = threading.Barrier(3)
+        release = threading.Event()
+        def chat(body):
+            import re
+            start = time.monotonic()
+            entered.wait(timeout=3)
+            self.assertTrue(release.wait(3))
+            return dict(content=re.search(r'\[([a-f0-9]+)\]', str(body)).group(1),
+                        stream_lifetime=(start, time.monotonic()))
+        def slots(*, wait_busy=False):
+            self.assertTrue(wait_busy)
+            entered.wait(timeout=3)
+            start = time.monotonic()
+            rows = [dict(id=i, n_ctx=131072, is_processing=True) for i in range(2)]
+            end = time.monotonic()
+            release.set()
+            return start, end, rows
+        with patch.object(c, 'validate', return_value='render'):
+            result = w.diagnostic(Profile.DUO, chat, lambda: 10, slots, release.set, self)
+        self.assertEqual(result['slots'], 2)
+        self.assertGreater(result['overlap_s'], 0)
+
+    def test_cross_talk_and_nonoverlapping_observation_reject(self):
+        slots = [dict(id=i, n_ctx=131072, is_processing=True) for i in range(2)]
+        rows = [dict(content='wrong'), dict(content='wrong')]
+        with patch.object(c, 'validate', return_value='render'):
+            with patch.object(w, '_parallel', return_value=(rows, [(1., 3.), (1., 3.)], (1.5, 2., slots))):
+                with self.assertRaisesRegex(w.p.Invalid, 'cross-slot archive mismatch'):
+                    w.diagnostic(Profile.DUO, None, lambda: 10, None, None, self)
+            for interval in ((2., 3.), (1.9, 2.1), (.9, 1.1)):
+                evidence = rows, [(1., 2.), (1., 2.)], (*interval, slots)
+                with patch.object(w, '_parallel', return_value=evidence):
+                    with self.assertRaisesRegex(w.p.Invalid, 'observation outside concurrent'):
+                        w.diagnostic(Profile.DUO, None, lambda: 10, None, None, self)
+
+    def test_bad_topology_or_observation_never_passes(self):
+        row = dict(id=0, n_ctx=131072, is_processing=True)
+        for rows in ([row, row], [row], [row, dict(id=1, n_ctx=262144, is_processing=True)]):
+            with self.assertRaises(RuntimeError):
+                Profile.DUO.slots(rows)
+
+    def test_serial_measure_grades_in_order_and_charges_tools(self):
+        emitted = []
+        def chat(body):
+            return dict(content='answer', wall_s=.01, stream_lifetime=(time.monotonic(), time.monotonic()))
+        def sample(name, body, row, render, queue_s=0):
+            return dict(name=name, queue_s=queue_s)
+        with (patch.object(c, 'warm'), patch.object(w, 'diagnostic', return_value=dict(passed=True)),
+              patch.object(c, 'validate', return_value='digest'), patch.object(c, 'sample', side_effect=sample),
+              patch.object(c, 'grade', return_value=dict(verified=True, code='pass', holdout=None))):
+            result = w.measure(Profile.DUO, False, chat, lambda: 10000, emitted.append, None, None, None)
+        self.assertEqual([x['name'] for x in result['cases']], [t.name for t in c.tasks()])
+        self.assertEqual([x['name'] for x in result['tools']], ['tool0', 'tool1'])
+        self.assertEqual(len(emitted), 24)
+        self.assertEqual(sum(wave['solved'] for wave in result['waves']), 22)
+        self.assertTrue(all(wave['overlap_s'] == 0 for wave in result['waves']))
+
+    def test_decision_rejects_reordered_waves_and_false_overlap(self):
+        import copy
+        names = [t.name for t in c.tasks()]
+        def arm(parallel):
+            cases = [dict(name=n, verified=True, answer=n, service_s=.2) for n in names]
+            waves = [dict(names=g, elapsed_s=1., release_s=i, overlap_s=.1 if parallel else 0.,
+                          streams=[[0, .5], [.4 if parallel else .5, .9]],
+                          solved=sum(n in names for n in g)) for i, g in enumerate(w.groups(2))]
+            def tool(name):
+                return dict(name=name, prompt='p', request='r', answer='a', finish='tool_calls',
+                            n=5, out=1, cached=0, thought=0)
+            return dict(width=2, parallel=parallel, cases=cases, waves=waves,
+                        tools=[tool('tool0'), tool('tool1')], wall_s=12.,
+                        diagnostic=dict(passed=True, slots=2, busy=[0, 1], overlap_s=.1, observation_s=.05))
+        arms = [arm(False), arm(True), arm(False)]
+        with patch.object(c, 'compare', return_value=dict(passed=True, reasons=[])):
+            self.assertTrue(w.decide(arms)['passed'])
+            bad = copy.deepcopy(arms)
+            bad[1]['waves'].reverse()
+            with self.assertRaises(w.p.Invalid):
+                w.decide(bad)
+            bad = copy.deepcopy(arms)
+            bad[1]['waves'][4]['overlap_s'] = 0
+            with self.assertRaisesRegex(w.p.Invalid, 'inconsistent overlap'):
+                w.decide(bad)
+            bad[1]['waves'][4]['streams'][1][0] = .5
+            self.assertIn('incomplete concurrent request overlap', w.decide(bad)['reasons'])
+            bad = copy.deepcopy(arms)
+            bad[1]['tools'][1]['answer'] = 'different'
+            self.assertIn('tool negative control drift', w.decide(bad)['reasons'])
+
+
+if __name__ == '__main__':
+    unittest.main()
