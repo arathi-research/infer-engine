@@ -98,19 +98,21 @@ def idle(rows):
             and rows[0]['is_processing'] is False)
 
 
-def check_api(key):
+def check_api(key, *, profile=None):
+    model, context = (profile.model, profile.context) if profile else (MODEL, 262144)
     h = request(8080, '/health')
-    need(h['loaded'] is True and h['status'] == 'ok' and h['model'] == MODEL and h['api_key'] is True
-         and h['max_context'] == 262144, 'health or identity')
+    need(h['loaded'] is True and h['status'] == 'ok' and h['model'] == model and h['api_key'] is True
+         and h['max_context'] == context, 'health or identity')
     request(8080, '/v1/models', expected=401)
     models = request(8080, '/v1/models', key)['data']
-    need(len(models) == 1 and models[0]['id'] == MODEL, 'backend identity')
-    need(idle(request(8080, '/slots', key)), 'wrong slot or in-flight request')
+    need(len(models) == 1 and models[0]['id'] == model, 'backend identity')
+    rows = request(8080, '/slots', key)
+    need(not profile.slots(rows) if profile else idle(rows), 'wrong slot or in-flight request')
 
 
-def check_clients(text, owned=None):
+def check_clients(text, owned=None, *, profile=None):
     try:
-        deep256_agent_clients.check(text, owned)
+        deep256_agent_clients.check(text, owned, profile=profile)
     except RuntimeError as exc:
         raise Blocked(str(exc)) from exc
 
@@ -122,8 +124,8 @@ def client_inventory():
     return p.stdout
 
 
-def clients(owned=None):
-    check_clients(client_inventory(), owned)
+def clients(owned=None, *, profile=None):
+    check_clients(client_inventory(), owned, profile=profile)
 
 
 def drain_clients(deadline):
@@ -212,16 +214,23 @@ def control():
     return cfg
 
 
-def attest(row, cfg, digest):
+def attest(row, cfg, digest, *, profile=None):
     pid, = row['gpu_pids']
     proc = Path('/proc',str(pid))
     need((proc/'exe').resolve() == Path(cfg['exe']) and guard.sha(proc/'exe') == digest, 'engine drift')
     cmd = (proc/'cmdline').read_bytes().decode().rstrip('\0').split('\0')
     expected = [cfg['exe'],'--serve',*cfg['args']]
-    need(cmd == expected or cmd == expected+['--conversation-cache-mib','11264'], 'effective argument drift')
+    if profile:
+        need(cmd == profile.argv(cfg), 'private argument drift')
+    else:
+        need(cmd == expected or cmd == expected+['--conversation-cache-mib','11264'], 'effective argument drift')
     env = dict(x.split('=',1) for x in (proc/'environ').read_bytes().decode().rstrip('\0').split('\0'))
     safe = {**cfg['extra_env'], 'STRATA_START_RETRIES':'0','STRATA_NO_PRESET':'1','STRATA_KEEP_LEFTOVERS':'1',
             'CUDA_VISIBLE_DEVICES':'0','CUDA_DEVICE_ORDER':'PCI_BUS_ID'}
+    if profile:
+        safe.update(STRATA_ROUTE_TAIL_SKIP='0', STRATA_OFFLINE='1')
+        need({k for k in env if k.startswith(('STRATA_', 'QWEN4_', 'CUDA_'))} == set(safe),
+             'unexpected kernel or routing override')
     need(all(env.get(k)==v for k,v in safe.items()), 'effective environment drift')
     return dict(cmd=cmd,env=safe,sha256=digest,pid=pid)
 
@@ -327,7 +336,9 @@ def proc_sample(pid):
 
 
 class Monitor:
-    def __init__(self, api, work, cfg, *, live=False):
+    def __init__(self, api, work, cfg, *, live=False, profile=None):
+        need(not (live and profile), 'private profile on live monitor')
+        self.profile_id = profile
         self.api, self.work, self.cfg, self.live = api,work,cfg,live
         self.owner = self.failure = self.port = None
         self.lock = threading.Lock()
@@ -396,7 +407,7 @@ class Monitor:
             if not self.live:
                 _router_closed()
                 with self.lock:
-                    clients(self.port)
+                    clients(self.port, profile=self.profile_id)
         if self.log.exists():
             with self.log.open('rb') as f:
                 f.seek(self.offset)
@@ -446,19 +457,23 @@ class Monitor:
                     self.port = None
 
 
-def await_idle(key, deadline):
+def await_idle(key, deadline, *, profile=None):
     while now()<deadline:
-        if idle(request(8080,'/slots',key)):
+        rows = request(8080,'/slots',key)
+        drained = not profile.slots(rows) if profile else idle(rows)
+        if drained:
             drain_clients(min(now()+30,deadline))
             return
         time.sleep(.5)
     raise Blocked('worker failed to drain')
 
 
-def launch_args(api, cfg, work, private):
+def launch_args(api, cfg, work, private, *, campaign=False):
     env = dict(HOME=str(work),PATH='/usr/bin:/bin',CUDA_VISIBLE_DEVICES='0',CUDA_DEVICE_ORDER='PCI_BUS_ID',
                HF_HUB_OFFLINE='1',PYTHONPATH=cfg['cwd'],PYTHONDONTWRITEBYTECODE='1',PYTHONNOUSERSITE='1',
                STRATA_NO_PRESET='1',STRATA_START_RETRIES='0',STRATA_KEEP_LEFTOVERS='1',LD_LIBRARY_PATH=':'.join(cfg['lib_dirs']))
+    if campaign:
+        env['INFER_DATA_DIR'] = str(D.parent.parent)
     properties = ['Type=exec','KillMode=control-group','MemoryMax=53G','MemorySwapMax=0','TasksMax=512',
                   'LimitCORE=0','UMask=0077','Restart=no','StandardOutput=null','StandardError=null','TimeoutStopSec=infinity']
     return ['systemd-run','--user','--quiet','--collect','--unit='+api.LOCAL_UNIT,'--working-directory='+str(work),
@@ -479,7 +494,7 @@ def wait_loaded(api, monitor, key, deadline):
         else:
             if h.get('loaded'):
                 with monitor.lock:
-                    check_api(key)
+                    check_api(key, profile=monitor.profile_id)
                 return
         # A half-second tick alone exceeds the 3% startup gate on a 14s load.
         time.sleep(.05)
@@ -487,7 +502,7 @@ def wait_loaded(api, monitor, key, deadline):
 
 
 @contextmanager
-def private_trial(work, cfg, binary_hash):
+def private_trial(work, cfg, binary_hash, *, campaign=None):
     api = TrialRuntime()
     _router_closed()
     unowned(rt)
@@ -495,33 +510,45 @@ def private_trial(work, cfg, binary_hash):
     hr.assert_switch_lease(rt,retained=True)
     key = secrets.token_urlsafe(32)
     private = work/'private.json'
-    with private.open('x') as out:
-        json.dump(dict(cfg, api_key=key, log=str(work/'engine.log')),out)
-    mon = Monitor(api,work,cfg)
+    mon = campaign.monitor(api, work, cfg) if campaign else Monitor(api,work,cfg)
+    cmd = launch_args(api, cfg, work, private, campaign=campaign is not None)
+    if campaign:
+        need(api.unit_info(api.LOCAL_UNIT)['LoadState'] == 'not-found', 'trial unit collision')
     mon.thread.start()
     started = now()
-    loaded = False
+    loaded = created = False
     try:
-        sp.run(launch_args(api,cfg,work,private),check=True,timeout=30)
+        with private.open('x') as out:
+            created = True
+            json.dump(dict(cfg, api_key=key, log=str(work/'engine.log')),out)
+        sp.run(cmd, check=True, timeout=min(30, mon.budget()) if campaign else 30)
         owner = dict(guard.binding(guard.units(api.LOCAL_UNIT)[api.LOCAL_UNIT]),boot=rt.boot_id())
         mon.owner = owner
         save(work/'owner.json',owner)
-        wait_loaded(api,mon,key,started+360)
+        if campaign:
+            mon.sample_worker(owner, 'bind')
+        wait_loaded(api,mon,key,min(started+30, mon.deadline) if campaign else started+360)
         loaded = True
         private.unlink()
         row, actual = active(api)
         need(owner==actual,'trial generation changed')
-        save(work/'effective.json',attest(row,cfg,binary_hash))
+        save(work/'effective.json',attest(row,cfg,binary_hash,profile=mon.profile_id))
         startup = now()-started
         yield mon,key,startup
         mon.check()
         row, actual = active(api)
         need(owner==actual,'lost trial')
-        save(work/'end.json',attest(row,cfg,binary_hash))
+        save(work/'end.json',attest(row,cfg,binary_hash,profile=mon.profile_id))
     finally:
-        private.unlink(missing_ok=True)
-        mon.stop()
-        if mon.owner:
+        try:
+            if created:
+                private.unlink(missing_ok=True)
+        finally:
+            if campaign:
+                mon.drain(key, loaded, started, cmd[-4:])
+            else:
+                mon.stop()
+        if not campaign and mon.owner:
             if loaded:
                 await_idle(key, now()+600)
             if api.unit_info(api.LOCAL_UNIT).get('ActiveState') == 'active':
@@ -554,36 +581,61 @@ def restore(previous):
 
 
 @contextmanager
-def window(run, work):
+def window(run, work, *, campaign=None):
     with guard.locks(shared_switch=False):
-        need(coord.get_gpu_state()=='idle','GPU lane claimed')
+        if campaign:
+            campaign.lane.check(idle=True)
+        else:
+            need(coord.get_gpu_state()=='idle','GPU lane claimed')
         row, owner = admit()
         previous = rt.selected_local_state()
         hr.outgoing(rt,work,baseline=row,retained_root=OLD)
         need(previous==rt.selected_local_state(), 'selection changed')
         save(work/'before.json',owner)
-        coord.set_gpu_state('running',MODEL,run.name,'deep256')
+        if campaign:
+            campaign.claim(row, owner)
+        else:
+            coord.set_gpu_state('running',MODEL,run.name,'deep256')
         released = False
         result = owner
         try:
             with _private_router(work):
                 try:
-                    release(rt,owner,work/'release.jsonl')
+                    if campaign:
+                        campaign.before_stop(owner, previous)
+                    observed = now()
+                    try:
+                        release(rt,owner,work/'release.jsonl')
+                    except BaseException:
+                        if campaign:
+                            released = campaign.drained(owner, previous, observed)
+                        raise
                     released = True
                     yield
                 finally:
                     if released:
+                        if campaign:
+                            campaign.lane.check()
                         result = restore(previous)
         finally:
             try:
-                need(admit()[1]==result,'picker did not return to expected generation')
+                row, actual = admit()
+                need(actual==result,'picker did not return to expected generation')
+                if campaign:
+                    campaign.returned(row, actual)
                 if released:
                     save(work/'restored.json',result)
                     record(run,'restored',owner=result)
             except BaseException as exc:
                 record(run,'return-blocked',reason=str(exc))
-                coord.set_gpu_state('blocked',MODEL,run.name,'deep256')
+                if campaign:
+                    campaign.lane.transition('blocked')
+                else:
+                    coord.set_gpu_state('blocked',MODEL,run.name,'deep256')
                 raise
             else:
-                coord.set_gpu_state('idle',MODEL,owner='deep256')
+                if campaign:
+                    campaign.lane.transition('idle')
+                else:
+                    coord.set_gpu_state('idle',MODEL,owner='deep256')
     selected(status())

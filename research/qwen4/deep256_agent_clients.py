@@ -1,14 +1,15 @@
 """Portable loopback ownership check and Nano slot-lifetime evidence."""
 import re
+from deep256_campaign_profile import Profile
 
 
-def check(text, owned=None):
+def check(text, owned=None, *, profile=None):
     """Every connected server socket must match a distinct owned source port."""
     if owned is None:
         ports = ()
     elif type(owned) is int:
         ports = (owned,)
-    elif type(owned) is frozenset and 1 <= len(owned) <= 2:
+    elif type(owned) is frozenset and 1 <= len(owned) <= (4 if profile is Profile.QUAD else 2):
         ports = owned
     else:
         raise RuntimeError('invalid client ownership')

@@ -1,0 +1,153 @@
+"""Host-side fault injection. No systemd jobs, model traffic or GPU actions."""
+from contextlib import ExitStack, nullcontext
+import json
+from pathlib import Path
+import socket
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock, patch
+
+import deep256_host as h
+import deep256_campaign_window as window
+import run_deep256_campaign as driver
+
+
+class Handoff(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.work = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.plan = dict(track='duo', issue=28, profile='DUO', cfg={}, binary='hash', minimum_s=100)
+        self.window = window.Window(self.work, self.plan, Mock())
+        self.window.owner = self.owner = dict(unit='original', boot='boot', invocation='old')
+        self.window.lane = Mock()
+        self.window.host = Mock()
+        self.previous = {'selected': 'stock'}
+
+    def mock(self, obj, key, value=None, **kw):
+        return self.stack.enter_context(patch.object(obj, key, return_value=value, **kw))
+
+    def test_strict_deadline_and_grading_reserve(self):
+        self.window.ends = 300
+        self.window.deadline = 120
+        self.mock(window, 'check_budget')
+        self.mock(window, 'now', 58)
+        clock = self.mock(window, 'clock', 59)
+        self.assertEqual(self.window.budget(60), 61)
+        for clock.return_value in (60, 120, 121):
+            with self.assertRaises(h.Blocked):
+                self.window.budget(60)
+
+    def test_reject_input_replacement_before_handoff(self):
+        path = self.work/'engine'
+        path.write_text('a')
+        data = dict(self.plan, inputs={str(path): driver._bind(path)}, commit='source', cfg={'exe': str(path)})
+        self.mock(driver, 'revision', 'source')
+        path.write_text('b')
+        with self.assertRaisesRegex(h.Blocked, 'input drift'):
+            driver.revalidate(data)
+        data['inputs'][str(path)] = driver._bind(path)
+        self.mock(h.rt, 'picker_authority', h.OLD)
+        with self.assertRaisesRegex(h.Blocked, 'binary changed'):
+            driver.revalidate(data)
+
+    def hooks(self):
+        self.mock(h.guard, 'locks', nullcontext())
+        self.mock(h.hr, 'outgoing')
+        self.mock(h.hr, 'assert_switch_lease')
+        self.mock(h.rt, 'boot_id', 'boot')
+        self.mock(h.rt, 'selected_local_state', self.previous)
+        self.mock(h.rt, 'picker_authority', h.OLD)
+        self.mock(h, '_private_router', nullcontext())
+        self.mock(h, 'attest')
+        self.mock(h, 'same_owner')
+        self.mock(h, 'live_key', 'private')
+        self.mock(h, 'check_api')
+        self.mock(h, 'clients')
+        self.mock(h, 'unowned')
+        self.mock(self.window, 'budget', 200)
+        self.unit = self.mock(h.rt, 'unit_info', {'ActiveState': 'inactive'})
+        self.restored = dict(self.owner, invocation='new')
+        self.admit = self.mock(h, 'admit', side_effect=[({}, self.owner), ({}, self.restored)])
+        self.release = self.mock(h, 'release', side_effect=h.Blocked('settle failure'))
+        self.restore = self.mock(h, 'restore', self.restored)
+        self.settle = self.mock(h, 'settle')
+        self.mock(h, 'selected')
+        self.mock(h, 'status')
+
+    def test_stop_succeeded_before_settle_failure(self):
+        self.hooks()
+        with self.assertRaisesRegex(h.Blocked, 'settle failure'), h.window(self.work, self.work, campaign=self.window):
+            self.fail('continued experiment after settle error')
+        self.release.assert_called_once()
+        self.settle.assert_called_once()
+        self.restore.assert_called_once_with(self.previous)
+        self.assertTrue(self.window.unsafe)
+        self.assertEqual(json.loads((self.work/'restored.json').read_text()), self.restored)
+
+    def test_denied_stop_never_replaces_active_predecessor(self):
+        self.hooks()
+        self.unit.return_value = {'ActiveState': 'active'}
+        self.admit.side_effect = [({}, self.owner), ({}, self.owner)]
+        with self.assertRaisesRegex(h.Blocked, 'settle failure'), h.window(self.work, self.work, campaign=self.window):
+            self.fail('continued experiment after denied stop')
+        self.settle.assert_not_called()
+        self.restore.assert_not_called()
+
+    def test_foreign_return_stays_blocked(self):
+        self.hooks()
+        self.release.side_effect = None
+        self.admit.side_effect = [({}, self.owner), ({}, dict(self.restored, invocation='foreign'))]
+        with self.assertRaisesRegex(h.Blocked, 'expected generation'), h.window(self.work, self.work, campaign=self.window):
+            pass
+        self.window.lane.transition.assert_called_with('blocked')
+        self.assertFalse((self.work/'restored.json').exists())
+
+    def test_unstable_release_prevents_reselection(self):
+        self.hooks()
+        self.settle.side_effect = h.Blocked('unproven drain')
+        self.admit.side_effect = [({}, self.owner), h.Blocked('no stock')]
+        with self.assertRaisesRegex(h.Blocked, 'no stock'), h.window(self.work, self.work, campaign=self.window):
+            self.fail('continued experiment')
+        self.restore.assert_not_called()
+        self.window.lane.transition.assert_called_with('blocked')
+
+    def test_failed_router_restart_cannot_greenlight_return(self):
+        self.hooks()
+        self.release.side_effect = None
+        self.admit.side_effect = [({}, self.owner), OSError('router offline')]
+        with self.assertRaisesRegex(OSError, 'router offline'), h.window(self.work, self.work, campaign=self.window):
+            pass
+        self.restore.assert_called_once()
+        self.window.lane.transition.assert_called_with('blocked')
+
+    def test_abort_interrupts_only_owned_sockets(self):
+        mon = window.Monitor.__new__(window.Monitor)
+        mon.lock = threading.Lock()
+        mon.current = {}
+        for i in range(5):
+            sock, peer = socket.socketpair()
+            self.addCleanup(sock.close)
+            self.addCleanup(peer.close)
+            peer.settimeout(.1)
+            if i < 4:
+                mon.current[i] = sock
+            else:
+                mon.abort()
+                for owned in mon.current.values():
+                    self.assertEqual(owned.recv(1), b'')
+                sock.sendall(b'x')
+                self.assertEqual(peer.recv(1), b'x')
+
+    def test_denied_connect_publishes_no_port(self):
+        mon = window.Monitor.__new__(window.Monitor)
+        mon.profile_id = window.Profile.DUO
+        mon.current, mon.port, mon.lock = {}, None, threading.Lock()
+        mon.budget = lambda: 5
+        self.mock(h, 'clients')
+        self.mock(window.http.client.HTTPConnection, 'connect', side_effect=TimeoutError())
+        with self.assertRaises(TimeoutError):
+            mon.chat('key', {})
+        self.assertEqual(mon.current, {})
+        self.assertIsNone(mon.port)

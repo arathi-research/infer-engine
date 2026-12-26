@@ -62,10 +62,11 @@ def _count(obj, key, minimum=0):
     return n
 
 
-def native_counts(usage, timings):
+def native_counts(usage, timings, *, profile=None):
     prompt = _count(usage, 'prompt_tokens', 1)
     completion = _count(usage, 'completion_tokens', 1)
-    need(prompt + completion == _count(usage, 'total_tokens') <= CONTEXT, 'inconsistent usage')
+    context = profile.context if profile else CONTEXT
+    need(prompt + completion == _count(usage, 'total_tokens') <= context, 'inconsistent usage')
     # Strata synthesizes usage.cached_tokens=0 even when request_timings has no native evidence.
     cached = _count(timings, 'cache_n')
     need(_count(timings, 'prompt_n') + cached == prompt, 'inconsistent prompt work')
@@ -115,7 +116,7 @@ def _loop(text):
             (len(text) >= 512 and len(set(text.split())) < 8))
 
 
-def sse(response, started):
+def sse(response, started, *, profile=None):
     """Consume one native OpenAI stream. Caller owns the connection and the monotonic start."""
     content, reasoning, arguments = [], [], []
     model = cid = first = visible = end = finish = usage = timings = None
@@ -125,7 +126,8 @@ def sse(response, started):
         now = time.monotonic()
         if model is None:
             model, cid = event.get('model'), event.get('id')
-        need(model in MODELS and event.get('model') == model and isinstance(cid, str) and cid.strip()
+        need((model == profile.model if profile else model in MODELS)
+             and event.get('model') == model and isinstance(cid, str) and cid.strip()
              and event.get('id') == cid, 'wrong model or stream identity')
         if event.get('timings') is not None:
             need(timings is None, 'duplicate timings')
@@ -176,7 +178,7 @@ def sse(response, started):
         need(event.get('usage') is None or finish is not None, 'premature usage')
     wall = time.monotonic() - started
     need(first is not None and end is not None and started < first <= end, 'missing output or finish')
-    prompt, completion, cached = native_counts(usage, timings)
+    prompt, completion, cached = native_counts(usage, timings, profile=profile)
     text, thought, args = ''.join(content), ''.join(reasoning), ''.join(arguments)
     need(bool(call_id) == (finish == 'tool_calls'), 'unfinished tool call')
     if call_id:
