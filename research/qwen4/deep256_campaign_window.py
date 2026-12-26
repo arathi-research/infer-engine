@@ -2,6 +2,7 @@
 from contextlib import closing
 import http.client
 import json
+import os
 from pathlib import Path
 import subprocess
 import threading
@@ -203,14 +204,28 @@ class Window:
         arm.mkdir()
         save(arm/'config.json', cfg)
         with h.private_trial(arm, cfg, self.plan['binary'], campaign=self) as (mon, key, startup):
-            def chat(body):
-                if threading.current_thread() is threading.main_thread():
-                    return qwen._stream(mon, key, body, mon.budget)
-                return mon.chat(key, body)
+            def chat(body, *, check=None):
+                if threading.current_thread() is not threading.main_thread():
+                    need(check is None, 'main-thread stream guard used from worker')
+                    return mon.chat(key, body)
+
+                def remaining():
+                    left = mon.budget()
+                    if check is not None:
+                        left = min(left, check())
+                        panel.need(left > 0, 'request consumed grader reserve')
+                    return left
+
+                return qwen._stream(mon, key, body, remaining)
 
             def emit(row):
                 need(threading.current_thread() is threading.main_thread(), 'non-owner evidence write')
-                h.append(arm/'cases.jsonl', **row)
+                path = arm/'cases.jsonl'
+                h.append(path, **row)
+                if row.get('event') == 'failure_roster':
+                    # Flush the writers and seal before generating any retry.
+                    with path.open('rb') as records:
+                        os.fsync(records.fileno())
 
             mon.sample_worker(mon.owner, 'ready')
             need(not self.profile.slots(mon.slots(key)[2]), 'busy before panel')
