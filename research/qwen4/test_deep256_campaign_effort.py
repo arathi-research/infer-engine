@@ -172,8 +172,30 @@ class Experiment(unittest.TestCase):
                 self.reasoning = case
                 with self.assertRaises(p.Invalid):
                     self.arm(effort.WORKERS[0])
-                self.assertFalse(any(r.get('policy') == 'B' for r in self.emitted))
+                self.assertFalse(any(r.get('event') == 'retry' and r['policy'] == 'B' for r in self.emitted))
+                self.assertEqual(self.emitted[-1]['event'], 'invalid_output')
+                self.assertNotIn('PRIVATE_', json.dumps(self.emitted[-1]))
                 self.assertEqual(sum(r.get('event') == 'failure_roster' for r in self.emitted), 1)
+
+    def test_truncated_second_control_is_recorded_but_not_graded_or_retried(self):
+        chat = self.chat
+
+        def truncate(body, *, check=None):
+            response = chat(body, check=check)
+            if self.calls[-1][:2] == ('off', 8) and self.calls.count(self.calls[-1]) == 2:
+                response.update(finish='length', completion_tokens=768)
+                response['timings']['predicted_n'] = response['usage']['completion_tokens'] = 768
+                response['usage']['total_tokens'] = response['prompt_tokens'] + 768
+            return response
+
+        with patch.object(self, 'chat', truncate), self.assertRaisesRegex(p.Invalid, 'nonterminal'):
+            self.arm(effort.WORKERS[0])
+        self.assertEqual(self.emitted[-1], dict(event='invalid_output', policy='A2', name=self.tasks[8].name,
+                                                finish='length', prompt_tokens=11, completion_tokens=768,
+                                                cached_tokens=0))
+        self.assertEqual(self.calls[-1][:2], ('off', 8))
+        self.assertEqual(self.calls.count(self.calls[-1]), 2)
+        self.assertEqual(self.graded.count(('off', 8)), 1)
 
     def test_valid_but_unequal_native_reuse_blocks_attribution(self):
         self.low_cache = 1

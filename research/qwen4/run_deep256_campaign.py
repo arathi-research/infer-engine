@@ -154,8 +154,10 @@ def main():
                       help='seal one operator-reviewed remainder against the prior CUDA run')
     mode.add_argument('--after-paging', metavar='LEDGER_SHA256',
                       help='use the reviewed remainder, preserving the original charges and expiry')
+    mode.add_argument('--source-digest', metavar='SHA256',
+                      help='published input fingerprint for an offline retry-route replay')
     parser.add_argument('--issue', type=int)
-    parser.add_argument('--track', choices=(*MODULES, 'combined'))
+    parser.add_argument('--track', choices=(*MODULES, 'combined', 'retry-route'))
     parser.add_argument('--execute', action='store_true')
     args = parser.parse_args()
     os.umask(0o077)
@@ -166,6 +168,16 @@ def main():
         need(args.issue is None and args.track is None and not args.execute, '--init takes only a campaign directory')
         with policy.locked(run, h.D, h.rt.boot_id(), init=True):
             print('Initialized one bounded campaign.')
+        return
+    if args.track == 'retry-route' or args.source_digest is not None:
+        need(args.track == 'retry-route' and args.source_digest and args.issue and args.issue > 0
+             and not args.execute, 'retry-route requires an offline source digest, never execution')
+        from deep256_campaign_routing import analyze
+        policy.private(run, h.D, args.issue)
+        code = revision(args.issue, args.track)
+        report = analyze(run, h.D, args.source_digest, panel.fixtures())
+        save(run/'offline.json', dict(issue=args.issue, track=args.track, revision=code, **report))
+        print('Offline retry routing:', 'screen lead' if report['screen'] else 'retain; no live claim')
         return
     directory = Path(os.environ['DEEP256_CAMPAIGN_DIR'])
     if args.review_paging is not None:
