@@ -109,6 +109,9 @@ def freeze(run, issue, track, directory, handler):
     need(trial['exe'] == cfg['exe'] and not cfg['extra_env'] and not trial['extra_env'], 'non-control trial base')
     files = inputs(cfg, trial, run)
     binary = files[cfg['exe']]['sha']
+    need(files[runner.arg(cfg, 'native')]['sha'] == '2d1d1cd54a2020ada6740f8b629ab2a82348f710751d67750ba477958e6fe7f7'
+         and files[runner.arg(cfg, 'ple-gguf')]['sha'] == '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4',
+         'unverified native weights')
     unit = type('Trial', (), {'LOCAL_UNIT': 'deep256-<nonce>.service'})
     command = list(map(str, h.launch_args(unit, trial, run/'comparison', run/'comparison/private.json', campaign=True)))
     plan = dict(issue=issue, track=track, run=str(run), campaign=str(directory), commit=source,
