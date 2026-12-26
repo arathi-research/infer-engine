@@ -4,6 +4,24 @@
 
 [Scope](https://github.com/arathi-research/infer-engine/issues/18#issuecomment-8103417962) · [paging review](https://github.com/arathi-research/infer-engine/pull/21). Reconcile all seven sources against the original stop and the separate follow-on ledger. Replace an offline-only source only with its own reserved, verified attempt. Recompute complete serving scores and bind partial receipts without scoring them. Rebuild the 22 writers, independent checks, tool inputs and 14 confirmation prompts. Check all 21 pairs; neither a microbenchmark nor isolation alone can establish a coding improvement. This is a read-only decision, not a launch or a new time allowance.
 
+**Decision: keep stock.** [Frozen reducer](https://github.com/arathi-research/infer-engine/commit/fa8e2140f600e85b8b4b959a829a279076cd67f4). No single qualified for confirmation. None of the 21 distinct pairs has two non-regressing, comparable end-to-end results. Eleven pairs cross serving profiles and 18 use different coding panels; those sets overlap. There is no measured pair, combined speed estimate, live long-context confirmation or deployment.
+
+| Single | Reviewed PR and head | Evidence SHA-256 | Decision |
+|---|---|---|---|
+| [AVX](public-3.md) | [#11](https://github.com/arathi-research/infer-engine/pull/11) · `70685485f044d9966ac869395a85000eff98b369` | `015be3425755aa43328491dc4f0b73f36ddd335bc1d2db8fafc32ef63d6f7cc9` | Negative microbenchmark, not a serving result |
+| [CUDA](public-4.md) | [#12](https://github.com/arathi-research/infer-engine/pull/12) · `c526e2d2e8a2667c09b66ea815d9442537cdc101` | `f97a4cbb4d6c534a32705adf8e812496da1affa5b0dcddcbbc21bbe9317891c3` | Original stop preserved; no usable timing |
+| [Failure-only reasoning](public-5.md) | [#22](https://github.com/arathi-research/infer-engine/pull/22) · `82cb2479927b945403a4bc82ce152aed9ac4f95a` | `c9f21c71962159b3df1af7f8b9919235f76134669b6be1fa2282afc82ce8a3e5` | 6/9 vs 1/9 retries solved in the first contrast; second control incomplete |
+| [Private history](public-6.md) | [#23](https://github.com/arathi-research/infer-engine/pull/23) · `e5415852978f2eff80ae5864d4670c6c071d46ee` | `9c7c0f37e3a05c8e1fc62d58cde70f0cb08e87c2d5d15f00d03ffc27f0fd3cee` | Unpinned control missed a private marker before the intervention |
+| [CPU grading overlap](public-7.md) | [#24](https://github.com/arathi-research/infer-engine/pull/24) · `79182b21676eb9d4ea04865d8ac768581fcd0e98` | `f724352c63f143f4f5a430e11f64be0999b225927c66b8532ebdbbec8c8fa368` | Replayed 12 vs 13 verified, 0.957× faster serial rate (95% interval 0.854–1.068); controls drifted |
+| [Two slots](public-8.md) | [#25](https://github.com/arathi-research/infer-engine/pull/25) · `9eb7edf84d90d52d49df22722497c67e5d81ba9b` | `8d9a7ecb519b5337757dc4c2833219a1b2f59ad0992892bb36754f9f5a58c7fb` | No simultaneous busy-ID observation; the later sampling fix is not a measured result |
+| [Four slots](public-9.md) | [#17](https://github.com/arathi-research/infer-engine/pull/17) · `b6cf2ff65065f6b9a9a7c0d4f361f61b9d3b6c77` | `3ac2fa8ba9ebb2155783db8b75a2cd7af9a08bdc0dad96652950a1ba1662d730` | Offline only: 499 s minimum exceeds the 420 s work allowance |
+
+The four new windows used 448.03 s including recovery. All 450 host samples recorded zero page-ins from swap and zero page-outs to swap. With the original 70.34 s stop, the ledger charged 518.37 of 5,400 s. The reducer charged zero. Both ledgers and all review files stayed byte-identical. Verified the stock 256K generation after the final handback.
+
+The three rejected brackets bind the partial arm evidence, not answers scored as failures or previous offline placeholders. The completed CPU comparison reproduced its sealed decision. The workload, grading controls and all 14 distinct confirmation inputs matched the original screen exactly, including the spare token counts below. These are counts, not retrieval results. In serial comparisons the full panel wall includes admission and receipt overhead once; it must cover the measured cases and tool.
+
+Verification: 295 portable tests, 379 host tests, two five-test operator checks and the offline profiler check passed. The reducer rejects stale sources, tampered partial evidence, incomplete handoffs, missing costs and mismatched charges. Final offline receipt SHA-256: `405d61df6dc5cd602b2ec963c6fb8f2db33c6800095b08ae8cffc916f5cb969c`.
+
 ## Original offline screen
 
 **Blocked, offline evidence only.** [Issue #18](https://github.com/arathi-research/infer-engine/issues/18) · [reviewed source](https://github.com/arathi-research/infer-engine/commit/20faa3d16ac46ffe25f3d55d59f08333a1a1fadb). The [device safety stop](public-4.md) prevents another live reservation. The original ledger was not reset. No model invocation, interruption or deployment in this epoch.
