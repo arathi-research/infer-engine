@@ -1,0 +1,284 @@
+"""One exclusive, cancellable private Qwen window; no service installation."""
+from contextlib import closing
+import http.client
+import json
+from pathlib import Path
+import subprocess
+import threading
+
+import deep256_agent_qwen as qwen
+from deep256_campaign_guard import CAPS, RESERVE, Lane, clock, digest
+from deep256_campaign_profile import Profile
+import deep256_host as h
+from deep256_host import guard, need, now, save
+import deep256_nano_guard as safety
+import deep256_panel as panel
+import deep256_traces as traces
+import gpu_data_root
+from run_deep256_nano import drain, interrupt
+from run_deep256_repairs import budget as check_budget
+
+
+def operator():
+    gpu_data_root.require_shared_data_root()
+    for name in ('verify-sealed-sync', 'status'):
+        subprocess.run([Path.home()/'dev/infer-deploy/bin'/name], timeout=20, check=True,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    h.selected(h.status())
+
+
+def stock(plan):
+    h.hr.assert_switch_lease(h.rt, retained=True)
+    row, owner = h.admit()
+    h.attest(row, plan['cfg'], plan['binary'], profile=Profile.SOLO)
+    return owner
+
+
+class Monitor(h.Monitor):
+    def __init__(self, api, work, cfg, window):
+        super().__init__(api, work, cfg, profile=window.profile)
+        self.window, self.deadline = window, window.deadline
+        self.current = {}
+        self.window.host.interrupt = self.abort
+
+    def abort(self):
+        with self.lock:
+            for sock in self.current.values():
+                interrupt(sock)
+
+    def budget(self):
+        self.check()
+        return self.window.budget()
+
+    def sample_worker(self, owner, phase):
+        cg = h.hr.group_stat(owner['group'], owner['invocation'], local_sandbox=True)
+        h.append(self.work/'worker.jsonl', phase=phase, cg=cg, observed=now())
+        safety.worker(cg, owner)
+
+    def sample(self):
+        super().sample()
+        self.budget()
+        self.window.lane.check()
+        if self.owner:
+            self.sample_worker(self.owner, 'tick')
+
+    def watch(self):
+        super().watch()
+        if self.failure:
+            self.window.unsafe = True
+            self.abort()
+
+    def drain(self, key, loaded, started, argv):
+        # Never kill a running generation. An unprovable drain leaves the
+        # window blocked; the retained lease still protects the predecessor.
+        try:
+            self.abort()
+            if loaded:
+                with self.lock:
+                    h.await_idle(key, now()+30, profile=self.profile_id)
+            if not drain(self, started, list(map(str, argv))):
+                self.window.unsafe = True
+        except BaseException:
+            self.window.unsafe = True
+            raise
+        finally:
+            self.window.host.interrupt = None
+            self.stop()
+
+    def slots(self, key):
+        # The diagnostic GET is not an extra generation. Exclude our own
+        # inventory thread only while the short authenticated GET is open.
+        with self.lock:
+            h.clients(self.port, profile=self.profile_id)
+            start = now()
+            rows = h.request(8080, '/slots', key, timeout=min(2, self.budget()))
+            end = now()
+            h.clients(self.port, profile=self.profile_id)
+        self.profile_id.slots(rows)
+        return start, end, rows
+
+    def chat(self, key, body):
+        profile = self.profile_id
+        end = now() + min(self.budget(), 120)
+        data = json.dumps(dict(body, model=profile.model, stream=True,
+                               stream_options={'include_usage': True}), allow_nan=False).encode()
+        with closing(http.client.HTTPConnection('127.0.0.1', 8080, timeout=min(3, self.budget()))) as conn:
+            with self.lock:
+                need(len(self.current) < profile.width, 'too many campaign requests')
+                h.clients(self.port, profile=profile)
+                self.budget()
+                conn.connect()
+                sock = conn.sock
+                port = sock.getsockname()[1]
+                need(port not in self.current, 'client source port collision')
+                self.current[port] = sock
+                self.port = frozenset(self.current)
+            timer = threading.Timer(end-now(), interrupt, args=(sock,))
+            try:
+                self.budget()
+                need(now() < end, 'connection deadline')
+                timer.start()
+                sock.settimeout(end-now())
+                start = now()
+                conn.request('POST', '/v1/chat/completions', data,
+                             {'Authorization': 'Bearer '+key, 'Content-Type': 'application/json', 'Connection': 'close'})
+                with conn.getresponse() as response:
+                    result = panel.sse(response, start, profile=profile)
+                self.budget()
+                need(now() <= end, 'stream over deadline')
+                return result
+            finally:
+                timer.cancel()
+                with self.lock:
+                    conn.close()
+                    del self.current[port]
+                    self.port = frozenset(self.current) if self.current else None
+
+
+class Window:
+    def __init__(self, run, plan, ledger):
+        self.run, self.plan, self.ledger = run, plan, ledger
+        self.work = run/'comparison'
+        self.lane = Lane(h.coord, run, h.MODEL)
+        self.profile = Profile[plan['profile']]
+        self.unsafe = False
+        self.restored = False
+        self.cap = CAPS[plan['track']]
+        self.minimum = self.cap
+
+    def budget(self, reserve=0):
+        self.host.check()
+        check_budget(self.deadline)
+        remaining = min(self.deadline-now(), self.ends-clock()-RESERVE)
+        self.minimum = min(self.minimum, remaining)
+        need(remaining > reserve, 'insufficient measured window')
+        return remaining
+
+    def claim(self, row, owner):
+        need(owner == self.owner, 'generation changed before handoff')
+        h.attest(row, self.plan['cfg'], self.plan['binary'], profile=Profile.SOLO)
+        self.budget(self.plan['minimum_s'])
+        self.lane.transition('claim')
+
+    def before_stop(self, owner, previous):
+        self.lane.check()
+        self.budget()
+        need(h.rt.selected_local_state() == previous and owner == self.owner, 'stock selection changed')
+        h.same_owner(h.rt.unit_info(owner['unit']), owner)
+        h.check_api(h.live_key())
+        h.clients()
+
+    def drained(self, owner, previous, observed):
+        # stop may have succeeded before settle() failed. Never call stop a
+        # second time or continue with the experiment on this path.
+        self.unsafe = True
+        h.hr.assert_switch_lease(h.rt, retained=True)
+        self.lane.check()
+        unit = h.rt.unit_info(owner['unit'])
+        if unit.get('ActiveState') == 'active':
+            h.same_owner(unit, owner)
+            return False
+        need(h.rt.boot_id() == owner['boot'] and h.rt.selected_local_state() == previous and
+             h.rt.picker_authority(h.MODEL) == h.OLD, 'predecessor drift after stop')
+        h.unowned(h.rt)
+        h.clients()
+        h.settle(h.rt, owner, self.work/'recovery-settle.jsonl', observed)
+        return True
+
+    def returned(self, row, owner):
+        self.lane.check()
+        need(owner['boot'] == self.owner['boot'], 'return boot changed')
+        h.attest(row, self.plan['cfg'], self.plan['binary'], profile=Profile.SOLO)
+
+    def monitor(self, api, work, cfg):
+        self.lane.check()
+        self.budget()
+        return Monitor(api, work, cfg, self)
+
+    def arm(self, label, cfg, measure, validate):
+        self.budget(self.plan['arm_s'])
+        validate()
+        self.lane.transition('arm', self.profile.model)
+        arm = self.work/label
+        arm.mkdir()
+        save(arm/'config.json', cfg)
+        with h.private_trial(arm, cfg, self.plan['binary'], campaign=self) as (mon, key, startup):
+            def chat(body):
+                if threading.current_thread() is threading.main_thread():
+                    return qwen._stream(mon, key, body, mon.budget)
+                return mon.chat(key, body)
+
+            def emit(row):
+                need(threading.current_thread() is threading.main_thread(), 'non-owner evidence write')
+                h.append(arm/'cases.jsonl', **row)
+
+            mon.sample_worker(mon.owner, 'ready')
+            need(not self.profile.slots(mon.slots(key)[2]), 'busy before panel')
+            result = measure(chat, mon.budget, emit, lambda: mon.slots(key), mon.abort)
+            save(arm/'panel.json', result)
+            need(not self.profile.slots(mon.slots(key)[2]), 'busy after panel')
+            mon.sample_worker(mon.owner, 'panel_end')
+        self.budget()
+        effective = guard.load(arm/'effective.json')
+        need(traces.released(arm) and guard.load(arm/'end.json') == effective
+             and not (arm/'private.json').exists(), 'unverified worker release')
+        qwen._workers(traces.rows(arm/'resources.jsonl'), mon.owner, effective['pid'])
+        summary = guard.load(arm/'safety.json')
+        need(not summary['error'] and summary['gpu_free_min_mib'] >= 1536 and
+             summary['mem_available_min'] >= 8 << 30 and summary['peak_cgroup_bytes'] > 0, 'worker floors')
+        save(arm/'result.json', dict(panel=digest(result), safety=summary, startup_s=startup,
+                                     remaining_s=self.minimum, cases=h.guard.sha(arm/'cases.jsonl')))
+        return result
+
+    def _verify(self):
+        with guard.locks(shared_switch=False):
+            self.lane.check(idle=True)
+            owner = stock(self.plan)
+            path = self.work/'restored.json'
+            if path.exists():
+                need(owner == guard.load(path) and owner['boot'] == self.owner['boot'] and
+                     owner['invocation'] != self.owner['invocation'], 'unverified return')
+            else:
+                need(owner == self.owner, 'unverified predecessor')
+        operator()
+        save(self.work/'verified.json', dict(owner=owner, restarted=path.exists(), idle=True))
+        self.restored = True
+
+    def execute(self, compare):
+        operator()
+        with guard.locks(shared_switch=False):
+            self.lane.check(idle=True)
+            self.owner = stock(self.plan)
+        self.host = safety.Host(h.pager, h.rt.boot_id)
+        need(self.owner['boot'] == self.host.paging.base['boot'] == self.ledger.boot, 'boot changed')
+        self.work.mkdir()
+        self.host.thread.start()
+        complete = False
+        reservation = None
+        try:
+            self.host.check()
+            reservation = self.ledger.reserve(self.plan['issue'], self.plan['track'], digest(self.plan))
+            self.ends = reservation['at']+self.cap
+            self.deadline = now() + (self.ends-clock()) - RESERVE
+            try:
+                with h.window(self.run, self.work, campaign=self):
+                    result = compare(self)
+                    self.budget()
+            finally:
+                self._verify()
+            complete = True
+        except panel.Invalid:
+            # A completed but incorrect output is not itself a host incident.
+            raise
+        except BaseException:
+            self.unsafe = True
+            raise
+        finally:
+            paging = self.host.finish()
+            save(self.work/'paging.json', paging)
+            if reservation:
+                unsafe = self.unsafe or paging['violations'] or not self.restored
+                outcome = 'unsafe' if unsafe else 'completed' if complete else 'rejected'
+                self.ledger.finish(self.restored, outcome)
+        need(not paging['violations'], 'host paging violation')
+        return result

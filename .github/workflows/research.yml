@@ -33,6 +33,7 @@ jobs:
           test_deep256_iq4_gate test_deep256_nano_panel test_deep256_nano_guard
           test_deep256_nano_profiles test_deep256_agent_archive test_deep256_agent_panel
           test_deep256_agent_clients test_deep256_agent_qwen
+          test_deep256_campaign_guard test_deep256_campaign
           test_deep256_replay_fixture test_deep256_replay
           test_deep256_worker test_deep256_worker_state test_deep256_worker_io
 
