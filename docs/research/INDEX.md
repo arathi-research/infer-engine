@@ -48,7 +48,7 @@
 | [Public 3 · CPU expert prefetch](epochs/public-3.md) | Disabling lookahead made grouped work 3.74% slower. Retain default prefetch |
 | [Public 4 · SM86 grouped Q4_K](epochs/public-4.md) | Full-phase parity passed. Two host page-ins after probe exit blocked timing and stopped the GPU queue |
 | [Public 5 · Failure-only reasoning](epochs/public-5.md) | Low recovered 6/9 vs 1/9 on the first off sweep. Second control drifted and hit the token limit; no policy winner |
-| [Public 6 · Private history isolation](epochs/public-6.md) | 34 identical renders and a 33,570-token shared cut. No live cache or coding result |
+| [Public 6 · Private history isolation](epochs/public-6.md) | Unpinned control missed the first private marker after a correct cold seed. No comparison or attribution to pinning |
 | [Public 7 · Grading overlap](epochs/public-7.md) | One-deep verifier and block accounting checked. No measured coding gain |
 | [Public 8 · Two 128K agents](epochs/public-8.md) | Installed recipe and two diagnostic renders matched. Actual occupancy and rate unmeasured |
 | [Public 9 · Four 128K agents](epochs/public-9.md) | Installed profile matched. The 499 s bound exceeds the 420 s work allowance |
