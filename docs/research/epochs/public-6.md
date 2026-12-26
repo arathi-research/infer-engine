@@ -1,5 +1,11 @@
 # Public epoch 6 · Same-snapshot private history isolation
 
+## First live comparison
+
+[Reviewed remainder](https://github.com/arathi-research/infer-engine/pull/21). Preregister the **isolation-only** screen: three fresh workers, unpinned / scoped / unpinned, 34 calls each after warm-up. Keep the 33,570-token resolved cut, six independent sibling rounds, private-history and edit controls and the original paired gates below. Stop on a wrong marker. The 530 s minimum fits the 540 s work allowance; 180 s more are reserved for recovery. No coding-rate, confirmation or deployment eligibility from this diagnostic.
+
+## Original offline screen
+
 **Blocked, offline evidence only.** [Issue #6](https://github.com/arathi-research/infer-engine/issues/6) · [reviewed source](https://github.com/arathi-research/infer-engine/commit/0bb40e0e55e26cc3e822d99f321d9e4867d6d7bb). The [device safety stop](public-4.md) prevents another live reservation. The original ledger was not reset. No model invocation, interruption or deployment in this epoch.
 
 The installed tokenizer rendered 34 distinct requests, all byte-identical across policies. The 33,836-token seed and six siblings alone acquired an explicit candidate pin. The installed server resolver put the 512-character tail cut at token **33,570**. The first possible mismatch was 13,506 tokens into the head edit and 33,790 into the independent tail edit. Each of the 12 private continuations leaves 16 new tokens beyond the exact preceding assistant turn. These are validity ceilings, not observed cache hits. Opt-out requires zero reported reuse and does not imply eviction.
