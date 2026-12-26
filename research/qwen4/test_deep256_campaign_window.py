@@ -76,6 +76,24 @@ class Handoff(unittest.TestCase):
         self.mock(h, 'selected')
         self.mock(h, 'status')
 
+    def test_combination_reduction_cannot_request_a_live_window(self):
+        import os
+        import sys
+        run = self.work/'public-18-ABcd1234'
+        run.mkdir(mode=0o700)
+        self.stack.enter_context(patch.dict(os.environ, DEEP256_CAMPAIGN_DIR=str(self.work)))
+        self.stack.enter_context(patch.object(sys, 'argv', ['driver', str(run), '--issue', '18',
+                                                         '--track', 'combined', '--execute']))
+        self.stack.enter_context(patch.object(h, 'D', self.work))
+        self.stack.enter_context(patch.dict(os.environ, INFER_DATA_DIR=str(self.work.parent.parent)))
+        self.mock(driver.gpu_data_root, 'require_shared_data_root')
+        lease = self.mock(driver.policy, 'locked')
+        self.mock(driver.os, 'umask')
+        with self.assertRaisesRegex(h.Blocked, 'no authorized live combination'):
+            driver.main()
+        lease.assert_not_called()
+        self.assertEqual(list(run.iterdir()), [])
+
     def test_quad_bracket_refused_before_window_or_lease(self):
         import deep256_campaign_width as width
         import deep256_campaign_guard as guard

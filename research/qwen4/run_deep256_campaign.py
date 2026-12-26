@@ -27,7 +27,7 @@ ROOT = h.R.parents[1]
 # Only import reviewed handlers delivered in this checkout. A track name is
 # not a historical epoch number or a user-supplied Python import path.
 MODULES = {'avx-prefetch': 'avx', 'cuda-down': 'device', 'effort': 'effort', 'mixed-prefix': 'prefix',
-           'cpu-overlap': 'overlap', 'duo': 'width', 'quad': 'width', 'combined': 'combined', 'confirm': 'confirm'}
+           'cpu-overlap': 'overlap', 'duo': 'width', 'quad': 'width'}
 
 
 def _git(*args):
@@ -142,7 +142,7 @@ def main():
     parser.add_argument('run')
     parser.add_argument('--init', action='store_true')
     parser.add_argument('--issue', type=int)
-    parser.add_argument('--track', choices=tuple(policy.CAPS))
+    parser.add_argument('--track', choices=(*MODULES, 'combined'))
     parser.add_argument('--execute', action='store_true')
     args = parser.parse_args()
     os.umask(0o077)
@@ -157,6 +157,12 @@ def main():
     need(args.issue and args.issue > 0 and args.track, 'positive --issue and --track required')
     policy.private(run, h.D, args.issue)
     directory = Path(os.environ['DEEP256_CAMPAIGN_DIR'])
+    if args.track == 'combined':
+        # The stopped-ledger reducer cannot create a launch plan or execute.
+        need(not args.execute, 'no authorized live combination')
+        import deep256_campaign_combined as combined
+        combined.review(run, directory, args.issue, revision(args.issue, args.track))
+        return
     with policy.locked(directory, h.D, h.rt.boot_id()) as ledger:
         need(args.issue not in ledger.issues and args.track not in ledger.tracks, 'issue or track consumed')
         name = 'deep256_campaign_'+MODULES[args.track]
