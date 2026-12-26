@@ -197,7 +197,9 @@ class Window:
         check_budget(self.deadline)
         remaining = min(self.deadline-now(), self.ends-clock()-RESERVE)
         self.minimum = min(self.minimum, remaining)
-        need(remaining > reserve, 'insufficient measured window')
+        need(remaining > 0, 'measurement deadline exhausted')
+        # Refusing to start the next arm in time is not a host incident.
+        panel.need(remaining > reserve, 'insufficient measured window')
         return remaining
 
     def claim(self, row, owner):
@@ -345,7 +347,8 @@ class Window:
                 self._verify()
             complete = True
         except panel.Invalid:
-            # A completed but incorrect output is not itself a host incident.
+            # A wrong answer, failed admission or contaminated measurement
+            # is local to this bracket. Recovery and host checks still veto it.
             raise
         except BaseException:
             self.unsafe = True
@@ -354,8 +357,13 @@ class Window:
             paging = self.host.finish()
             save(self.work/'paging.json', paging)
             if reservation:
-                unsafe = self.unsafe or paging['violations'] or not self.restored
-                outcome = 'unsafe' if unsafe else 'completed' if complete else 'rejected'
+                unsafe = (self.unsafe or paging['violations'] or not self.restored
+                          or self.pending_unit is not None or paging['swap_out_pages'] != 0)
+                usable = complete and not paging['warning']
+                outcome = 'unsafe' if unsafe else 'completed' if usable else 'rejected'
                 self.ledger.finish(self.restored, outcome)
         need(not paging['violations'], 'host paging violation')
+        # Include warnings first seen in the final observer sample. Never
+        # expose a decision for a bracket contaminated outside the arm.
+        panel.need(not paging['warning'], 'host paging contaminated the measurement')
         return result

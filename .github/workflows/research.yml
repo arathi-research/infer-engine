@@ -34,6 +34,7 @@ jobs:
           test_deep256_nano_profiles test_deep256_agent_archive test_deep256_agent_panel
           test_deep256_agent_clients test_deep256_agent_qwen
           test_deep256_campaign_guard test_deep256_campaign
+          test_deep256_campaign_handoff
           test_deep256_campaign_avx
           test_deep256_campaign_down
           test_deep256_campaign_effort

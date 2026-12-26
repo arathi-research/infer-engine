@@ -35,9 +35,64 @@ class Handoff(unittest.TestCase):
         self.mock(window, 'now', 58)
         clock = self.mock(window, 'clock', 59)
         self.assertEqual(self.window.budget(60), 61)
-        for clock.return_value in (60, 120, 121):
+        clock.return_value = 60
+        with self.assertRaisesRegex(window.panel.Invalid, 'insufficient measured window'):
+            self.window.budget(60)
+        for clock.return_value in (120, 121):
             with self.assertRaises(h.Blocked):
                 self.window.budget(60)
+
+    def exercise_observer(self, *, reads=2, writes=0, violations=(), restored=True):
+        self.mock(window, 'operator')
+        self.mock(h.guard, 'locks', nullcontext())
+        self.mock(window, 'stock', self.owner)
+        self.mock(h, 'window', nullcontext())
+        self.mock(self.window, '_verify', side_effect=lambda: setattr(self.window, 'restored', restored))
+        self.mock(self.window, 'budget', 200)
+        host = self.window.host
+        host.paging.base = dict(boot='boot')
+        host.finish.return_value = dict(violations=violations, swap_in_pages=reads, swap_out_pages=writes,
+                                        warning=bool(reads or writes))
+        self.mock(window.safety, 'Host', host)
+        ledger = self.window.ledger
+        ledger.boot = 'boot'
+        ledger.reserve.return_value = dict(at=window.clock())
+        def finish(ok, outcome):
+            if outcome == 'unsafe':
+                raise RuntimeError('campaign stopped')
+        ledger.finish.side_effect = finish
+        return self.window.execute(lambda win: {'rate': 100})
+
+    def test_late_host_warning_discards_a_complete_score_but_not_the_queue(self):
+        with self.assertRaisesRegex(window.panel.Invalid, 'host paging contaminated'):
+            self.exercise_observer()
+        self.window.ledger.finish.assert_called_once_with(True, 'rejected')
+        self.assertEqual(json.loads((self.window.work/'paging.json').read_text())['swap_in_pages'], 2)
+
+    def test_observer_failure_overrules_warning(self):
+        with self.assertRaisesRegex(RuntimeError, 'campaign stopped'):
+            self.exercise_observer(violations=['sampling_gap'])
+        self.window.ledger.finish.assert_called_once_with(True, 'unsafe')
+
+    def test_worker_failure_overrules_warning(self):
+        self.window.unsafe = True
+        with self.assertRaisesRegex(RuntimeError, 'campaign stopped'):
+            self.exercise_observer()
+        self.window.ledger.finish.assert_called_once_with(True, 'unsafe')
+
+    def test_lost_recovery_overrules_warning(self):
+        with self.assertRaisesRegex(RuntimeError, 'campaign stopped'):
+            self.exercise_observer(restored=False)
+        self.window.ledger.finish.assert_called_once_with(False, 'unsafe')
+
+    def test_page_out_cannot_be_a_late_read_exception(self):
+        with self.assertRaisesRegex(RuntimeError, 'campaign stopped'):
+            self.exercise_observer(writes=1)
+        self.window.ledger.finish.assert_called_once_with(True, 'unsafe')
+
+    def test_clean_return_keeps_score(self):
+        self.assertEqual(self.exercise_observer(reads=0), {'rate': 100})
+        self.window.ledger.finish.assert_called_once_with(True, 'completed')
 
     def test_reject_input_replacement_before_handoff(self):
         path = self.work/'engine'
@@ -75,6 +130,29 @@ class Handoff(unittest.TestCase):
         self.settle = self.mock(h, 'settle')
         self.mock(h, 'selected')
         self.mock(h, 'status')
+
+    def test_review_refuses_different_live_generation_before_opening_remainder(self):
+        import os
+        import sys
+        run = self.work/'public-4-JC0kdM78'
+        run.mkdir(mode=0o700)
+        (run/'comparison').mkdir()
+        h.save(run/'plan.json', dict(issue=4, campaign=str(self.work), run=str(run), track='cuda-down'))
+        h.save(run/'comparison/restored.json', self.owner)
+        self.stack.enter_context(patch.dict(os.environ, DEEP256_CAMPAIGN_DIR=str(self.work),
+                                           INFER_DATA_DIR=str(self.work.parent.parent)))
+        self.stack.enter_context(patch.object(sys, 'argv', ['driver', str(run), '--review-paging', 'a'*64]))
+        self.stack.enter_context(patch.object(h, 'D', self.work))
+        self.mock(driver.os, 'umask')
+        self.mock(driver.gpu_data_root, 'require_shared_data_root')
+        self.mock(window, 'operator')
+        self.mock(h.guard, 'locks', nullcontext())
+        self.mock(driver.policy.Lane, 'check')
+        self.mock(window, 'stock', dict(self.owner, invocation='replacement'))
+        journal = self.mock(driver.policy, 'locked')
+        with self.assertRaisesRegex(h.Blocked, 'reviewed generation changed'):
+            driver.main()
+        journal.assert_not_called()
 
     def test_combination_reduction_cannot_request_a_live_window(self):
         import os

@@ -58,6 +58,9 @@ class Ledger:
         self.last = 0
         self.prev = None
         self.pending = None
+        self._replay(rows)
+
+    def _replay(self, rows):
         for row in rows:
             self._apply(row)
         require(self.pending is None, 'unresolved prior interruption')
@@ -116,9 +119,63 @@ def initial(boot, at):
     return dict(event='init', at=at, boot=boot, prev=None, total=TOTAL, caps=CAPS, reserve=RESERVE, lifetime=LIFETIME)
 
 
+def _reviewed(directory, fd, boot, rows, sha, review):
+    """One explicitly reviewed remainder, never a reset or a retry of the probe."""
+    from deep256_campaign_handoff import verify
+
+    require(len(rows) == 3, 'expected a single stopped diagnostic')
+    start, reservation, end = rows
+    path = directory/'remainder.jsonl'
+    marker = directory/'paging-review.json'
+    ledger = Ledger(path, boot, [start])
+    ledger._apply(reservation)
+    require(reservation['event'] == 'reserve' and reservation['track'] == 'cuda-down'
+            and _time(end['at']) and reservation['at'] <= end['at'] <= clock()
+            and end == dict(event='finish', boot=boot, issue=reservation['issue'], track='cuda-down',
+                            prev=digest(reservation), at=end['at'], elapsed=end['at']-reservation['at'],
+                            outcome='unsafe', restored=True) and end['restored'] is True
+            and end['elapsed'] <= reservation['seconds'], 'not a reconciled diagnostic stop')
+    if review is None:
+        owned(marker, mode=0o400)
+        header = json.loads(marker.read_text())
+        run = directory.parent/header['run']
+        at = header['at']
+    else:
+        run, at = review, clock()
+    private(run, directory.parent, reservation['issue'])
+    require(_time(at) and end['at'] <= at <= clock(), 'invalid paging review time')
+    proof = verify(run, reservation, end, boot)
+    expected = dict(event='review', at=at, boot=boot, run=run.name, prev=digest(end), sha256=sha, proof=proof)
+    if review is not None:
+        # Exclusive files and the existing directory lock prevent a second
+        # review from bypassing a spent or interrupted follow-on reservation.
+        require(not path.exists() and not marker.exists(), 'remainder already opened')
+        for target, mode in ((marker, 0o400), (path, 0o600)):
+            with target.open('x') as out:
+                os.fchmod(out.fileno(), mode)
+                out.write(json.dumps(expected, sort_keys=True)+'\n')
+                out.flush()
+                os.fsync(out.fileno())
+        os.fsync(fd)
+        header = expected
+    owned(path, mode=0o600)
+    with path.open() as stream:
+        following = [json.loads(line) for line in stream]
+    require(following and following[0] == header == expected, 'changed review or diagnostic evidence')
+    # Preserve the original boot, clock, reservation, issue, charge and caps.
+    # Neither the CPU-only negative result nor the CUDA probe may run again.
+    ledger.tracks.add('avx-prefetch')
+    ledger.used, ledger.pending = end['elapsed'], None
+    ledger.last, ledger.prev = at, digest(header)
+    ledger._replay(following[1:])
+    return ledger
+
+
 @contextmanager
-def locked(directory, root, boot, *, init=False):
+def locked(directory, root, boot, *, init=False, after_paging=None, review=None):
     private(directory, root)
+    require(not (init and after_paging is not None) and (review is None or after_paging is not None),
+            'paging review requires the original ledger digest')
     # Lock the directory itself; never replace the locked object when appending.
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -140,10 +197,14 @@ def locked(directory, root, boot, *, init=False):
             os.fsync(fd)
         owned(log, mode=0o600)
         owned(directory/'start.json', mode=0o400)
-        with log.open() as stream:
-            rows = [json.loads(line) for line in stream]
+        raw = log.read_bytes()
+        rows = [json.loads(line) for line in raw.splitlines()]
         require(rows and rows[0] == json.loads((directory/'start.json').read_text()), 'replaced campaign start')
-        yield Ledger(log, boot, rows)
+        if after_paging is None:
+            yield Ledger(log, boot, rows)
+        else:
+            require(hashlib.sha256(raw).hexdigest() == after_paging, 'wrong reviewed ledger digest')
+            yield _reviewed(directory, fd, boot, rows, after_paging, review)
     finally:
         os.close(fd)
 

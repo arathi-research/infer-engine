@@ -34,8 +34,9 @@ def _git(*args):
     return subprocess.check_output(['git', '-C', ROOT, *args], text=True, timeout=10).strip()
 
 
-def revision(issue, track):
-    need(_git('branch', '--show-current') == f'epoch/{issue}-{track}' and
+def revision(issue, track, *, after_paging=None):
+    suffix = '-live' if after_paging else ''
+    need(_git('branch', '--show-current') == f'epoch/{issue}-{track}{suffix}' and
          not _git('status', '--porcelain', '--untracked-files=all'), 'unapproved branch or dirty experiment')
     return _git('rev-parse', 'HEAD')
 
@@ -76,20 +77,21 @@ def inputs(cfg, trial, run):
 
 
 def revalidate(plan):
-    need(revision(plan['issue'], plan['track']) == plan['commit'], 'experiment revision drift')
+    need(revision(plan['issue'], plan['track'], after_paging=plan.get('after_paging')) == plan['commit'],
+         'experiment revision drift')
     for path, binding in plan['inputs'].items():
         need(_stamp(Path(path)) == binding['stamp'], 'frozen input drift')
     need(h.rt.picker_authority(h.MODEL) == h.OLD and guard.sha(Path(plan['cfg']['exe'])) == plan['binary'],
          'authority or binary changed')
 
 
-def freeze(run, issue, track, directory, handler):
+def freeze(run, issue, track, directory, handler, *, after_paging=None):
     import deep256_campaign as common
 
     need(not any(k.startswith(('STRATA_', 'QWEN4_')) for k in os.environ) and
          os.environ.get('CUDA_VISIBLE_DEVICES', '') == '', 'clear inherited experiment settings')
     need(not (run/'comparison').exists() and not (run/'decision.json').exists(), 'run already consumed')
-    source = revision(issue, track)
+    source = revision(issue, track, after_paging=after_paging)
     budget(h.now()+policy.CAPS[track])
     cfg = h.control()
     need(h.rt.picker_authority(h.MODEL) == h.OLD and guard.sha(pins.RELEASE) == pins.RELEASE_SHA
@@ -121,6 +123,9 @@ def freeze(run, issue, track, directory, handler):
                 independent=independent, paging=h.picker_paging.POLICY_DIGEST, command=command,
                 argv=profile.argv(trial), stock_argv=Profile.SOLO.argv(cfg), spec=spec,
                 minimum_s=spec['minimum_s'], arm_s=spec['arm_s'])
+    if after_paging:
+        plan['after_paging'] = after_paging
+        plan['inputs'][str(directory/'paging-review.json')] = _bind(directory/'paging-review.json')
     need(0 <= plan['arm_s'] <= plan['minimum_s'], 'invalid phase bounds')
     revalidate(plan)
     return json.loads(json.dumps(plan, allow_nan=False)), fixtures
@@ -140,7 +145,12 @@ def launch(run, plan, fixtures, ledger, handler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run')
-    parser.add_argument('--init', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--init', action='store_true')
+    mode.add_argument('--review-paging', metavar='LEDGER_SHA256',
+                      help='seal one operator-reviewed remainder against the prior CUDA run')
+    mode.add_argument('--after-paging', metavar='LEDGER_SHA256',
+                      help='use the reviewed remainder, preserving the original charges and expiry')
     parser.add_argument('--issue', type=int)
     parser.add_argument('--track', choices=(*MODULES, 'combined'))
     parser.add_argument('--execute', action='store_true')
@@ -154,16 +164,32 @@ def main():
         with policy.locked(run, h.D, h.rt.boot_id(), init=True):
             print('Initialized one bounded campaign.')
         return
+    directory = Path(os.environ['DEEP256_CAMPAIGN_DIR'])
+    if args.review_paging is not None:
+        from deep256_campaign_window import operator, stock
+        need(args.issue is None and args.track is None and not args.execute, 'separate paging review required')
+        policy.owned(run, mode=0o700, directory=True)
+        policy.owned(run/'plan.json', mode=0o400)
+        prior = guard.load(run/'plan.json')
+        policy.private(run, h.D, prior['issue'])
+        need(prior['campaign'] == str(directory) and prior['run'] == str(run)
+             and prior['track'] == 'cuda-down', 'wrong prior diagnostic')
+        operator()
+        with guard.locks(shared_switch=False):
+            policy.Lane(h.coord, run, h.MODEL).check(idle=True)
+            need(stock(prior) == guard.load(run/'comparison/restored.json'), 'reviewed generation changed')
+        with policy.locked(directory, h.D, h.rt.boot_id(), after_paging=args.review_paging, review=run) as ledger:
+            print(f'Review sealed; prior charge {ledger.used:.3f} s, no live reservation.')
+        return
     need(args.issue and args.issue > 0 and args.track, 'positive --issue and --track required')
     policy.private(run, h.D, args.issue)
-    directory = Path(os.environ['DEEP256_CAMPAIGN_DIR'])
     if args.track == 'combined':
         # The stopped-ledger reducer cannot create a launch plan or execute.
-        need(not args.execute, 'no authorized live combination')
+        need(not args.execute and args.after_paging is None, 'no authorized live combination')
         import deep256_campaign_combined as combined
         combined.review(run, directory, args.issue, revision(args.issue, args.track))
         return
-    with policy.locked(directory, h.D, h.rt.boot_id()) as ledger:
+    with policy.locked(directory, h.D, h.rt.boot_id(), after_paging=args.after_paging) as ledger:
         need(args.issue not in ledger.issues and args.track not in ledger.tracks, 'issue or track consumed')
         name = 'deep256_campaign_'+MODULES[args.track]
         module = h.R/(name+'.py')
@@ -175,7 +201,7 @@ def main():
             policy.owned(path, mode=0o400)
         else:
             need(not path.exists(), 'run already frozen')
-        plan, fixtures = freeze(run, args.issue, args.track, directory, handler)
+        plan, fixtures = freeze(run, args.issue, args.track, directory, handler, after_paging=args.after_paging)
         if not args.execute:
             save(path, plan)
             print('Frozen:', policy.digest(plan))
