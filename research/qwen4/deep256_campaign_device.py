@@ -106,6 +106,7 @@ def _drain(window, api, owner, folder):
     # after wait() has returned and the bound generation has disappeared.
     deadline = now()+30
     count = 0
+    gone = None
     while now() < deadline:
         tick = now()
         unit = api.unit_info(api.LOCAL_UNIT)
@@ -127,14 +128,32 @@ def _drain(window, api, owner, folder):
                  not cg.get('populated') and h.hr.inventory(h.rt) == ([], []) and
                  mem['gpu_free_mib'] >= 1536 and mem['mem_available_bytes'] >= 52 << 30)
         count = h.hr.settle_count(count, clean)
+        # A missing cgroup is not a zero worker counter. Establish a new
+        # host-only baseline *after* proven exit, never at the last live D.
+        if not clean or cg['status'] != 'gone':
+            gone = None
+        elif gone is None:
+            gone = mem
         h.append(folder/'release.jsonl', count=count, memory=mem, unit=unit, cg=cg, observed=now())
         if count == 10:
             h.unowned(api)
             window.end_unit(api.LOCAL_UNIT)
             window.budget()
-            return
+            return gone
         time.sleep(max(0, tick+1-now()))
     raise h.Blocked('unverified CUDA drain')
+
+
+def _check_paging(before, gone, after):
+    """No affected timing is admissible. Only a late read is probe-local."""
+    counters = h.picker_paging.COUNTERS
+    if gone is not None:
+        need(all(gone[k] == before[k] for k in counters), 'paging before proven CUDA exit')
+    need(after['oom_kill'] == before['oom_kill'] and after['pswpout'] == before['pswpout']
+         and after['pswpin'] >= before['pswpin'], 'unsafe host counters during CUDA diagnostic')
+    if after['pswpin'] != before['pswpin']:
+        need(gone is not None, 'paging without a proven CUDA exit')
+        raise panel.Invalid('host swap-in after CUDA exit; timing rejected')
 
 
 def _diagnosed_rejection(rc, log):
@@ -207,12 +226,12 @@ def _probe(window, name, validate, capture=None):
         finally:
             proc.stdin.close()
             rc = proc.wait(timeout=36)
-            _drain(window, api, owner, folder)
+            gone = _drain(window, api, owner, folder)
         need(rc == (2 if rejected else 0) and not proc.stdout.read(1), 'unsuccessful or trailing CUDA output')
     after = h.rt.memory_sample()
     if capture:
         capture['after'] = after
-    need(all(before[k] == after[k] for k in h.picker_paging.COUNTERS), 'paging during CUDA diagnostic')
+    _check_paging(before, gone, after)
     if rejected:
         raise panel.Invalid('device parity or dispatch rejected; no further probes')
     save(folder/'receipt.json', dict(rc=rc, elapsed_s=now()-started, bytes=len(payload), after=after))

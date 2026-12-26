@@ -53,6 +53,15 @@ class Protocol(unittest.TestCase):
                 device._receive(SimpleNamespace(stdout=f), b'D', device.down.PHASE2_MAX_BYTES,
                                 SimpleNamespace(budget=lambda: 1), device.now()+5, observer)
 
+    def test_active_or_unproven_paging_and_counter_faults_are_not_local_rejections(self):
+        before = dict(pswpin=7, pswpout=9, oom_kill=0)
+        read = dict(before, pswpin=9)
+        for gone, after in ((read, read), (None, read), (before, dict(before, pswpin=6)),
+                            (before, dict(read, pswpout=10)), (before, dict(read, oom_kill=1)),
+                            (dict(before, pswpout=8), before)):
+            with self.subTest(gone=gone, after=after), self.assertRaises(device.h.Blocked):
+                device._check_paging(before, gone, after)
+
     def test_last_drain_counter_change_preserves_only_rejected_evidence(self):
         with ExitStack() as stack:
             work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -102,16 +111,15 @@ class Protocol(unittest.TestCase):
             def finish(compare):
                 try:
                     compare(win)
-                except device.h.Blocked as exc:
-                    self.assertIn('paging during CUDA', str(exc))
+                except device.panel.Invalid:
                     win.end_unit.assert_called_once_with('test')
                     self.assertFalse((work/'rejected-phase2.bin').exists())
-                    raise RuntimeError('unsafe ledger finish') from exc
+                    raise
                 self.fail('accepted post-exit paging')
 
             win.execute = finish
             mock(device, '_probe', side_effect=intercept)
-            with self.assertRaisesRegex(RuntimeError, 'unsafe ledger finish'):
+            with self.assertRaisesRegex(device.panel.Invalid, 'host swap-in after CUDA exit'):
                 device.execute(win, None, lambda: None)
             self.assertEqual(len((work/'phase2/release.jsonl').read_text().splitlines()), 10)
             file = work/'rejected-phase2.bin'

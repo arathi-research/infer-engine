@@ -1,6 +1,8 @@
+import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -9,6 +11,12 @@ from unittest.mock import patch
 import deep256_campaign_guard as g
 from deep256_campaign_profile import Profile
 import deep256_agent_clients as clients
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts'))
+try:
+    import deep256_campaign_handoff as handoff
+finally:
+    sys.path.pop(0)
 
 
 class Private(unittest.TestCase):
@@ -90,6 +98,87 @@ class Private(unittest.TestCase):
                 ledger.finish(False, 'unsafe')
         with self.assertRaises(RuntimeError), self.lock():
             self.fail('unknown return ignored')
+
+    def stopped(self):
+        with self.lock(init=True) as ledger:
+            ledger.reserve(19, 'cuda-down', 'a'*64)
+            self.clock.return_value += 70.34
+            with self.assertRaisesRegex(RuntimeError, 'campaign stopped'):
+                ledger.finish(True, 'unsafe')
+        proof = patch.object(handoff, 'verify', return_value='b'*64)
+        self.addCleanup(proof.stop)
+        self.proof = proof.start()
+        return hashlib.sha256((self.folder/'ledger.jsonl').read_bytes()).hexdigest()
+
+    def test_review_charges_previous_window_once_and_preserves_its_expiry(self):
+        sha = self.stopped()
+        with self.lock(after_paging=sha, review=self.run) as ledger:
+            self.assertAlmostEqual(ledger.used, 70.34)
+            self.assertEqual(ledger.start, 100)
+            for track in ('cuda-down', 'avx-prefetch'):
+                with self.assertRaises(RuntimeError):
+                    ledger.reserve(20, track, 'c'*64)
+            with self.assertRaises(BlockingIOError), self.lock(after_paging=sha):
+                self.fail('double lease')
+        with self.lock(after_paging=sha) as ledger:
+            ledger.reserve(20, 'effort', 'd'*64)
+            self.clock.return_value += 42
+            ledger.finish(True, 'rejected')
+        with self.lock(after_paging=sha) as ledger:
+            self.assertAlmostEqual(ledger.used, 112.34)
+            self.assertEqual(ledger.issues, {19, 20})
+            with self.assertRaises(RuntimeError):
+                ledger.reserve(21, 'effort', 'e'*64)
+            self.clock.return_value = 100+g.LIFETIME-599
+            with self.assertRaises(RuntimeError):
+                ledger.reserve(21, 'duo', 'e'*64)
+        with self.assertRaisesRegex(RuntimeError, 'already opened'), self.lock(after_paging=sha, review=self.run):
+            self.fail('opened a second remainder')
+        with self.assertRaisesRegex(RuntimeError, 'campaign stopped'), self.lock():
+            self.fail('unblocked original ledger')
+        self.assertEqual(sha, hashlib.sha256((self.folder/'ledger.jsonl').read_bytes()).hexdigest())
+
+    def test_review_refuses_unmatched_proof_and_unfinished_or_unsafe_successors(self):
+        sha = self.stopped()
+        with self.assertRaisesRegex(RuntimeError, 'digest'), self.lock(after_paging='f'*64, review=self.run):
+            self.fail('reviewed unrelated ledger')
+        self.proof.side_effect = RuntimeError('missing release proof')
+        with self.assertRaisesRegex(RuntimeError, 'missing release'), self.lock(after_paging=sha, review=self.run):
+            self.fail('accepted absent evidence')
+        self.assertFalse((self.folder/'remainder.jsonl').exists())
+        self.proof.side_effect = None
+        with self.lock(after_paging=sha, review=self.run) as ledger:
+            ledger.reserve(20, 'duo', 'c'*64)
+        with self.assertRaisesRegex(RuntimeError, 'unresolved'), self.lock(after_paging=sha):
+            self.fail('lost pending follow-on')
+        self.proof.return_value = 'a'*64
+        with self.assertRaisesRegex(RuntimeError, 'changed review'), self.lock(after_paging=sha):
+            self.fail('changed input after review')
+
+    def test_review_cannot_create_a_new_budget_or_recover_a_missing_journal(self):
+        sha = self.stopped()
+        with self.assertRaises(RuntimeError), self.lock(init=True, after_paging=sha):
+            self.fail('accepted reset')
+        with self.assertRaises(FileNotFoundError), self.lock(after_paging=sha):
+            self.fail('implicitly opened without review')
+        with self.lock(after_paging=sha, review=self.run) as ledger:
+            ledger.reserve(20, 'effort', 'a'*64)
+        (self.folder/'remainder.jsonl').unlink()
+        with self.assertRaises(FileNotFoundError), self.lock(after_paging=sha):
+            self.fail('discarded reservation')
+        with self.assertRaisesRegex(RuntimeError, 'already opened'), self.lock(after_paging=sha, review=self.run):
+            self.fail('replaced missing journal')
+
+    def test_second_stop_cannot_be_reviewed_away(self):
+        sha = self.stopped()
+        with self.lock(after_paging=sha, review=self.run) as ledger:
+            ledger.reserve(20, 'duo', 'c'*64)
+            with self.assertRaisesRegex(RuntimeError, 'campaign stopped'):
+                ledger.finish(False, 'unsafe')
+        with self.assertRaisesRegex(RuntimeError, 'campaign stopped'), self.lock(after_paging=sha):
+            self.fail('continued after second stop')
+        with self.assertRaisesRegex(RuntimeError, 'already opened'), self.lock(after_paging=sha, review=self.run):
+            self.fail('overwrote a stopped remainder')
 
     def test_missing_and_corrupt_state(self):
         with self.assertRaises(FileNotFoundError), self.lock():
