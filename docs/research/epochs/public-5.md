@@ -1,5 +1,11 @@
 # Public epoch 5 · Reasoning only after failed writers
 
+## First live comparison
+
+[Reviewed remainder](https://github.com/arathi-research/infer-engine/pull/21). Keep the original three policy views, two fresh workers, exact task order, checker gates and 480 s ceiling including 180 s for recovery. The primary metric is verified repairs per elapsed panel hour, with writer, tool and one retry sweep charged once. Require matched off controls and consistent gains on both workers. Separately flag quality only for at least two additional verified tasks, no losses and at least 85% of the faster control rate. No retry of a partial bracket or deployment.
+
+## Original offline screen
+
 **Blocked, offline evidence only.** [Issue #5](https://github.com/arathi-research/infer-engine/issues/5) · [reviewed source](https://github.com/arathi-research/infer-engine/commit/c8f5e6c1b361c008700fef39a1e523350f8a094b). The [device safety stop](public-4.md) prevents another live reservation. The original ledger was not reset. No model invocation, interruption or deployment in this epoch.
 
 The proposed pair of independent solo workers each shares one 22-task off writer set and one tool across three policy views. Only primary failures receive off / low / off retries, starting from the original function, with a sealed parent digest and ordered roster. The four independent holdouts affect verified solves, never feedback. The six transfer tasks use neutral feedback. Each view charges the writers, tool and one complete sweep, including actual grading.
