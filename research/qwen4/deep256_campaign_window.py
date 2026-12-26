@@ -83,7 +83,11 @@ class Monitor(h.Monitor):
                 with self.lock:
                     h.await_idle(key, now()+30, profile=self.profile_id)
             if not drain(self, started, list(map(str, argv))):
+                # Even a failed startup must finish the unbound ten-sample
+                # settle inside drain() before the predecessor may return.
                 self.window.unsafe = True
+            if self.window.pending_unit is not None:
+                self.window.end_unit(self.api.LOCAL_UNIT)
         except BaseException:
             self.window.unsafe = True
             raise
@@ -124,16 +128,20 @@ class Monitor(h.Monitor):
         profile.slots(rows)
         return start, end, rows
 
-    def chat(self, key, body):
+    def chat(self, key, body, *, deadline=None):
         profile = self.profile_id
         end = now() + min(self.budget(), 120)
+        if deadline is not None:
+            end = min(end, deadline)
         data = json.dumps(dict(body, model=profile.model, stream=True,
                                stream_options={'include_usage': True}), allow_nan=False).encode()
         with closing(http.client.HTTPConnection('127.0.0.1', 8080, timeout=min(3, self.budget()))) as conn:
             with self.lock:
                 need(not self.aborted and len(self.current) < profile.width, 'cancelled or full campaign worker')
                 h.clients(self.port, profile=profile)
-                self.budget()
+                left = min(self.budget(), end-now())
+                need(left > 0, 'connection deadline')
+                conn.timeout = min(3, left)
                 conn.connect()
                 sock = conn.sock
                 port = sock.getsockname()[1]
@@ -180,6 +188,7 @@ class Window:
         self.profile = Profile[plan['profile']]
         self.unsafe = False
         self.restored = False
+        self.pending_unit = None
         self.cap = CAPS[plan['track']]
         self.minimum = self.cap
 
@@ -222,6 +231,18 @@ class Window:
         h.settle(h.rt, owner, self.work/'recovery-settle.jsonl', observed)
         return True
 
+    def begin_unit(self, unit):
+        need(self.pending_unit is None, 'previous trial not drained')
+        self.pending_unit = unit
+
+    def end_unit(self, unit):
+        need(self.pending_unit == unit, 'unmatched trial release')
+        self.pending_unit = None
+
+    def before_restore(self):
+        self.lane.check()
+        need(self.pending_unit is None, 'cannot restore over an unverified trial drain')
+
     def returned(self, row, owner):
         self.lane.check()
         need(owner['boot'] == self.owner['boot'], 'return boot changed')
@@ -240,16 +261,18 @@ class Window:
         arm.mkdir()
         save(arm/'config.json', cfg)
         with h.private_trial(arm, cfg, self.plan['binary'], campaign=self) as (mon, key, startup):
-            def chat(body, *, check=None):
+            def chat(body, *, check=None, deadline=None):
                 if threading.current_thread() is not threading.main_thread():
                     need(check is None, 'main-thread stream guard used from worker')
-                    return mon.chat(key, body)
+                    return mon.chat(key, body, deadline=deadline)
 
                 def remaining():
                     left = mon.budget()
                     if check is not None:
                         left = min(left, check())
-                        panel.need(left > 0, 'request consumed grader reserve')
+                    if deadline is not None:
+                        left = min(left, deadline-now())
+                    panel.need(left > 0, 'request consumed reserved time')
                     return left
 
                 return qwen._stream(mon, key, body, remaining)

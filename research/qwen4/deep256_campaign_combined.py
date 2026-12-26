@@ -12,6 +12,9 @@ import re
 
 import deep256_campaign as c
 import deep256_campaign_guard as guard
+import deep256_campaign_effort as effort
+import deep256_campaign_overlap as overlap
+import deep256_campaign_prefix as prefix
 from deep256_campaign_profile import Profile
 import deep256_campaign_width as width
 import deep256_panel as p
@@ -79,6 +82,21 @@ def _native(directory, source, run, stop):
              not (run/'decision.json').exists(), 'invalid stopped-device evidence')
         reason = 'unsafe window'
     return plan, reason
+
+
+def _reproduce(specs, fixtures, run):
+    # Re-render even validly sealed input: a stale or mis-sized fixture is not
+    # verified merely because its digest and cardinality match a registry.
+    for track, handler in (('effort', effort), ('mixed-prefix', prefix), ('cpu-overlap', overlap)):
+        need(handler.prepare(run, track, fixtures) == specs[track], 'policy fixture drift: '+track)
+    for track in width.PROFILES:
+        actual = specs[track]
+        expected = width.prepare(run, track, fixtures)
+        # Per-wave counts became explicit in the quad increment. The duo
+        # receipt binds the same counts through the ordered groups and peak.
+        if track == 'duo' and 'wave_checks' not in actual:
+            expected.pop('wave_checks')
+        need(expected == actual, 'batch recipe, diagnostic or schedule drift: '+track)
 
 
 def _settings(specs, cases):
@@ -200,6 +218,7 @@ def audit(run, root, directory, fixtures):
         singles[track] = dict(reason=reason, profile=spec['profile'], panel=panel,
                               **{k: source[k] for k in ('issue', 'pr', 'head', 'code', 'evidence')})
     need(len(set(bindings)) == 1, 'different binary, model or independent graders')
+    _reproduce(specs, fixtures, run)
     workload = _settings(specs, baseline)
     pairs = matrix(singles)
     need(all(row['obstacles'] for row in pairs) and all(row['reason'] for row in singles.values()),

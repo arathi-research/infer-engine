@@ -15,10 +15,12 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / 'deep256_campaign_avx.cpp'
 LAYOUT_BYTES = 1703936
-PARITY_ONLY_BYTES = sum(range(1, 9)) * (512 + 2048) * 4
-PARITY_BYTES = PARITY_ONLY_BYTES + 12 * (6 + sum(range(1, 9))) * 2048 * 4
-WORKING_SET = 96 * LAYOUT_BYTES
-RANGE_LENGTHS = (96 * 557056, 96 * 557056, 96 * 589824)
+EXPERTS = 96
+ROW_BYTES = sum(range(1, 9)) * (512 + 2048) * 4
+PARITY_ONLY_BYTES = EXPERTS * ROW_BYTES
+PARITY_BYTES = ROW_BYTES + 12 * (6 + sum(range(1, 9))) * 2048 * 4
+WORKING_SET = EXPERTS * LAYOUT_BYTES
+RANGE_LENGTHS = (EXPERTS * 557056, EXPERTS * 557056, EXPERTS * 589824)
 
 
 def require(ok, message):

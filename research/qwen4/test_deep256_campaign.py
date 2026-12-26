@@ -100,6 +100,27 @@ class Rates(unittest.TestCase):
         with self.assertRaises(p.Invalid):
             c.bootstrap([[(2, 1)]*3]*5)
 
+    def test_zero_solve_clusters_do_not_disappear_from_resampling(self):
+        waves = [[(n, 1.), (n, .75), (n, 1.)] for n in (3, 3, 0, 0, 0, 0)]
+        self.assertEqual(c.bootstrap(waves), [None, None])
+
+    def test_quality_cannot_mask_tail_or_unchanged_writer_regressions(self):
+        arms = [self.arm(1), self.arm(.9, 14), self.arm(1)]
+        for row in arms[1]['cases'][:2]:
+            row['verdict_s'] = 1.05
+        result = c.compare(arms, lossless=False, width=True)
+        self.assertFalse(result['quality'] or result['passed'])
+        self.assertIn('release-to-verdict tail regression', result['reasons'])
+        arms[1] = self.arm(.9, 14)
+        for i, row in enumerate(arms[1]['cases']):
+            if i < 10:
+                row['visible_ttft_s'] = .2
+            else:
+                row['answer'] = 'changed'
+        result = c.compare(arms, lossless=False, width=True)
+        self.assertFalse(result['quality'] or result['passed'])
+        self.assertIn('unchanged writer latency regression', result['reasons'])
+
     def test_flat_noisy_zero_and_quality(self):
         for durations in ((1, 1, 1), (1.2, .92, 1), (1, .96, 1)):
             self.assertFalse(c.compare([self.arm(t) for t in durations])['passed'])

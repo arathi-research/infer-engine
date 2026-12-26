@@ -182,10 +182,13 @@ def bootstrap(batches, *, fixed=(0, 0, 0)):
             m += tb
             r += tc
         faster = max(a/l, c/r)
-        if faster:
-            ratios.append((b/m)/faster)
+        if not faster:
+            # Conditioning on at least one control solve silently drops the
+            # most uncertain clusters. Never certify a conditional interval.
+            return [None, None]
+        ratios.append((b/m)/faster)
     ratios.sort()
-    return [ratios[math.ceil(q*len(ratios))-1] for q in (.025, .975)] if ratios else [None, None]
+    return [ratios[math.ceil(q*len(ratios))-1] for q in (.025, .975)]
 
 
 def score(arm, order):
@@ -235,12 +238,27 @@ def compare(arms, *, order=None, batches=None, fixed=None, lossless=True, width=
         reasons.append('changed answers or native counts')
     if lost or shared < 6:
         reasons.append('solve loss or insufficient shared solves')
+    fields = [('ttft_s', 'median'), ('visible_ttft_s', 'median')]
+    if width:
+        if b['stats']['verdict_s']['p95'] > 1.03*min(r['stats']['verdict_s']['p95'] for r in (a, c)):
+            reasons.append('release-to-verdict tail regression')
+        unchanged = []
+        for triple in zip(*(arm['cases'] for arm in arms), strict=True):
+            need(all(len({r[k] for r in triple}) == 1 for k in ('request', 'prompt', 'n')),
+                 'different jobs in the width bracket')
+            if len({r['answer'] for r in triple}) == 1:
+                unchanged.append(triple)
+        if len(unchanged) < 6:
+            reasons.append('insufficient matched writer latencies')
+        else:
+            for key, _ in fields:
+                left, trial, right = (median(r[i][key] for r in unchanged) for i in range(3))
+                if trial > 1.03*min(left, right):
+                    reasons.append('unchanged writer latency regression')
+                    break
     stable = not reasons
     if ratio is None or ratio < 1.05 or ratio <= drift or ci[0] is None or ci[0] <= 1:
         reasons.append('insufficient gain beyond drift or uncertainty')
-    fields = [('ttft_s', 'median'), ('visible_ttft_s', 'median')]
-    if width:
-        fields.append(('verdict_s', 'p95'))
     if (b['wall_s'] > 1.03*min(a['wall_s'], c['wall_s']) or any(
             b['stats'][key][q] > 1.03*min(r['stats'][key][q] for r in (a, c)) for key, q in fields)):
         reasons.append('latency regression')

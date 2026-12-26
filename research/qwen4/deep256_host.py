@@ -521,6 +521,8 @@ def private_trial(work, cfg, binary_hash, *, campaign=None):
         with private.open('x') as out:
             created = True
             json.dump(dict(cfg, api_key=key, log=str(work/'engine.log')),out)
+        if campaign:
+            campaign.begin_unit(api.LOCAL_UNIT)
         sp.run(cmd, check=True, timeout=min(30, mon.budget()) if campaign else 30)
         owner = dict(guard.binding(guard.units(api.LOCAL_UNIT)[api.LOCAL_UNIT]),boot=rt.boot_id())
         mon.owner = owner
@@ -615,7 +617,7 @@ def window(run, work, *, campaign=None):
                 finally:
                     if released:
                         if campaign:
-                            campaign.lane.check()
+                            campaign.before_restore()
                         result = restore(previous)
         finally:
             try:

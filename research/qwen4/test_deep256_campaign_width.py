@@ -118,9 +118,22 @@ class WidthTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 Profile.DUO.slots(rows)
 
+    def test_release_cutoff_bounds_serial_and_concurrent_sends(self):
+        for parallel in (False, True):
+            seen = []
+            def chat(body, *, deadline):
+                seen.append(deadline)
+                return dict(stream_lifetime=(100., 101.))
+            with (patch.object(c, 'warm'), patch.object(w, 'diagnostic'), patch.object(c, 'grade') as grader,
+                  patch.object(w.time, 'monotonic', side_effect=[100., 100., 100., 100., 100., 181.])):
+                with self.assertRaisesRegex(w.p.Invalid, 'stream consumed wave grading reserve'):
+                    w.measure(Profile.DUO, parallel, chat, lambda: 200, None, None, lambda: None, self)
+            self.assertEqual(seen, [180., 180.])
+            grader.assert_not_called()
+
     def test_serial_measure_grades_in_order_and_charges_tools(self):
         emitted = []
-        def chat(body):
+        def chat(body, *, deadline):
             return dict(content='answer', wall_s=.01, stream_lifetime=(time.monotonic(), time.monotonic()))
         def sample(name, body, row, render, queue_s=0):
             return dict(name=name, queue_s=queue_s)

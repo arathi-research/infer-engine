@@ -30,13 +30,19 @@ constexpr uint8_t SENTINEL = 0xff;
 
 [[noreturn]] void fail(const char* label) {
     std::fprintf(stderr, "cuda-down: %s\n", label);
-    std::exit(2);
+    std::exit(3);
+}
+void parity(bool test, const char* label) {
+    if (!test) {
+        std::fprintf(stderr, "cuda-down: parity: %s\n", label);
+        std::exit(2);
+    }
 }
 void need(bool test, const char* label) { if (!test) fail(label); }
 void ck(cudaError_t status, const char* label) {
     if (status != cudaSuccess) {
-        std::fprintf(stderr, "cuda-down: %s: %s\n", label, cudaGetErrorString(status));
-        std::exit(2);
+        std::fprintf(stderr, "cuda-down: runtime: %s: %s\n", label, cudaGetErrorString(status));
+        std::exit(3);
     }
 }
 
@@ -245,7 +251,7 @@ size_t capture(const Fixture& f, std::string_view expected_down, std::string_vie
             }
         }
     }
-    need(hits == static_cast<size_t>(phase != 1), "alternate Q4_K dispatch not observed");
+    parity(hits == static_cast<size_t>(phase != 1), "alternate Q4_K dispatch not observed");
     ck(cudaGraphDestroy(graph), "destroy dispatch capture");
     return n;
 }
@@ -276,9 +282,9 @@ std::vector<uint8_t> phase2_parity(Fixture& f, const Dispatch& symbols) {
         f.call();
         f.stream.sync();
         auto result = f.checked_output();
-        need(f.scratch.read() == original, "phase 2 modified phase 1 scratch");
+        parity(f.scratch.read() == original, "phase 2 modified phase 1 scratch");
         if (baseline.empty()) baseline = std::move(result);
-        else need(result == baseline, "phase 2 is not bitwise equal");
+        else parity(result == baseline, "phase 2 is not bitwise equal");
     }
     return original;
 }
@@ -318,7 +324,7 @@ void phase2(const Stream& stream, const Dispatch& symbols) {
             const float ms = time_arm(f, old);
             f.out.read_into(got_out);
             f.scratch.read_into(got_scratch);
-            need(got_out == before && got_scratch == scratch, "timed phase changed output or scratch");
+            parity(got_out == before && got_scratch == scratch, "timed phase changed output or scratch");
             return ms;
         };
         std::array<std::array<float, 3>, TRIPLETS> samples{};
