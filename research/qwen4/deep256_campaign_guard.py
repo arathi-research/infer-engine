@@ -16,7 +16,7 @@ TOTAL, RESERVE, LIFETIME = 5400, 180, 86400
 # Do not alter the cap map sealed into the original campaign's init row.
 STUDY = 'mtp-stability'
 STUDY_CAP = 900
-POLICY_CAPS = {'draft-costs': 900}
+POLICY_CAPS = {'draft-costs': 900, 'expert-placement': 780}
 
 
 def limit(track):

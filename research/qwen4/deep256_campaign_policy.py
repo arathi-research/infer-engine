@@ -23,25 +23,28 @@ DIAGNOSTIC = (0, 1, 2, 3, 4, 5, 6, 23, 16)
 
 
 def prepare(stock, run, track):
-    need(track == 'draft-costs', 'unregistered policy')
+    need(track in guard.POLICY_CAPS, 'unregistered policy')
+    draft = track == 'draft-costs'
     baseline = mtp._Worker(stock, 'S')
     args = stock['args']
     need(args.count('--expert-cache') == 1 and args[args.index('--expert-cache')+1] == 'auto' and
          not any(flag.startswith(('--pcie', '--deterministic', '--adapt-', '--no-pool')) for flag in args),
          'unapproved placement settings')
-    order = MEASURED + PROBES
+    order = MEASURED + PROBES if draft else MEASURED
+    setting = {'STRATA_SPEC_FIXED': '1'} if draft else {'STRATA_VERIFY_DEVICE_HITS': '0'}
     settings = {}
     for label in order:
-        env = {'STRATA_SPEC_FIXED': '1'} if label.startswith('B') else {}
+        env = setting.copy() if label.startswith('B') else {}
         if label in PROBES:
             env['STRATA_SPEC_TRACE'] = str(run/'comparison'/label/'spec.tmp')
         settings[label] = env
     # Admission bounds: startup, complete panel or diagnostic, drained settle.
-    phases = [30 + (30 if label in PROBES else 50) + 15 for label in order]
+    panel_s = 50 if draft else 60
+    phases = [30 + (30 if label in PROBES else panel_s) + 15 for label in order]
     checks = [c.checks(task) for task in c.tasks()]
     reserve = max(checks)*c.CHECK_SECONDS
     return dict(order=list(order), profile='SOLO', env=settings, command=baseline.command,
-                diagnostic=list(DIAGNOSTIC), primary='verified/h', checks=checks, check_s=c.CHECK_SECONDS,
+                diagnostic=list(DIAGNOSTIC) if draft else [], primary='verified/h', checks=checks, check_s=c.CHECK_SECONDS,
                 cache_prompt=False, strata_checkpoint=False, retries=0,
                 deadlines_s=dict(warm=WARM_S, writer=WRITER_S, tool=TOOL_S),
                 minimum_s=20+sum(phases)+reserve, arm_s=min(phases)+reserve,
@@ -115,12 +118,20 @@ def _unchanged(arms):
     return True
 
 
-def evaluate(panels, manifest, evidence):
-    need(tuple(panels) == MEASURED and set(evidence) == set(MEASURED + PROBES), 'incomplete policy bracket')
+def evaluate(track, panels, manifest, evidence):
+    need(track in guard.POLICY_CAPS, 'unregistered policy')
+    draft = track == 'draft-costs'
+    expected = MEASURED + PROBES if draft else MEASURED
+    need(tuple(panels) == MEASURED and set(evidence) == set(expected), 'incomplete policy bracket')
     profiles = {tuple(e['placement'][k] for k in ('expert_slots', 'experts', 'prefill_max', 'prefill_nt'))
                 for e in evidence.values()}
     need(len(profiles) == 1, 'expert capacity or prompt share changed')
-    schedule = costs.compare(*(evidence[key]['schedule'] for key in PROBES))
+    schedule = costs.compare(*(evidence[key]['schedule'] for key in PROBES)) if draft else None
+    for label in MEASURED:
+        placement_data = evidence[label]['placement']
+        need(placement_data['misses'] > 0 and
+             (placement_data['offloaded'] > 0) == (not draft and label.startswith('B')),
+             'missing or unexpected writer offload')
     cases = {}
     checks = set()
     for label, panel in panels.items():
@@ -144,7 +155,7 @@ def evaluate(panels, manifest, evidence):
         contrast['same_work'] = _unchanged(arms)
         contrast['equal_outputs'] = a['signature'] == b['signature'] == d['signature']
         contrasts[label] = contrast
-    exposed = schedule['changed_writers'] > 0
+    exposed = not draft or schedule['changed_writers'] > 0
     matched = stable and exposed and all(v['same_work'] for v in contrasts.values())
     speed = matched and all(v['passed'] and v['equal_outputs'] for v in contrasts.values())
     quality = matched and all(v['quality'] for v in contrasts.values())
@@ -167,9 +178,10 @@ def execute(window, fixtures, validate):
             owner = json.loads((folder/'owner.json').read_bytes())['invocation']
             guard.require(owner and owner not in owners, 'reused worker generation')
             owners.add(owner)
-            evidence[label] = audit(folder, panel)
+            hybrid = plan['track'] == 'expert-placement' and label.startswith('B')
+            evidence[label] = audit(folder, panel, gpu_misses=hybrid)
             if label in MEASURED:
                 panels[label] = panel
-        return evaluate(panels, plan['cases'], evidence)
+        return evaluate(plan['track'], panels, plan['cases'], evidence)
 
     return window.execute(bracket)

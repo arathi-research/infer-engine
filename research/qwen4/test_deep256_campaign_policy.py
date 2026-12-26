@@ -34,6 +34,18 @@ class Plan(unittest.TestCase):
         self.assertEqual(plan['minimum_s'], 670)
         self.assertLess(plan['minimum_s'], policy.guard.limit('draft-costs')-policy.guard.RESERVE)
 
+    def test_placement_retains_adaptive_drafting_without_trace_or_forced_fraction(self):
+        plan = policy.prepare(self.stock, self.run, 'expert-placement')
+        self.assertEqual(plan['order'], ['A1', 'B1', 'B2', 'A2'])
+        self.assertFalse(plan['diagnostic'])
+        self.assertEqual(plan['command'], policy.mtp.Profile.SOLO.argv(self.stock))
+        for start in ('1', '2'):
+            self.assertEqual(plan['env']['A'+start], {})
+            self.assertEqual(plan['env']['B'+start], {'STRATA_VERIFY_DEVICE_HITS': '0'})
+        self.assertEqual(plan['remaining_s'], [540, 435, 330, 225])
+        self.assertEqual(plan['minimum_s'], 560)
+        self.assertLess(plan['minimum_s'], policy.guard.limit('expert-placement')-policy.guard.RESERVE)
+
     def test_confounded_or_unknown_settings_fail_before_worker_start(self):
         for flag in ('--pcie-frac', '--deterministic', '--expert-cache', '--no-pool', '--draft-costs'):
             with self.subTest(flag=flag), self.assertRaises(Invalid):
@@ -90,15 +102,38 @@ class Decision(unittest.TestCase):
                 panel['wall_s'] = 40.
                 for row in panel['cases']:
                     row.update(reply_s=1.2, verdict_s=1.6)
-        self.proof = {k: dict(placement=dict(expert_slots=9400, experts=10240, prefill_max=3072, prefill_nt=8),
+        self.proof = {k: dict(placement=dict(expert_slots=9400, experts=10240, prefill_max=3072, prefill_nt=8,
+                                             misses=10, offloaded=0),
                               schedule={}) for k in (*policy.MEASURED, *policy.PROBES)}
 
     def evaluate(self, changed=3):
         with patch.object(policy.costs, 'compare', return_value={'changed_writers': changed}):
-            return policy.evaluate(self.panels, self.manifest, self.proof)
+            return policy.evaluate('draft-costs', self.panels, self.manifest, self.proof)
 
     def mark_incorrect(self, label, i):
         self.panels[label]['cases'][i].update(verified=False, primary=False, code='mismatch', answer='c'*64)
+
+    def test_actual_misses_must_reach_gpu_in_both_trial_workers_only(self):
+        evidence = {k: self.proof[k] for k in policy.MEASURED}
+
+        def compare():
+            return policy.evaluate('expert-placement', self.panels, self.manifest, evidence)
+
+        evidence['B1']['placement']['offloaded'] = 3
+        with self.assertRaisesRegex(Invalid, 'offload'):
+            compare()
+        evidence['B2']['placement']['offloaded'] = 2
+        r = compare()
+        self.assertTrue(r['eligible'] and r['speed'])
+        self.assertIsNone(r['schedule'])
+        evidence['A2']['placement']['offloaded'] = 1
+        with self.assertRaisesRegex(Invalid, 'offload'):
+            compare()
+        evidence['A2']['placement'].update(offloaded=0, misses=0)
+        with self.assertRaisesRegex(Invalid, 'offload'):
+            compare()
+        with self.assertRaisesRegex(Invalid, 'incomplete'):
+            policy.evaluate('expert-placement', self.panels, self.manifest, self.proof)
 
     def test_two_clean_gains_need_actual_scheduling_exposure(self):
         win = self.evaluate()
