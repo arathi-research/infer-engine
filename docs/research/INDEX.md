@@ -54,6 +54,7 @@
 | [Public 9 · Four 128K agents](epochs/public-9.md) | Installed profile matched. The 499 s bound exceeds the 420 s work allowance |
 | [Public 18 · Composition and confirmation](epochs/public-18.md) | Reconciled four new serving attempts. No eligible single or pair among 21; keep stock 256K |
 | [Public 27 · Retry routing](epochs/public-27.md) | Offline routing saved 11.7% of retry tokens on the complete control but lost a verified fix. Three serial decisions changed; retain current policy |
+| [Public 29 · Draft stability](epochs/public-29.md) | All six starts solved 14/22. No drafting repeated every answer but lost two reference solves. One host swap-in invalidated timing; keep stock |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
