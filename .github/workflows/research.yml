@@ -35,6 +35,7 @@ jobs:
           test_deep256_agent_clients test_deep256_agent_qwen
           test_deep256_campaign_guard test_deep256_campaign
           test_deep256_campaign_avx
+          test_deep256_campaign_down
           test_deep256_replay_fixture test_deep256_replay
           test_deep256_worker test_deep256_worker_state test_deep256_worker_io
 
