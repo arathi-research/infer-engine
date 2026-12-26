@@ -9,7 +9,7 @@ import subprocess
 import threading
 
 import deep256_agent_qwen as qwen
-from deep256_campaign_guard import CAPS, RESERVE, Lane, clock, digest
+from deep256_campaign_guard import RESERVE, Lane, clock, digest, limit
 from deep256_campaign_profile import Profile
 import deep256_host as h
 from deep256_host import guard, need, now, save
@@ -222,7 +222,7 @@ class Window:
         self.unsafe = False
         self.restored = False
         self.pending_unit = None
-        self.cap = CAPS[plan['track']]
+        self.cap = limit(plan['track'])
         self.minimum = self.cap
 
     def budget(self, reserve=0):

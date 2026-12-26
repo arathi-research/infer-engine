@@ -202,6 +202,25 @@ class Handoff(unittest.TestCase):
         lease.assert_not_called()
         self.assertEqual(list(run.iterdir()), [])
 
+    def test_stability_cannot_skip_either_prior_ledger_or_repurpose_other_tracks(self):
+        import os
+        import sys
+        run = self.work/'public-29-ABcd1234'
+        run.mkdir(mode=0o700)
+        self.stack.enter_context(patch.object(h, 'D', self.work))
+        self.stack.enter_context(patch.dict(os.environ, INFER_DATA_DIR=str(self.work.parent.parent)))
+        self.mock(driver.gpu_data_root, 'require_shared_data_root')
+        lease = self.mock(driver.policy, 'locked')
+        self.mock(driver.os, 'umask')
+        for args in (['mtp-stability'], ['mtp-stability', '--stability-parent', 'a'*64],
+                     ['mtp-stability', '--after-paging', 'b'*64], ['duo', '--stability-parent', 'c'*64]):
+            with self.subTest(args=args), patch.object(sys, 'argv', ['driver', str(run), '--issue', '29',
+                                                                     '--execute', '--track', *args]):
+                with self.assertRaisesRegex(h.Blocked, 'both ledger fingerprints'):
+                    driver.main()
+        lease.assert_not_called()
+        self.assertEqual(list(run.iterdir()), [])
+
     def test_quad_bracket_refused_before_window_or_lease(self):
         import deep256_campaign_width as width
         import deep256_campaign_guard as guard
