@@ -131,6 +131,17 @@ class Handoff(unittest.TestCase):
         self.mock(h, 'selected')
         self.mock(h, 'status')
 
+    def test_generation_change_after_review_never_reserves_or_stops(self):
+        self.plan.update(after_paging='a'*64, predecessor=self.owner)
+        self.mock(window, 'operator')
+        self.mock(h.guard, 'locks', nullcontext())
+        self.mock(window, 'stock', dict(self.owner, invocation='replacement'))
+        stop = self.mock(h, 'window')
+        with self.assertRaisesRegex(h.Blocked, 'changed between windows'):
+            self.window.execute(Mock())
+        self.window.ledger.reserve.assert_not_called()
+        stop.assert_not_called()
+
     def test_review_refuses_different_live_generation_before_opening_remainder(self):
         import os
         import sys

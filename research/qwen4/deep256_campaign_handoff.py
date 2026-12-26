@@ -14,6 +14,64 @@ from deep256_nano_guard import picker_paging as paging
 TRACK = 'cuda-down'
 ORDER = ('phase0_control', 'phase0_split', 'phase2')
 GAP = 3 * paging.SECOND
+# This is the one pre-receipt probe whose post-exit diagnostic was reviewed.
+# Its paging exception follows both wait()==0 and the empty stdout check.
+LEGACY_DEVICE = 'dae8503284e71f90812f59396458851e698e3797ddd75a81b2df8278c75da496'
+
+
+def _successful_exit(plan, reservation, finish):
+    directory = Path(plan['campaign'])
+    guard.private(directory, Path(plan['run']).parent)
+    log = directory/'cuda-stop.log'
+    guard.owned(log, mode=0o400)
+    drivers = [path for path, binding in plan['inputs'].items()
+               if Path(path).name == 'deep256_campaign_device.py' and binding['sha'] == LEGACY_DEVICE]
+    require(len(drivers) == 1, 'not the reviewed pre-receipt CUDA driver')
+    lines = log.read_text().splitlines()
+    reports = [json.loads(line) for line in lines if line.startswith('{') and '"observer"' in line]
+    require(len(reports) == 1, 'missing supervisor handback')
+    report = reports[0]
+    require(report['owner']['boot_id'] == report['observer']['boot_id'] == reservation['boot']
+            and report['passed'] is True and report['errors'] == [] and report['target'] == plan['cfg']['model_name']
+            and reservation['at'] <= report['monotonic'] <= finish['at'], 'unrelated supervisor handback')
+    errors = [line for line in lines if line.startswith('deep256_host.Blocked:')]
+    require(errors == ['deep256_host.Blocked: paging during CUDA diagnostic']
+            and lines[-1] == 'RuntimeError: unsafe return or overrun: GPU campaign stopped'
+            and f'  File "{drivers[0]}", line 178, in _probe' in lines
+            and '    raw = _probe(win, ORDER[2], validate)' in lines,
+            'no evidence of clean CUDA exit before the stop')
+
+
+def predecessor(directory):
+    """Called under locked() after replay. Follow only the reserved plan hashes."""
+    review, *rows = [json.loads(line) for line in (directory/'remainder.jsonl').read_text().splitlines()]
+    owner = _Evidence(directory.parent/review['run']).sealed('comparison/restored.json')
+    for reservation in rows[::2]:
+        issue = reservation['issue']
+        matches = []
+        for run in directory.parent.glob(f'public-{issue}-????????'):
+            if not (run/'plan.json').exists():
+                continue
+            guard.private(run, directory.parent, issue)
+            evidence = _Evidence(run)
+            plan = evidence.sealed('plan.json')
+            if guard.digest(plan) == reservation['plan']:
+                require(plan['run'] == str(run) and plan['campaign'] == str(directory)
+                        and plan['issue'] == issue and plan['track'] == reservation['track'],
+                        'prior reservation identity drift')
+                matches.append(evidence)
+        require(len(matches) == 1, 'missing or duplicated prior reservation')
+        evidence, = matches
+        require(evidence.sealed('comparison/before.json') == owner, 'stock generation drift between windows')
+        verified = evidence.sealed('comparison/verified.json')
+        if verified['restarted']:
+            after = _owner(evidence.sealed('comparison/restored.json'), review['boot'])
+            require(after['invocation'] != owner['invocation'] and after['unit'] == owner['unit']
+                    and after['group'] == owner['group'], 'wrong prior handback')
+            owner = after
+        require(verified['idle'] is True and type(verified['restarted']) is bool and verified['owner'] == owner,
+                'unverified prior generation')
+    return owner
 
 
 class _Evidence:
@@ -196,6 +254,7 @@ def verify(run: Path, reservation, finish, boot: str) -> str:
         for name in ('decision.json', 'comparison/events.jsonl', 'comparison/device.json',
                      'comparison/phase2/receipt.json'):
             require(not (run / name).is_symlink() and not (run / name).exists(), 'accepted timing evidence present')
+        _successful_exit(plan, reservation, finish)
         guard.owned(run / 'comparison', mode=0o700, directory=True)
         before, after = _restored(evidence, boot)
         host = _Host(evidence.sealed('comparison/paging.json'), boot, finish['elapsed'])

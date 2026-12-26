@@ -227,7 +227,9 @@ def _probe(window, name, validate, capture=None):
             proc.stdin.close()
             rc = proc.wait(timeout=36)
             gone = _drain(window, api, owner, folder)
-        need(rc == (2 if rejected else 0) and not proc.stdout.read(1), 'unsuccessful or trailing CUDA output')
+        clean = rc == (2 if rejected else 0) and not proc.stdout.read(1)
+        save(folder/'exit.json', dict(rc=rc, clean=clean, parity_rejected=rejected))
+        need(clean, 'unsuccessful or trailing CUDA output')
     after = h.rt.memory_sample()
     if capture:
         capture['after'] = after
