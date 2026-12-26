@@ -16,7 +16,7 @@ import deep256_panel as p
 from deep256_nano_panel import CHECK_SECONDS
 from deep256_panel import need as _need
 
-PROFILES = {'duo': Profile.DUO}
+PROFILES = {'duo': Profile.DUO, 'quad': Profile.QUAD}
 ORDER = ('A1', 'B', 'A2')
 
 
@@ -83,16 +83,21 @@ print(json.dumps(cfg, allow_nan=False))
         render, n = fixtures.measure(body)
         _need(0 < n <= profile.context-body['max_tokens'], 'diagnostic exceeds slot')
         diagnostic_manifest.append(dict(request=p.digest(body), render=render, n=n))
-    schedule = groups(profile.width)
-    # Reserve every check in a released wave, including independent holdouts.
+    return dict(profile=profile.name, trial=cfg, order=list(ORDER), recipe=p.digest(recipe), draft=draft_hashes,
+                diagnostic=diagnostic_manifest, width=profile.width, **_schedule(profile))
+
+
+def _schedule(profile):
+    # Every released check is reserved, including independent holdouts.
     # Nominal arm: load 16s, warm + diagnostic 8s, coding 25s, drain 12s.
+    # The driver refuses admission when this exceeds its work allowance.
+    schedule = groups(profile.width)
     checks = {t.name: c.checks(t) for t in c.tasks()}
-    peak = max(sum(checks.get(name, 0) for name in wave) for wave in schedule)
+    pending = [sum(checks.get(name, 0) for name in wave) for wave in schedule]
+    peak = max(pending)
     reserve = peak*CHECK_SECONDS
-    return dict(profile=profile.name, trial=cfg, minimum_s=16+3*61+reserve, arm_s=61+reserve,
-                order=list(ORDER), peak_checks=peak, task_ids=list(checks), groups=schedule,
-                recipe=p.digest(recipe), draft=draft_hashes,
-                diagnostic=diagnostic_manifest, width=profile.width)
+    return dict(minimum_s=16+3*61+reserve, arm_s=61+reserve, peak_checks=peak, wave_checks=pending,
+                task_ids=list(checks), groups=schedule)
 
 
 def groups(width):
@@ -259,10 +264,9 @@ def execute(window, fixtures, validate):
             render, n = fixtures.measure(body)
             diagnostic_manifest.append(dict(request=p.digest(body), render=render, n=n))
         _need(PROFILES.get(win.plan['track']) is profile and
-              win.plan['spec']['groups'] == groups(profile.width) and
+              all(win.plan['spec'][k] == v for k, v in _schedule(profile).items()) and
               win.plan['spec']['diagnostic'] == diagnostic_manifest and
-              win.plan['spec']['order'] == list(ORDER) and
-              win.plan['spec']['task_ids'] == [t.name for t in c.tasks()], 'width plan drift')
+              win.plan['spec']['order'] == list(ORDER), 'width plan drift')
         arms = []
         for label in ORDER:
             arms.append(win.arm(label, win.plan['trial'],
