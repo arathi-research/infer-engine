@@ -174,17 +174,25 @@ def measure(profile, parallel, chat, budget, emit, slots, abort, fixtures):
     panel_start = time.monotonic()
     for names in groups(profile.width):
         reserve = sum(c.checks(tasks[n])*CHECK_SECONDS for n in names if n in tasks)
-        _need(budget() > reserve+3, 'insufficient wave grading reserve')
+        allowance = budget()-reserve
+        _need(allowance > 3, 'insufficient wave grading reserve')
+        cutoff = time.monotonic()+allowance
+
+        def dispatch(body):
+            _need(time.monotonic() < cutoff, 'dispatch consumed wave grading reserve')
+            return chat(body, deadline=cutoff)
+
         bodies = [c.off(tasks[n].prompt) if n in tasks else c.tool_body(int(n[-1])) for n in names]
         release = time.monotonic()
         if parallel:
-            rows, lives, _ = _parallel(bodies, chat, abort)
+            rows, lives, _ = _parallel(bodies, dispatch, abort)
         else:
             rows, lives = [], []
             for body in bodies:
-                rows.append(chat(body))
+                rows.append(dispatch(body))
                 lives.append(rows[-1]['stream_lifetime'])
         joined = time.monotonic()
+        _need(joined < cutoff, 'stream consumed wave grading reserve')
         _need(len(rows) == len(names) == len(lives) and all(release <= a < b <= joined for a, b in lives),
               'missing wave output or invalid lifetime')
         for n, body, row, life in zip(names, bodies, rows, lives, strict=True):

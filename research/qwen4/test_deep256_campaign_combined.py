@@ -30,6 +30,27 @@ class Composition(unittest.TestCase):
         with self.assertRaises(Invalid):
             combined.matrix(rows)
 
+    def test_reordered_prefix_or_over_budget_width_invalidates_even_a_resealed_fixture(self):
+        pristine = {'effort': {}, 'cpu-overlap': {}, 'mixed-prefix': {'cases': [
+            dict(name='seed', pin=33570), dict(name='private-a-1', max_reuse=33800)]},
+            'duo': dict(diagnostic=[dict(n=2070)], wave_checks=[2, 3]),
+            'quad': dict(diagnostic=[dict(n=2070)], wave_checks=[5, 5])}
+
+        def prepare(run, track, fixtures):
+            return copy.deepcopy(pristine[track])
+
+        with (patch.object(combined.effort, 'prepare', prepare), patch.object(combined.prefix, 'prepare', prepare),
+              patch.object(combined.overlap, 'prepare', prepare), patch.object(combined.width, 'prepare', prepare)):
+            for change in (lambda s: s['mixed-prefix']['cases'].reverse(),
+                           lambda s: s['mixed-prefix']['cases'][0].update(pin=30000),
+                           lambda s: s['mixed-prefix']['cases'][1].update(max_reuse=33900),
+                           lambda s: s['duo']['diagnostic'][0].update(n=131072),
+                           lambda s: s['quad']['wave_checks'].pop()):
+                bad = copy.deepcopy(pristine)
+                change(bad)
+                with self.assertRaisesRegex(Invalid, 'drift'):
+                    combined._reproduce(bad, None, None)
+
     def test_duplicate_evidence_or_branch_identity_is_not_independence(self):
         rows = [dict(track=track, issue=i, pr=i+100, head=f'{i+100:040x}', code=f'{i:040x}',
                      evidence=f'{i:064x}') for i, track in enumerate(combined.SINGLES, 1)]

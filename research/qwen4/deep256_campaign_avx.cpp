@@ -69,11 +69,15 @@ int main(int argc,char** argv) {
     std::array<std::array<uint8_t,c::kNativeHBytes>,N> hq{};
     std::array<const void*,N> hp{}; std::array<float*,N> gp{},g2p{},dp{},d2p{};
     for(int t=0;t<N;++t) { gp[t]=&gu[t*(F+2)+1]; g2p[t]=&gu2[t*(F+2)+1]; dp[t]=&down[t*(H+2)+1]; d2p[t]=&down2[t*(H+2)+1]; hp[t]=hq[t].data(); }
-    for(int nt=1;nt<=N;++nt) {
+    // Enumerate the complete rotating set outside the timed benchmark.
+    std::vector<float> pooled(N*(H+2));
+    for(int sample=0;sample<(timing ? 1 : E)*N;++sample) {
+        const int nt=sample%N+1;
+        auto* blob=weights.data()+size_t(sample/N)*f.bytes;
         pad(gu); pad(gu2); pad(down); pad(down2);
-        c::native_gu_rows(f,weights.data(),acts.data(),nt,gp.data(),0,F);
-        c::native_gu_rows(f,weights.data(),acts.data(),nt,g2p.data(),0,137);
-        c::native_gu_rows(f,weights.data(),acts.data(),nt,g2p.data(),137,F);
+        c::native_gu_rows(f,blob,acts.data(),nt,gp.data(),0,F);
+        c::native_gu_rows(f,blob,acts.data(),nt,g2p.data(),0,137);
+        c::native_gu_rows(f,blob,acts.data(),nt,g2p.data(),137,F);
         for(int t=nt;t<N;++t) for(int r=0;r<F+2;++r)
             if(!ispad(gu[t*(F+2)+r]) || !ispad(gu2[t*(F+2)+r])) fail("inactive gate overwritten");
         for(int t=0;t<nt;++t) {
@@ -81,9 +85,9 @@ int main(int argc,char** argv) {
             for(int r=0;r<F;++r) if(!std::isfinite(gp[t][r])) fail("nonfinite gate");
             c::native_quant_h(f,gp[t],hq[t].data());
         }
-        c::native_down_rows(f,weights.data(),hp.data(),nt,dp.data(),0,731);
-        c::native_down_rows(f,weights.data(),hp.data(),nt,dp.data(),731,H);
-        c::native_down_rows(f,weights.data(),hp.data(),nt,d2p.data(),0,H);
+        c::native_down_rows(f,blob,hp.data(),nt,dp.data(),0,731);
+        c::native_down_rows(f,blob,hp.data(),nt,dp.data(),731,H);
+        c::native_down_rows(f,blob,hp.data(),nt,d2p.data(),0,H);
         for(int t=nt;t<N;++t) for(int r=0;r<H+2;++r)
             if(!ispad(down[t*(H+2)+r]) || !ispad(down2[t*(H+2)+r])) fail("inactive down overwritten");
         for(int t=0;t<nt;++t) {
@@ -93,8 +97,8 @@ int main(int argc,char** argv) {
             for(int r=0;r<H;++r) if(!std::isfinite(dp[t][r])) fail("nonfinite down");
             if(std::fwrite(gp[t],4,F,out)!=F || std::fwrite(dp[t],4,H,out)!=H) fail("parity write");
         }
-        c::ExpertJobMulti job{}; job.blob=weights.data(); job.nt=nt;
-        std::vector<float> pooled(N*(H+2)); pad(pooled);
+        c::ExpertJobMulti job{}; job.blob=blob; job.nt=nt;
+        pad(pooled);
         for(int t=0;t<nt;++t) { job.nact[t]=acts[t]; job.out[t]=&pooled[t*(H+2)+1]; }
         pool.run_split_multi_native(f,&job,1);
         for(int t=nt;t<N;++t) for(int r=0;r<H+2;++r)

@@ -146,10 +146,20 @@ def measure(chat, budget, emit, fixtures, frozen, candidate, case_s, warm_s):
     cases = design(fixtures)
     p.need(len(case_s) == len(cases) and all(t > 0 for t in case_s) and warm_s > 0
            and budget() > warm_s + sum(case_s) + 10, 'insufficient isolation panel budget')
-    c.warm(chat, fixtures, emit)
-    panel = p._Panel(chat, fixtures)
+    reserve = sum(case_s) + 10
+
+    def bounded(body):
+        def remaining():
+            left = budget()-reserve
+            p.need(left > 0, 'isolation request consumed later case or drain reserve')
+            return left
+        return chat(body, check=remaining)
+
+    c.warm(bounded, fixtures, emit)
+    panel = p._Panel(bounded, fixtures)
     for index, ((name, base, expected), spec) in enumerate(zip(cases, frozen, strict=True)):
-        p.need(budget() > sum(case_s[index:]) + 10, 'insufficient isolation case budget')
+        p.need(budget() > reserve, 'insufficient isolation case budget')
+        reserve -= case_s[index]
         body = _request(base, candidate, name)
         p.need(spec['name'] == name and spec['answer'] == p.digest(expected) and
                spec['candidate_request' if candidate else 'request'] == p.digest(body),

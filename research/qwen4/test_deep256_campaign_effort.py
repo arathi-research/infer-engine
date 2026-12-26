@@ -108,8 +108,8 @@ class Experiment(unittest.TestCase):
     def test_paired_workers_pay_writer_and_tool_once_and_keep_only_primary_feedback(self):
         arms = self.pair()
         result = effort.decide(arms, spec=self.spec)
-        self.assertTrue(result['speed'], result['reasons'])
-        self.assertFalse(result['quality'])
+        self.assertFalse(result['speed'])
+        self.assertTrue(result['quality'], result['reasons'])
         for worker in result['workers']:
             ordered = list(worker['reports'].values())
             self.assertEqual([x['wall_s'] for x in ordered], [23.] * 3)
@@ -132,6 +132,25 @@ class Experiment(unittest.TestCase):
                 self.assertIn(HINTS[self.tasks[index].name], text)
             self.assertNotIn('PRIVATE_', text)
         self.assertTrue(all('PRIVATE_' not in json.dumps(r) for r in (*arms, *self.emitted)))
+
+    def test_rate_win_requires_visible_latency_and_throughput(self):
+        arms = self.pair()
+        for arm in arms:
+            for row in arm['sweeps'][1]['cases']:
+                row['out'] = row['native']['predicted_n'] = 6
+        slow = effort.decide(arms, spec=self.spec)
+        self.assertTrue(slow['quality'] and not slow['speed'])
+        self.assertTrue(all(not w['latency_ok'] and w['throughput_ok'] for w in slow['workers']))
+        for arm in arms:
+            for row in arm['sweeps'][1]['cases']:
+                row['visible_ttft_s'] = .1
+        self.assertTrue(effort.decide(arms, spec=self.spec)['speed'])
+        for arm in arms:
+            for row in arm['sweeps'][1]['cases']:
+                row['out'] = row['native']['predicted_n'] = 5
+        slow = effort.decide(arms, spec=self.spec)
+        self.assertTrue(slow['quality'] and not slow['speed'])
+        self.assertTrue(all(w['latency_ok'] and not w['throughput_ok'] for w in slow['workers']))
 
     def test_empty_unsupported_and_ineffective_dispositions(self):
         for mode, disposition in [('missing', 'unsupported'), ('ineffective', 'ineffective'), (None, 'empty')]:

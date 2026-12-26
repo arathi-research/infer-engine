@@ -63,6 +63,15 @@ class IsolationDesign(unittest.TestCase):
         self.assertFalse(cases[-1][1]['strata_checkpoint'])
 
 
+    def test_warmup_cannot_spend_the_prompts_or_drain_budget(self):
+        left = iter((60, 44))
+        def chat(body, *, check):
+            check()
+            self.fail('warmup returned after the reserve was exhausted')
+        with self.assertRaisesRegex(p.Invalid, 'consumed later case'):
+            screen.measure(chat, lambda: next(left), None, FakeFixtures(), [], False, [1]*34, 3)
+
+
 class IsolationDecision(unittest.TestCase):
     def test_valid_isolation_not_combination_evidence(self):
         decision = screen.decide(arms())

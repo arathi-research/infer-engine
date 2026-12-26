@@ -228,7 +228,7 @@ def _valid_case(row, *, low=False):
          'invalid sealed effort verdict')
     times = [row[k] for k in TIMINGS]
     need(all(type(v) in (int, float) and 0 <= v < math.inf for v in times) and
-         0 <= times[0] <= times[1] <= times[2] <= times[3] <= times[4] and times[4] > 0,
+         0 <= times[0] <= times[1] <= times[2] <= times[3] <= times[4] and times[3] > 0,
          'invalid sealed effort timings')
 
 
@@ -319,6 +319,7 @@ def _view(arm, sweep):
                        failures=dict(failed), writer_latency={k: c.summary(v) for k, v in stats.items() if k != 'verdict_s'},
                        verdict_latency=c.summary(stats['verdict_s']),
                        retry_latency={k: c.summary(r[k] for r in retries.values()) for k in TIMINGS},
+                       retry_visible_tps=c.summary((r['out']-r['thought'])/r['reply_s'] for r in retries.values()),
                        retry_thought_tokens=sum(r['thought'] for r in retries.values()))
 
 
@@ -344,14 +345,20 @@ def _assess(arm):
     shared = len(set.intersection(*solve) & set(arm['task_ids'][:16]))
     enough = len(x) >= 6
     safe = stable and cache and not lost and enough
-    speed = (safe and shared >= 6 and ratio is not None and ratio >= 1.05 and ratio > max(1., drift) and
+    # Writer work is shared. Only retries can introduce a new latency cost.
+    latency_ok = all(b['retry_latency'][key]['median'] <= 1.03*min(r['retry_latency'][key]['median'] for r in (a, z))
+                     for key in ('ttft_s', 'visible_ttft_s', 'reply_s'))
+    throughput_ok = b['retry_visible_tps']['median'] >= .97*max(r['retry_visible_tps']['median'] for r in (a, z))
+    speed = (safe and latency_ok and throughput_ok and shared >= 6 and ratio is not None and
+             ratio >= 1.05 and ratio > max(1., drift) and
              ci[0] is not None and ci[0] > 1 and b['wall_s'] <= 1.03*min(a['wall_s'], z['wall_s']))
     quality = safe and len(gained) >= 2 and ratio is not None and ratio >= .85
     return dict(status='complete', retry_count=len(x), off_controls_match=stable, matched_cache=cache,
                 shared_original=shared, gained=sorted(gained), lost=sorted(lost), ratio=ratio, drift=drift, ci95=ci,
                 ratios_vs_controls=[b['rate']/r['rate'] if r['rate'] else None for r in (a, z)],
                 first_pass=_first_pass(arm), reports=dict(zip(SWEEPS, reports, strict=True)),
-                original_policy=retry_stats.compare(*(rows[:16] for rows in paired)), speed=speed, quality=quality)
+                original_policy=retry_stats.compare(*(rows[:16] for rows in paired)), speed=speed, quality=quality,
+                latency_ok=latency_ok, throughput_ok=throughput_ok)
 
 
 def decide(arms, *, spec=None):

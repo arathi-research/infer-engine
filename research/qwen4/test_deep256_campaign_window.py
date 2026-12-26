@@ -116,6 +116,29 @@ class Handoff(unittest.TestCase):
         self.assertTrue(self.window.unsafe)
         self.assertEqual(json.loads((self.work/'restored.json').read_text()), self.restored)
 
+    def test_failed_worker_or_probe_settle_cannot_reselect_stock(self):
+        self.hooks()
+        self.release.side_effect = None
+        self.admit.side_effect = [({}, self.owner), h.Blocked('unverified return')]
+        with self.assertRaisesRegex(h.Blocked, 'unverified return'), h.window(self.work, self.work, campaign=self.window):
+            self.window.begin_unit('candidate')
+            with self.assertRaisesRegex(h.Blocked, 'unmatched trial release'):
+                self.window.end_unit('different')
+            raise h.Blocked('settle timed out')
+        self.restore.assert_not_called()
+        self.window.lane.transition.assert_called_with('blocked')
+        self.assertFalse((self.work/'restored.json').exists())
+
+    def test_late_counter_failure_after_proven_drain_still_restores(self):
+        self.hooks()
+        self.release.side_effect = None
+        with self.assertRaisesRegex(h.Blocked, 'counter'), h.window(self.work, self.work, campaign=self.window):
+            self.window.begin_unit('candidate')
+            self.window.end_unit('candidate')
+            raise h.Blocked('counter changed')
+        self.restore.assert_called_once_with(self.previous)
+        self.window.lane.transition.assert_called_with('idle')
+
     def test_denied_stop_never_replaces_active_predecessor(self):
         self.hooks()
         self.unit.return_value = {'ActiveState': 'active'}
@@ -205,6 +228,14 @@ class Handoff(unittest.TestCase):
                     self.assertEqual(owned.recv(1), b'')
                 sock.sendall(b'x')
                 self.assertEqual(peer.recv(1), b'x')
+
+    def test_expired_wave_deadline_cannot_open_another_socket(self):
+        mon = self.monitor()
+        self.mock(h, 'clients')
+        connect = self.mock(window.http.client.HTTPConnection, 'connect')
+        with self.assertRaisesRegex(h.Blocked, 'connection deadline'):
+            mon.chat('key', {}, deadline=window.now()-1)
+        connect.assert_not_called()
 
     def test_denied_connect_publishes_no_port(self):
         mon = self.monitor()
