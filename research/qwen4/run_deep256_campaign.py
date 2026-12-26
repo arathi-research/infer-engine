@@ -26,7 +26,7 @@ from run_deep256_repairs import budget
 ROOT = h.R.parents[1]
 # Only import reviewed handlers delivered in this checkout. A track name is
 # not a historical epoch number or a user-supplied Python import path.
-MODULES = {'avx-prefetch': 'avx', 'cuda-down': 'down', 'effort': 'effort', 'mixed-prefix': 'prefix',
+MODULES = {'avx-prefetch': 'avx', 'cuda-down': 'device', 'effort': 'effort', 'mixed-prefix': 'prefix',
            'cpu-overlap': 'overlap', 'duo': 'width', 'quad': 'width', 'combined': 'combined', 'confirm': 'confirm'}
 
 
