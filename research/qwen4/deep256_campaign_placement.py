@@ -139,6 +139,8 @@ def audit(log, rows, *, gpu_misses):
                 totals['misses'] += misses
                 totals['writers_with_misses'] += misses > 0
             hit_seen = True
-    need(position == 23 and hit_seen and totals['misses'] > 0 and
-         (not gpu_misses or totals['offloaded'] > 0), 'incomplete requests or no writer cache pressure')
+    need(position == 23 and hit_seen, 'incomplete native request counters')
+    need(totals['misses'] > 0, 'no nonresident writer routes')
+    need(not gpu_misses or totals['offloaded'] > 0,
+         f"zero GPU offloads across {totals['misses']} nonresident writer routes")
     return {**values, **totals}

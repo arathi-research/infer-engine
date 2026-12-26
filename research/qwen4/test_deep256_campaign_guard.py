@@ -276,6 +276,38 @@ class Private(unittest.TestCase):
             g.stability_ledger(ledger, prior)
             g.policy_ledger(ledger, 'draft-costs', parent)
 
+    def test_placement_carries_rejected_scheduling_charge_without_reopening_it(self):
+        stop, prior, stability = self.stability_return()
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, 'draft-costs', stability)
+            ledger.reserve(31, 'draft-costs', 'a'*64)
+            self.clock.return_value += 225
+            ledger.finish(True, 'rejected')
+            draft = hashlib.sha256(ledger.path.read_bytes()).hexdigest()
+            tip = ledger.prev
+        with self.assertRaisesRegex(RuntimeError, 'predecessor'), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, 'expert-placement', stability)
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            self.assertEqual(g.policy_ledger(ledger, 'expert-placement', draft), (g.STUDY, 'draft-costs'))
+            self.assertAlmostEqual(ledger.used, 625.34)
+            self.assertEqual(ledger.start, 100)
+            reservation = ledger.reserve(32, 'expert-placement', 'b'*64)
+            self.assertEqual((reservation['prev'], reservation['seconds']), (tip, 780))
+            self.clock.return_value += 170
+            ledger.finish(True, 'completed')
+        with self.assertRaisesRegex(RuntimeError, 'later policy'), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, 'draft-costs', stability)
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, 'expert-placement', draft)
+            self.assertAlmostEqual(ledger.used, 795.34)
+            with self.assertRaisesRegex(RuntimeError, 'repeated'):
+                ledger.reserve(33, 'expert-placement', 'c'*64)
+
     def test_policy_never_outlives_the_original_lease_or_replaces_a_missing_study(self):
         stop, prior = self.reviewed_roster()
         with self.lock(after_paging=stop) as ledger:
