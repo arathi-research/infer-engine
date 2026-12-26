@@ -183,6 +183,25 @@ class Handoff(unittest.TestCase):
         lease.assert_not_called()
         self.assertEqual(list(run.iterdir()), [])
 
+    def test_retry_replay_cannot_request_a_lease_or_run_without_its_own_anchor(self):
+        import os
+        import sys
+        run = self.work/'public-27-ABcd1234'
+        run.mkdir(mode=0o700)
+        self.stack.enter_context(patch.object(h, 'D', self.work))
+        self.stack.enter_context(patch.dict(os.environ, INFER_DATA_DIR=str(self.work.parent.parent)))
+        self.mock(driver.gpu_data_root, 'require_shared_data_root')
+        lease = self.mock(driver.policy, 'locked')
+        self.mock(driver.os, 'umask')
+        for args in (['retry-route', '--source-digest', 'a'*64, '--execute'], ['retry-route'],
+                     ['retry-route', '--after-paging', 'b'*64], ['effort', '--source-digest', 'a'*64]):
+            with self.subTest(args=args), patch.object(sys, 'argv', ['driver', str(run), '--issue', '27',
+                                                                     '--track', *args]):
+                with self.assertRaisesRegex(h.Blocked, 'offline source digest'):
+                    driver.main()
+        lease.assert_not_called()
+        self.assertEqual(list(run.iterdir()), [])
+
     def test_quad_bracket_refused_before_window_or_lease(self):
         import deep256_campaign_width as width
         import deep256_campaign_guard as guard

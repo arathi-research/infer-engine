@@ -80,30 +80,39 @@ def _feedback(entry, verdict):
     need(False, 'unrecognized primary feedback')
 
 
-def _sample(chat, body, binding, fixtures, name, *, low=False):
+def retry_route(feedback):
+    """The offline candidate sees primary feedback only, never holdout or retry verdicts."""
+    if feedback is None:
+        return 'none'
+    need(feedback == 'neutral' or feedback in FEEDBACK, 'unknown retry feedback')
+    return 'low' if feedback in ('mismatch', 'neutral') else 'off'
+
+
+def _sample(chat, body, binding, fixtures, name, emit, *, policy=None):
     need(p.digest(body) == binding['request'], 'effort request drift before send')
     row = chat(body)
     try:
-        render = c.validate(row, body, fixtures, low=low)
+        render = c.validate(row, body, fixtures, low=policy == 'B')
+        sample = c.sample(name, body, row, render)
+        sample['cap'] = body['max_tokens']
+        _match(sample, binding)
     except p.Invalid as exc:
-        if not low or row['finish'] != 'stop' or row['call_id']:
-            raise
-        details = row['usage'].get('completion_tokens_details')
-        if str(exc) == 'invalid native reasoning_tokens' and (
-                'completion_tokens_details' not in row['usage'] or
-                isinstance(details, dict) and 'reasoning_tokens' not in details):
-            return None, None, 'unsupported'
-        if (str(exc) == 'ineffective reasoning intervention' and
-                type(details['reasoning_tokens']) is int and details['reasoning_tokens'] == 0 and not row['reasoning']):
-            return None, None, 'ineffective'
+        if policy == 'B' and row['finish'] == 'stop' and not row['call_id']:
+            details = row['usage'].get('completion_tokens_details')
+            if str(exc) == 'invalid native reasoning_tokens' and (
+                    'completion_tokens_details' not in row['usage'] or
+                    isinstance(details, dict) and 'reasoning_tokens' not in details):
+                return None, None, 'unsupported'
+            if (str(exc) == 'ineffective reasoning intervention' and
+                    type(details['reasoning_tokens']) is int and details['reasoning_tokens'] == 0 and not row['reasoning']):
+                return None, None, 'ineffective'
+        # An arrived but invalid reply is not an unsent job or a scored failure.
+        emit(dict(c.unscored(name, row, rejected=True), policy=policy))
         raise
-    sample = c.sample(name, body, row, render)
-    sample['cap'] = body['max_tokens']
-    _match(sample, binding)
     return sample, row['content'], None
 
 
-def _case(chat, budget, fixtures, task, entry, body, binding, *, low=False, lineage=None):
+def _case(chat, budget, fixtures, task, entry, body, binding, emit, *, lineage=None):
     reserve = entry['checks']*c.CHECK_SECONDS
     need(budget() > reserve+HEADROOM_S, 'insufficient effort checker reserve before send')
     started = now()
@@ -113,7 +122,8 @@ def _case(chat, budget, fixtures, task, entry, body, binding, *, low=False, line
         need(left > 0, 'effort send exhausted checker reserve')
         return left
 
-    row, content, status = _sample(partial(chat, check=remaining), body, binding, fixtures, task.name, low=low)
+    row, content, status = _sample(partial(chat, check=remaining), body, binding, fixtures, task.name, emit,
+                                   policy=lineage['policy'] if lineage else None)
     if status:
         return dict(event='retry_unavailable', **lineage, status=status, name=task.name)
     need(budget() > reserve, 'late effort checker admission')
@@ -143,14 +153,14 @@ def _measure(chat, budget, emit, slots, abort, *, fixtures, worker, spec):
     start = now()
     roster = list(zip(tasks, spec['entries'], strict=True))
     for task, entry in roster:
-        row = _case(chat, budget, fixtures, task, entry, c.off(task.prompt), entry['writer'])
+        row = _case(chat, budget, fixtures, task, entry, c.off(task.prompt), entry['writer'], emit)
         writers.append(row)
         emit(row)
     sealed = _seal(worker, writers)
     emit(sealed)  # The owner durably appends this before any policy request.
     need(budget() > HEADROOM_S, 'insufficient effort tool time')
     tool_start = now()
-    tool, _, _ = _sample(chat, c.tool_body(), spec['tool'], fixtures, 'tool')
+    tool, _, _ = _sample(chat, c.tool_body(), spec['tool'], fixtures, 'tool', emit)
     tool.update(event='tool', seconds=now()-tool_start)
     emit(tool)
     failures = {f['name']: f for f in sealed['failures']}
@@ -175,7 +185,7 @@ def _measure(chat, budget, emit, slots, abort, *, fixtures, worker, spec):
             lineage = dict(policy=label, parent=failure['parent'], feedback=failure['feedback'],
                            visible=variant['visible'], roster=sealed['seal'])
             row = _case(chat, budget, fixtures, task, entry, bodies[low], variant['low' if low else 'off'],
-                        low=low, lineage=lineage)
+                        emit, lineage=lineage)
             emit(row)
             if row['event'] == 'retry_unavailable':
                 result.update(status=row['status'], unavailable=row)

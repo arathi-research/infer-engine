@@ -39,6 +39,7 @@ jobs:
           test_deep256_campaign_avx
           test_deep256_campaign_down
           test_deep256_campaign_effort
+          test_deep256_campaign_route test_deep256_campaign_stability test_deep256_campaign_routing
           test_deep256_campaign_prefix
           test_deep256_campaign_overlap
           test_deep256_campaign_width
