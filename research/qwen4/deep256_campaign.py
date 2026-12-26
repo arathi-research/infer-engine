@@ -99,6 +99,15 @@ def grade(task, text):
     return dict(**primary, holdout=extra, verified=verified, code=code)
 
 
+def unscored(name, row, *, rejected):
+    """Only bounded transport metadata, never unvalidated free text or a partial score."""
+    finish = row.get('finish')
+    counts = {k: row[k] for k in ('prompt_tokens', 'completion_tokens', 'cached_tokens')
+              if type(row.get(k)) is int and row[k] >= 0}
+    return dict(name=name, event='invalid_output' if rejected else 'ungraded_sibling',
+                finish=finish if finish in ('stop', 'length', 'tool_calls') else 'other', **counts)
+
+
 def sample(name, body, row, render, *, queue_s=0.0):
     """No free-form text, tool IDs or reasoning content in persistent evidence."""
     timings = row['timings']

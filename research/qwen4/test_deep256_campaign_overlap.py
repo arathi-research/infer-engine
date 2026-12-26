@@ -204,6 +204,21 @@ class Panel(unittest.TestCase):
         with self.assertRaises(Invalid):
             overlap.decide([arms[1], arms[1], arms[2]])
 
+    def test_truncated_writer_is_recorded_without_grading_or_exposing_content(self):
+        original = self.chat
+
+        def truncate(body, *, check):
+            row = original(body, check=check)
+            if self.sends:
+                row['finish'] = 'length'
+            return row
+
+        with patch.object(self, 'chat', truncate), self.assertRaisesRegex(Invalid, 'nonterminal'):
+            self.run_arm(pipeline=True)
+        self.assertEqual(self.checked, [])
+        self.assertEqual(self.receipts[-1], dict(name='job0', event='invalid_output', finish='length',
+                                                  prompt_tokens=5, completion_tokens=2, cached_tokens=0))
+
     def test_refuses_new_send_without_reserves_for_both_checks(self):
         # Index 3 needs primary+holdout; in the second block, index 6 has both pending.
         for prior in (2, 6):

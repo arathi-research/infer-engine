@@ -124,8 +124,11 @@ def freeze(run, issue, track, directory, handler, *, after_paging=None):
                 argv=profile.argv(trial), stock_argv=Profile.SOLO.argv(cfg), spec=spec,
                 minimum_s=spec['minimum_s'], arm_s=spec['arm_s'])
     if after_paging:
+        from deep256_campaign_handoff import predecessor
         plan['after_paging'] = after_paging
-        plan['inputs'][str(directory/'paging-review.json')] = _bind(directory/'paging-review.json')
+        plan['predecessor'] = predecessor(directory)
+        for name in ('paging-review.json', 'cuda-stop.log'):
+            plan['inputs'][str(directory/name)] = _bind(directory/name)
     need(0 <= plan['arm_s'] <= plan['minimum_s'], 'invalid phase bounds')
     revalidate(plan)
     return json.loads(json.dumps(plan, allow_nan=False)), fixtures

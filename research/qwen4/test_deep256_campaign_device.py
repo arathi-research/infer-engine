@@ -122,6 +122,8 @@ class Protocol(unittest.TestCase):
             with self.assertRaisesRegex(device.panel.Invalid, 'host swap-in after CUDA exit'):
                 device.execute(win, None, lambda: None)
             self.assertEqual(len((work/'phase2/release.jsonl').read_text().splitlines()), 10)
+            self.assertEqual(json.loads((work/'phase2/exit.json').read_text()),
+                             dict(rc=0, clean=True, parity_rejected=False))
             file = work/'rejected-phase2.bin'
             self.assertEqual(file.read_bytes(), raw)
             self.assertEqual(file.stat().st_mode & 0o777, 0o400)

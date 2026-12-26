@@ -22,6 +22,11 @@ class Handoff(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.run = Path(temp.name).resolve() / 'public-29-B51c70D1'
         self.work = self.run / 'comparison'
+        self.directory = self.run.parent / 'public-campaign-B51c70D1'
+        self.directory.mkdir(mode=0o700)
+        self.trace = self.directory/'cuda-stop.log'
+        self.driver = str(self.run.parent/'deep256_campaign_device.py')
+        self.write_trace()
         self.run.mkdir(mode=0o700)
         self.work.mkdir(mode=0o700)
         before = self.owner('stock.service', 1)
@@ -41,6 +46,7 @@ class Handoff(unittest.TestCase):
                     symbols={'old': 'baseline', 'multi': 'grouped'}, properties={'MemorySwapMax': '0'})
         self.save('phase0.json', dict(passed=True, symbols=spec['symbols']))
         plan = dict(run=str(self.run), issue=self.issue, track='cuda-down', seconds=CAPS['cuda-down'],
+                    campaign=str(self.directory), inputs={self.driver: {'sha': handoff.LEGACY_DEVICE}},
                     paging=handoff.paging.POLICY_DIGEST, profile='SOLO', cfg={'model_name': 'qwen4-strata-256k'},
                     spec=spec)
         self.save('../plan.json', plan)
@@ -54,6 +60,46 @@ class Handoff(unittest.TestCase):
                                      page_size=4096, peak_interval_bytes=8192, peak_window_bytes=8192,
                                      warning=True, warning_intervals=1, swap_in_pages=2, swap_out_pages=0,
                                      violations=[]))
+
+    def write_trace(self, *, when=557, error='paging during CUDA diagnostic'):
+        witness = dict(target='qwen4-strata-256k', owner=dict(boot_id=self.boot), observer=dict(boot_id=self.boot),
+                       passed=True, errors=[], monotonic=when)
+        self.trace.unlink(missing_ok=True)
+        self.trace.write_text('\n'.join([json.dumps(witness), '    raw = _probe(win, ORDER[2], validate)',
+                                        f'  File "{self.driver}", line 178, in _probe', 'deep256_host.Blocked: '+error,
+                                        'RuntimeError: unsafe return or overrun: GPU campaign stopped']))
+        self.trace.chmod(0o400)
+
+    def test_bad_exit_or_a_different_window_cannot_be_reviewed_as_late_paging(self):
+        self.write_trace(error='unsuccessful or trailing CUDA output')
+        with self.assertRaisesRegex(RuntimeError, 'clean CUDA exit'):
+            self.verify()
+        self.write_trace(when=561)
+        with self.assertRaisesRegex(RuntimeError, 'unrelated supervisor'):
+            self.verify()
+        self.trace.unlink()
+        with self.assertRaisesRegex(RuntimeError, 'missing or malformed'):
+            self.verify()
+
+    def test_follow_on_must_start_on_previously_verified_stock(self):
+        previous = self.load('restored.json')
+        current = self.owner('stock.service', 9)
+        next_run = self.directory.parent/'public-30-ABCdef83'
+        next_run.mkdir(mode=0o700)
+        self.work = next_run/'comparison'
+        self.work.mkdir(mode=0o700)
+        plan = dict(issue=30, track='effort', campaign=str(self.directory), run=str(next_run))
+        self.save('../plan.json', plan)
+        self.save('before.json', previous)
+        self.save('restored.json', current)
+        self.save('verified.json', dict(owner=current, idle=True, restarted=True))
+        rows = [dict(boot=self.boot, run=self.run.name), dict(issue=30, track='effort', plan=digest(plan)),
+                dict(restored=True)]
+        (self.directory/'remainder.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+        self.assertEqual(handoff.predecessor(self.directory), current)
+        self.save('before.json', self.owner('stock.service', 22))
+        with self.assertRaisesRegex(RuntimeError, 'generation drift'):
+            handoff.predecessor(self.directory)
 
     def save(self, name, value):
         path = self.work / name

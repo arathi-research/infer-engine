@@ -123,8 +123,12 @@ def measure(chat, budget, emit, slots, abort, *, fixtures, overlap):
                     row, sent = send(body, WRITER_S, reserve)
                     if pending is not None:
                         collect()
-                    case = c.sample(task.name, body, row, c.validate(row, body, fixtures),
-                                    queue_s=(sent[0]-start)/NS)
+                    try:
+                        render = c.validate(row, body, fixtures)
+                    except c.p.Invalid:
+                        emit(c.unscored(task.name, row, rejected=True))
+                        raise
+                    case = c.sample(task.name, body, row, render, queue_s=(sent[0]-start)/NS)
                     case['send_ns'] = sent
                     need(budget() > reserve, 'late grader admission')
                     submitted = stamp()
