@@ -45,6 +45,7 @@
 | [63 · Mistral Nano direct I/O at 128K](epochs/63.md) | Retain Qwen4. Nano passed tool and 128,565-token recall, solved 7/8 repairs at 139 median generated tok/s. Zero worker swap |
 | [65 · Nano and Qwen4 agent profiles](epochs/65.md) | Retain Qwen4 for speed. Nano solved 7/8 vs 5/8; cache and exact n-grams each improved verified throughput by 6.6% separately. Two independent 128K slots passed retrieval |
 | [67 · Single-slot 256K and combined Nano profiles](epochs/67.md) | Both retrieved three keys at 260K+ tokens. Nano n-grams + 11 GiB solved 14/16 on first pass versus 11–12 for Qwen4. Retain Qwen4 for speed |
+| [Public 3 · CPU expert prefetch](epochs/public-3.md) | Disabling lookahead made grouped work 3.74% slower. Retain default prefetch |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
