@@ -169,6 +169,77 @@ class Private(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'already opened'), self.lock(after_paging=sha, review=self.run):
             self.fail('replaced missing journal')
 
+    def reviewed_roster(self):
+        stop = self.stopped()
+        with self.lock(after_paging=stop, review=self.run) as ledger:
+            for i, track in enumerate(('effort', 'mixed-prefix', 'cpu-overlap', 'duo'), 20):
+                ledger.reserve(i, track, 'd'*64)
+                self.clock.return_value += 20
+                ledger.finish(True, 'completed')
+        return stop, hashlib.sha256((self.folder/'remainder.jsonl').read_bytes()).hexdigest()
+
+    def test_single_diagnostic_is_chained_to_the_sealed_original_budget(self):
+        stop, parent = self.reviewed_roster()
+        with self.lock(after_paging=stop) as ledger:
+            with self.assertRaisesRegex(RuntimeError, 'unauthorized'):
+                ledger.reserve(29, g.STUDY, 'e'*64)
+            with self.assertRaisesRegex(RuntimeError, 'unmatched'):
+                g.stability_ledger(ledger, 'f'*64)
+            tip = ledger.prev
+            g.stability_ledger(ledger, parent)
+            self.assertFalse(ledger.path.exists())
+            with self.assertRaisesRegex(RuntimeError, 'unauthorized'):
+                ledger.reserve(29, 'quad', 'e'*64)
+            with self.assertRaisesRegex(RuntimeError, 'repeated'):
+                ledger.reserve(22, g.STUDY, 'e'*64)
+            first = ledger.reserve(29, g.STUDY, 'e'*64)
+            self.assertEqual((first['prev'], first['seconds']), (tip, 900))
+            self.clock.return_value += 300
+            ledger.finish(True, 'completed')
+        with self.lock(after_paging=stop) as ledger:
+            self.assertEqual(ledger.prev, tip)
+            self.assertAlmostEqual(ledger.used, 150.34)
+            with self.assertRaisesRegex(RuntimeError, 'unauthorized'):
+                ledger.reserve(30, 'quad', 'f'*64)
+            g.stability_ledger(ledger, parent)
+            self.assertAlmostEqual(ledger.used, 450.34)
+            self.assertEqual(ledger.start, 100)
+            with self.assertRaisesRegex(RuntimeError, 'repeated'):
+                ledger.reserve(30, g.STUDY, 'e'*64)
+        self.assertEqual(hashlib.sha256((self.folder/'remainder.jsonl').read_bytes()).hexdigest(), parent)
+        ledger.path.unlink()
+        with self.lock(after_paging=stop) as ledger, self.assertRaises(FileNotFoundError):
+            g.stability_ledger(ledger, parent)
+
+    def test_incomplete_or_expired_stability_window_cannot_restart(self):
+        stop, parent = self.reviewed_roster()
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, parent)
+            ledger.reserve(29, g.STUDY, 'e'*64)
+        with self.lock(after_paging=stop) as ledger, self.assertRaisesRegex(RuntimeError, 'unresolved'):
+            g.stability_ledger(ledger, parent)
+        self.clock.return_value = 100+g.LIFETIME
+        with self.assertRaisesRegex(RuntimeError, 'expiry'), self.lock(after_paging=stop):
+            self.fail('extended original clock')
+
+    def test_stability_cannot_reopen_shortened_campaign_or_exceed_allowance(self):
+        stop = self.stopped()
+        with self.lock(after_paging=stop, review=self.run) as ledger:
+            with self.assertRaisesRegex(RuntimeError, 'unmatched'):
+                g.stability_ledger(ledger, hashlib.sha256(ledger.path.read_bytes()).hexdigest())
+            for i, track in enumerate(('effort', 'mixed-prefix', 'cpu-overlap', 'duo'), 20):
+                ledger.reserve(i, track, 'a'*64)
+                ledger.finish(True, 'completed')
+            g.stability_ledger(ledger, hashlib.sha256(ledger.path.read_bytes()).hexdigest())
+            ledger.used = g.TOTAL-899
+            with self.assertRaisesRegex(RuntimeError, 'exhausted'):
+                ledger.reserve(29, g.STUDY, 'e'*64)
+            ledger.used = 1000
+            self.clock.return_value = 100+g.LIFETIME-899
+            with self.assertRaisesRegex(RuntimeError, 'exhausted'):
+                ledger.reserve(29, g.STUDY, 'e'*64)
+            self.assertFalse(ledger.path.exists())
+
     def test_second_stop_cannot_be_reviewed_away(self):
         sha = self.stopped()
         with self.lock(after_paging=sha, review=self.run) as ledger:

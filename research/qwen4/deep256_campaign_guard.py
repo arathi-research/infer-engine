@@ -13,6 +13,13 @@ import time
 CAPS = {'avx-prefetch': 450, 'cuda-down': 540, 'effort': 480, 'mixed-prefix': 720,
         'cpu-overlap': 510, 'duo': 600, 'quad': 600, 'combined': 900, 'confirm': 600}
 TOTAL, RESERVE, LIFETIME = 5400, 180, 86400
+# Do not alter the cap map sealed into the original campaign's init row.
+STUDY = 'mtp-stability'
+STUDY_CAP = 900
+
+
+def limit(track):
+    return STUDY_CAP if track == STUDY else CAPS[track]
 
 
 def require(ok, reason):
@@ -50,6 +57,8 @@ def _time(t):
 
 
 class Ledger:
+    caps = CAPS
+
     def __init__(self, path, boot, rows):
         self.path, self.boot = path, boot
         self.used, self.tracks, self.issues = 0, set(), set()
@@ -74,10 +83,10 @@ class Ledger:
             require(self.prev is None and row == initial(self.boot, self.start), 'invalid budget')
         elif event == 'reserve':
             issue, track, plan = row['issue'], row['track'], row['plan']
-            require(self.pending is None and type(issue) is int and issue > 0 and track in CAPS and
+            require(self.pending is None and type(issue) is int and issue > 0 and track in self.caps and
                     issue not in self.issues and track not in self.tracks and re.fullmatch('[0-9a-f]{64}', plan)
-                    and row['seconds'] == CAPS[track] and self.used + CAPS[track] <= TOTAL
-                    and row['at']+CAPS[track] <= self.start+LIFETIME, 'invalid, repeated or exhausted reservation')
+                    and row['seconds'] == self.caps[track] and self.used + row['seconds'] <= TOTAL
+                    and row['at']+row['seconds'] <= self.start+LIFETIME, 'invalid, repeated or exhausted reservation')
             self.issues.add(issue)
             self.tracks.add(track)
             self.pending = row
@@ -95,9 +104,20 @@ class Ledger:
     def _append(self, event, at, **fields):
         row = dict(event=event, at=at, boot=self.boot, prev=self.prev, **fields)
         # An unsafe finish must remain durable even though it prohibits replay.
+        first = event == 'reserve' and row['track'] == STUDY
         if event == 'reserve':
             self._apply(row)
-        with self.path.open('a') as out:
+        if first:
+            # One immutable reservation witness. Losing the journal must not
+            # turn an interrupted or completed run into a free second attempt.
+            with self.path.with_suffix('.json').open('x') as witness:
+                os.fchmod(witness.fileno(), 0o400)
+                json.dump(row, witness, allow_nan=False, sort_keys=True)
+                witness.flush()
+                os.fsync(witness.fileno())
+        with self.path.open('x' if first else 'a') as out:
+            if first:
+                os.fchmod(out.fileno(), 0o600)
             out.write(json.dumps(row, allow_nan=False, sort_keys=True)+'\n')
             out.flush()
             os.fsync(out.fileno())
@@ -106,7 +126,8 @@ class Ledger:
         return row
 
     def reserve(self, issue, track, plan):
-        return self._append('reserve', clock(), issue=issue, track=track, plan=plan, seconds=CAPS[track])
+        require(track in self.caps, 'unauthorized campaign track')
+        return self._append('reserve', clock(), issue=issue, track=track, plan=plan, seconds=self.caps[track])
 
     def finish(self, restored, outcome):
         at, p = clock(), self.pending
@@ -171,6 +192,25 @@ def _reviewed(directory, fd, boot, rows, sha, review):
     return ledger
 
 
+def stability_ledger(ledger, parent):
+    """Continue the locked, reviewed budget without writing to either old journal."""
+    prior = ledger.path
+    require(prior.name == 'remainder.jsonl' and hashlib.sha256(prior.read_bytes()).hexdigest() == parent and
+            ledger.tracks == {'cuda-down', 'avx-prefetch', 'effort', 'mixed-prefix', 'cpu-overlap', 'duo'},
+            'unmatched stability predecessor')
+    path = prior.with_name(STUDY+'.jsonl')
+    witness = path.with_suffix('.json')
+    ledger.path = path
+    ledger.caps = {STUDY: STUDY_CAP}
+    if any(p.exists() or p.is_symlink() for p in (path, witness)):
+        owned(witness, mode=0o400)
+        owned(path, mode=0o600)
+        rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+        require(rows and rows[0] == json.loads(witness.read_bytes()) and rows[0]['event'] == 'reserve',
+                'changed stability reservation')
+        ledger._replay(rows)
+
+
 @contextmanager
 def locked(directory, root, boot, *, init=False, after_paging=None, review=None):
     private(directory, root)
@@ -204,7 +244,12 @@ def locked(directory, root, boot, *, init=False, after_paging=None, review=None)
             yield Ledger(log, boot, rows)
         else:
             require(hashlib.sha256(raw).hexdigest() == after_paging, 'wrong reviewed ledger digest')
-            yield _reviewed(directory, fd, boot, rows, after_paging, review)
+            ledger = _reviewed(directory, fd, boot, rows, after_paging, review)
+            if any(os.path.lexists(directory/(STUDY+ext)) for ext in ('.json', '.jsonl')):
+                # Earlier audits still read the exact prior charges. They can
+                # no longer append a competing successor to this branch.
+                ledger.caps = {}
+            yield ledger
     finally:
         os.close(fd)
 
