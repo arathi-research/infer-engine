@@ -27,7 +27,8 @@ ROOT = h.R.parents[1]
 # Only import reviewed handlers delivered in this checkout. A track name is
 # not a historical epoch number or a user-supplied Python import path.
 MODULES = {'avx-prefetch': 'avx', 'cuda-down': 'device', 'effort': 'effort', 'mixed-prefix': 'prefix',
-           'cpu-overlap': 'overlap', 'duo': 'width', 'quad': 'width', policy.STUDY: 'mtp'}
+           'cpu-overlap': 'overlap', 'duo': 'width', 'quad': 'width', policy.STUDY: 'mtp',
+           **dict.fromkeys(policy.POLICY_CAPS, 'policy')}
 
 
 def _git(*args):
@@ -85,7 +86,7 @@ def revalidate(plan):
          'authority or binary changed')
 
 
-def freeze(run, issue, track, directory, handler, *, after_paging=None):
+def freeze(run, issue, track, directory, handler, *, after_paging=None, history=()):
     import deep256_campaign as common
 
     need(not any(k.startswith(('STRATA_', 'QWEN4_')) for k in os.environ) and
@@ -105,7 +106,11 @@ def freeze(run, issue, track, directory, handler, *, after_paging=None):
     independent = audit.preflight()
     need(len(checks['tasks']) == 16 and len(independent) == 10, 'incomplete grading controls')
     cases = common.manifest(fixtures)
-    if track == policy.STUDY:
+    if track in policy.POLICY_CAPS:
+        need(after_paging and history, 'policy study needs the verified chain')
+        spec = handler.prepare(cfg, run, track)
+        spec['parent'] = guard.sha(directory/(history[-1]+'.jsonl'))
+    elif track == policy.STUDY:
         need(after_paging, 'stability needs the reviewed handoff')
         spec = handler.prepare(cfg)
         spec['parent'] = guard.sha(directory/'remainder.jsonl')
@@ -131,12 +136,14 @@ def freeze(run, issue, track, directory, handler, *, after_paging=None):
     if after_paging:
         from deep256_campaign_handoff import predecessor
         plan['after_paging'] = after_paging
-        plan['predecessor'] = predecessor(directory)
-        for name in ('paging-review.json', 'cuda-stop.log'):
+        plan['predecessor'] = predecessor(directory, history=history)
+        records = ['paging-review.json', 'cuda-stop.log']
+        if track == policy.STUDY or history:
+            records.extend(('remainder.jsonl', 'ledger.jsonl', 'start.json'))
+        for name in history:
+            records.extend((name+'.json', name+'.jsonl'))
+        for name in records:
             plan['inputs'][str(directory/name)] = _bind(directory/name)
-        if track == policy.STUDY:
-            for name in ('remainder.jsonl', 'ledger.jsonl', 'start.json'):
-                plan['inputs'][str(directory/name)] = _bind(directory/name)
     need(0 <= plan['arm_s'] <= plan['minimum_s'], 'invalid phase bounds')
     revalidate(plan)
     return json.loads(json.dumps(plan, allow_nan=False)), fixtures
@@ -166,6 +173,8 @@ def main():
                       help='published input fingerprint for an offline retry-route replay')
     parser.add_argument('--stability-parent', metavar='SHA256',
                         help='bind the one stability window to the published remainder fingerprint')
+    parser.add_argument('--policy-parent', metavar='SHA256',
+                        help='bind a policy bracket to the last completed single-window journal')
     parser.add_argument('--issue', type=int)
     parser.add_argument('--track', choices=(*MODULES, 'combined', 'retry-route'))
     parser.add_argument('--execute', action='store_true')
@@ -174,9 +183,11 @@ def main():
     gpu_data_root.require_shared_data_root()
     run = Path(args.run)
     need(str(run) == args.run and str(h.D.parent.parent) == os.environ['INFER_DATA_DIR'], 'non-canonical root or run')
-    need((args.track == policy.STUDY) == (args.stability_parent is not None) and
-         (args.track != policy.STUDY or (args.after_paging and args.stability_parent)),
-         'stability requires both ledger fingerprints')
+    policy_trial = args.track in policy.POLICY_CAPS
+    chained = args.track == policy.STUDY or policy_trial
+    need(chained == (args.stability_parent is not None) and
+         (not chained or (args.after_paging and args.stability_parent)) and
+         policy_trial == (args.policy_parent is not None), 'wrong campaign ledger fingerprints')
     if args.init:
         need(args.issue is None and args.track is None and not args.execute, '--init takes only a campaign directory')
         with policy.locked(run, h.D, h.rt.boot_id(), init=True):
@@ -219,8 +230,11 @@ def main():
         combined.review(run, directory, args.issue, code, after_paging=args.after_paging)
         return
     with policy.locked(directory, h.D, h.rt.boot_id(), after_paging=args.after_paging) as ledger:
-        if args.track == policy.STUDY:
+        history = ()
+        if chained:
             policy.stability_ledger(ledger, args.stability_parent)
+        if policy_trial:
+            history = policy.policy_ledger(ledger, args.track, args.policy_parent)
         need(args.issue not in ledger.issues and args.track not in ledger.tracks, 'issue or track consumed')
         name = 'deep256_campaign_'+MODULES[args.track]
         module = h.R/(name+'.py')
@@ -232,9 +246,11 @@ def main():
             policy.owned(path, mode=0o400)
         else:
             need(not path.exists(), 'run already frozen')
-        plan, fixtures = freeze(run, args.issue, args.track, directory, handler, after_paging=args.after_paging)
-        if args.track == policy.STUDY:
-            need(plan['spec']['parent'] == args.stability_parent, 'stability parent changed during freeze')
+        plan, fixtures = freeze(run, args.issue, args.track, directory, handler,
+                                after_paging=args.after_paging, history=history)
+        if chained:
+            parent = args.policy_parent if policy_trial else args.stability_parent
+            need(plan['spec']['parent'] == parent, 'journal changed during freeze')
         if not args.execute:
             save(path, plan)
             print('Frozen:', policy.digest(plan))

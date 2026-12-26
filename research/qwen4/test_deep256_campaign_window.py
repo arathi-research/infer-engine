@@ -213,10 +213,14 @@ class Handoff(unittest.TestCase):
         lease = self.mock(driver.policy, 'locked')
         self.mock(driver.os, 'umask')
         for args in (['mtp-stability'], ['mtp-stability', '--stability-parent', 'a'*64],
-                     ['mtp-stability', '--after-paging', 'b'*64], ['duo', '--stability-parent', 'c'*64]):
+                     ['mtp-stability', '--after-paging', 'b'*64], ['duo', '--stability-parent', 'c'*64],
+                     ['draft-costs', '--after-paging', 'b'*64, '--stability-parent', 'c'*64],
+                     ['draft-costs', '--policy-parent', 'a'*64, '--stability-parent', 'c'*64],
+                     ['draft-costs', '--policy-parent', 'a'*64, '--after-paging', 'b'*64],
+                     ['mtp-stability', '--policy-parent', 'a'*64, '--after-paging', 'b'*64, '--stability-parent', 'c'*64]):
             with self.subTest(args=args), patch.object(sys, 'argv', ['driver', str(run), '--issue', '29',
                                                                      '--execute', '--track', *args]):
-                with self.assertRaisesRegex(h.Blocked, 'both ledger fingerprints'):
+                with self.assertRaisesRegex(h.Blocked, 'wrong campaign ledger fingerprints'):
                     driver.main()
         lease.assert_not_called()
         self.assertEqual(list(run.iterdir()), [])

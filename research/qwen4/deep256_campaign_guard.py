@@ -16,9 +16,12 @@ TOTAL, RESERVE, LIFETIME = 5400, 180, 86400
 # Do not alter the cap map sealed into the original campaign's init row.
 STUDY = 'mtp-stability'
 STUDY_CAP = 900
+POLICY_CAPS = {'draft-costs': 900}
 
 
 def limit(track):
+    if track in POLICY_CAPS:
+        return POLICY_CAPS[track]
     return STUDY_CAP if track == STUDY else CAPS[track]
 
 
@@ -104,7 +107,7 @@ class Ledger:
     def _append(self, event, at, **fields):
         row = dict(event=event, at=at, boot=self.boot, prev=self.prev, **fields)
         # An unsafe finish must remain durable even though it prohibits replay.
-        first = event == 'reserve' and row['track'] == STUDY
+        first = event == 'reserve' and (row['track'] == STUDY or row['track'] in POLICY_CAPS)
         if event == 'reserve':
             self._apply(row)
         if first:
@@ -198,17 +201,38 @@ def stability_ledger(ledger, parent):
     require(prior.name == 'remainder.jsonl' and hashlib.sha256(prior.read_bytes()).hexdigest() == parent and
             ledger.tracks == {'cuda-down', 'avx-prefetch', 'effort', 'mixed-prefix', 'cpu-overlap', 'duo'},
             'unmatched stability predecessor')
-    path = prior.with_name(STUDY+'.jsonl')
+    _single_window(ledger, STUDY)
+
+
+def _single_window(ledger, track):
+    path = ledger.path.with_name(track+'.jsonl')
     witness = path.with_suffix('.json')
     ledger.path = path
-    ledger.caps = {STUDY: STUDY_CAP}
+    ledger.caps = {track: limit(track)}
     if any(p.exists() or p.is_symlink() for p in (path, witness)):
         owned(witness, mode=0o400)
         owned(path, mode=0o600)
         rows = [json.loads(line) for line in path.read_bytes().splitlines()]
         require(rows and rows[0] == json.loads(witness.read_bytes()) and rows[0]['event'] == 'reserve',
-                'changed stability reservation')
+                'changed single-window reservation')
         ledger._replay(rows)
+
+
+def policy_ledger(ledger, track, parent):
+    """Continue the locked single-boot chain, never issuing a second attempt."""
+    require(ledger.path.name == STUDY+'.jsonl' and STUDY in ledger.tracks and track in POLICY_CAPS,
+            'missing stability handback or unknown policy')
+    history = [STUDY]
+    for name in POLICY_CAPS:
+        if name == track:
+            require(hashlib.sha256(ledger.path.read_bytes()).hexdigest() == parent,
+                    'changed policy predecessor')
+            _single_window(ledger, name)
+        elif any(os.path.lexists(ledger.path.with_name(name+ext)) for ext in ('.json', '.jsonl')):
+            require(ledger.path.stem != track, 'later policy already reserved')
+            _single_window(ledger, name)
+            history.append(name)
+    return tuple(history)
 
 
 @contextmanager
