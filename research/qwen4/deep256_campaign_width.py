@@ -149,26 +149,31 @@ def _diagnostic_inputs(profile, fixtures):
     return rows
 
 
-def diagnostic(profile, chat, budget, slots, abort, fixtures):
+def diagnostic(profile, chat, budget, slots, abort, fixtures, *, emit=None):
     inputs = _diagnostic_inputs(profile, fixtures)
     bodies, expected = zip(*inputs, strict=True)
     budget()
     rows, lives, observation = _parallel(bodies, chat, abort, lambda: slots(wait_busy=True))
     start, end, slot_rows = observation
-    _need(start < end and profile.slots(slot_rows) == list(range(profile.width)), 'missing busy slot evidence')
+    busy = profile.slots(slot_rows)
     common_start = max(v[0] for v in lives)
     common_end = min(v[1] for v in lives)
-    _need(common_start <= start < end <= common_end, 'slot observation outside concurrent requests')
+    inside = common_start <= start < end <= common_end
+    if emit is not None:
+        emit(dict(event='occupancy', busy=busy, inside=inside, observation_s=end-start,
+                  overlap_s=max(0., common_end-common_start)))
+    _need(start < end and busy == list(range(profile.width)), 'missing busy slot evidence')
+    _need(inside, 'slot observation outside concurrent requests')
     for body, row, answer in zip(bodies, rows, expected, strict=True):
         c.validate(row, body, fixtures, profile=profile)
         _need(row['content'].strip() == answer, 'cross-slot archive mismatch')
-    return dict(overlap_s=common_end-common_start, observation_s=end-start, busy=profile.slots(slot_rows),
+    return dict(overlap_s=common_end-common_start, observation_s=end-start, busy=busy,
                 slots=profile.width, passed=True)
 
 
 def measure(profile, parallel, chat, budget, emit, slots, abort, fixtures):
     c.warm(chat, fixtures, emit, profile=profile)
-    diagnostic_result = diagnostic(profile, chat, budget, slots, abort, fixtures)
+    diagnostic_result = diagnostic(profile, chat, budget, slots, abort, fixtures, emit=emit)
     tasks = {t.name: t for t in c.tasks()}
     cases, tools, waves = [], [], []
     panel_start = time.monotonic()
@@ -195,15 +200,20 @@ def measure(profile, parallel, chat, budget, emit, slots, abort, fixtures):
         _need(joined < cutoff, 'stream consumed wave grading reserve')
         _need(len(rows) == len(names) == len(lives) and all(release <= a < b <= joined for a, b in lives),
               'missing wave output or invalid lifetime')
-        for n, body, row, life in zip(names, bodies, rows, lives, strict=True):
-            render = c.validate(row, body, fixtures, profile=profile)
+        for index, (n, body, row, life) in enumerate(zip(names, bodies, rows, lives, strict=True)):
+            try:
+                render = c.validate(row, body, fixtures, profile=profile)
+            except p.Invalid:
+                for j in range(index, len(rows)):
+                    emit(c.unscored(names[j], rows[j], rejected=j == index))
+                raise
             item = c.sample(n, body, row, render, queue_s=life[0]-release)
             item['service_s'] = row['wall_s']
             if n in tasks:
                 _need(budget() > reserve, 'late grader admission')
                 verdict = c.grade(tasks[n], row['content'])
                 reserve -= c.checks(tasks[n])*CHECK_SECONDS
-                item.update(verified=verdict['verified'], code=verdict['code'], holdout=verdict['holdout'],
+                item.update(primary=verdict['ok'], verified=verdict['verified'], code=verdict['code'], holdout=verdict['holdout'],
                             verdict_s=time.monotonic()-release)
                 cases.append(item)
             else:
@@ -250,6 +260,17 @@ def decide(arms):
     fixed = [a['wall_s']-sum(w['elapsed_s'] for w in a['waves']) for a in arms]
     _need(all(math.isfinite(x) and x >= 0 for x in fixed), 'unaccounted panel time')
     result = c.compare(arms, batches=batches, fixed=fixed, lossless=False, width=True)
+    checks = [c.checks(task) for task in c.tasks()]
+    for arm in arms:
+        for case, count in zip(arm['cases'], checks, strict=True):
+            primary, held = case['primary'], case['holdout']
+            _need(type(primary) is bool and (type(held) is bool if count == 2 else held is None)
+                  and case['verified'] == (primary and held is not False) == (case['code'] == 'pass'),
+                  'missing or inconsistent width verdict')
+    if any((a['primary'], a['holdout'], a['code']) != (z['primary'], z['holdout'], z['code'])
+           for a, z in zip(arms[0]['cases'], arms[2]['cases'], strict=True)):
+        result['reasons'].append('unstable control verdicts')
+        result['quality'] = result['passed'] = False
     tool_keys = ('name', 'prompt', 'request', 'answer', 'finish', 'n', 'out', 'cached', 'thought')
     signatures = [p.digest([[tool[k] for k in tool_keys] for tool in arm['tools']]) for arm in arms]
     if len(set(signatures)) != 1:

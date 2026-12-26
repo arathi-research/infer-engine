@@ -50,7 +50,7 @@
 | [Public 5 · Failure-only reasoning](epochs/public-5.md) | Low recovered 6/9 vs 1/9 on the first off sweep. Second control drifted and hit the token limit; no policy winner |
 | [Public 6 · Private history isolation](epochs/public-6.md) | Unpinned control missed the first private marker after a correct cold seed. No comparison or attribution to pinning |
 | [Public 7 · Grading overlap](epochs/public-7.md) | Overlapped 1.81 s but verified 12 vs 13 repairs, 0.957× the faster serial rate. Controls drifted; retain serial |
-| [Public 8 · Two 128K agents](epochs/public-8.md) | Installed recipe and two diagnostic renders matched. Actual occupancy and rate unmeasured |
+| [Public 8 · Two 128K agents](epochs/public-8.md) | Both streams overlapped for 1.91 s; the single slot sample showed no busy IDs. No coding rate or occupancy qualification |
 | [Public 9 · Four 128K agents](epochs/public-9.md) | Installed profile matched. The 499 s bound exceeds the 420 s work allowance |
 | [Public 18 · Composition and confirmation](epochs/public-18.md) | No eligible pair among 21. Fourteen long-context inputs fit on paper; no live confirmation |
 

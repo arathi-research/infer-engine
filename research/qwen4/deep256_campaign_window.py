@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import threading
 
@@ -43,6 +44,7 @@ class Monitor(h.Monitor):
         self.sent = set()
         self.changed = threading.Condition(self.lock)
         self.aborted = False
+        self.admissions = None
         self.window.host.interrupt = self.abort
 
     def abort(self):
@@ -95,6 +97,40 @@ class Monitor(h.Monitor):
             self.window.host.interrupt = None
             self.stop()
 
+    def _observe_log(self, data):
+        super()._observe_log(data)
+        if self.admissions is None:
+            return
+        with self.changed:
+            if self.admissions is None:
+                return
+            # The monitor supplies a trailing fragment for split lines.
+            base = self.offset-len(data)
+            for match in re.finditer(rb'(?m)^strata batch: slot ([0-9]+) takes [0-9]+ tokens ', data):
+                slot = int(match[1])
+                if base+match.start() >= self.admission_start and slot < self.profile_id.width:
+                    self.admissions.add(slot)
+            self.changed.notify_all()
+
+    def _wait_admission(self):
+        # GEN can read the entire solo prompt before Strata starts BGEN.
+        # After N-1 fresh copies, the last slot can be reading concurrently.
+        # This only schedules the GET; the native log never proves occupancy.
+        self.admission_start = self.log.stat().st_size
+        self.admissions = set()
+        try:
+            def ready():
+                return (self.aborted or self.sent != self.port or len(self.sent) != self.profile_id.width
+                        or len(self.admissions) >= self.profile_id.width-1)
+
+            observed = self.changed.wait_for(ready, min(5, self.budget()))
+            self.budget()
+            need(not self.aborted, 'cancelled diagnostic')
+            panel.need(observed and self.sent == self.port and len(self.sent) == self.profile_id.width
+                       and len(self.admissions) >= self.profile_id.width-1, 'missed native slot admission')
+        finally:
+            self.admissions = None
+
     def slots(self, key, *, wait_busy=False):
         # One authenticated observation, not repeated polling until a lucky hit.
         profile = self.profile_id
@@ -114,10 +150,7 @@ class Monitor(h.Monitor):
 
                 need(profile.width > 1 and self.changed.wait_for(sent, min(5, self.budget()))
                      and not self.aborted, 'incomplete diagnostic sends')
-                # Give the server one scheduling interval after the last POST.
-                # A finishing or failed client invalidates the observation.
-                lost = self.changed.wait_for(lambda: self.aborted or not sent(), min(.03, self.budget()))
-                need(not lost and self.sent == self.port, 'diagnostic stream ended early')
+                self._wait_admission()
             inventory()
             start = now()
             try:
