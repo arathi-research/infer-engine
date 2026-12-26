@@ -95,7 +95,10 @@ class WidthTests(unittest.TestCase):
             release.set()
             return start, end, rows
         with patch.object(c, 'validate', return_value='render'):
-            result = w.diagnostic(Profile.DUO, chat, lambda: 10, slots, release.set, self)
+            emitted = []
+            result = w.diagnostic(Profile.DUO, chat, lambda: 10, slots, release.set, self, emit=emitted.append)
+        self.assertTrue(emitted[0]['inside'])
+        self.assertEqual(emitted[0]['busy'], [0, 1])
         self.assertEqual(result['slots'], 2)
         self.assertGreater(result['overlap_s'], 0)
 
@@ -131,6 +134,19 @@ class WidthTests(unittest.TestCase):
             self.assertEqual(seen, [180., 180.])
             grader.assert_not_called()
 
+    def test_unscored_sibling_is_not_lost_when_first_stream_is_truncated(self):
+        def chat(body, *, deadline):
+            return dict(content='private output', reasoning='private thought', completion_tokens=768,
+                        finish='length', stream_lifetime=(time.monotonic(), time.monotonic()))
+        events = []
+        with (patch.object(c, 'warm'), patch.object(w, 'diagnostic'), patch.object(c, 'grade') as grader,
+              patch.object(c, 'validate', side_effect=w.p.Invalid('truncated')),
+              self.assertRaisesRegex(w.p.Invalid, 'truncated')):
+            w.measure(Profile.DUO, False, chat, lambda: 10000, events.append, None, None, None)
+        grader.assert_not_called()
+        self.assertEqual(events, [dict(name=name, event=event, completion_tokens=768, finish='length')
+                                  for name, event in zip(w.groups(2)[0], ('invalid_output', 'ungraded_sibling'))])
+
     def test_serial_measure_grades_in_order_and_charges_tools(self):
         emitted = []
         def chat(body, *, deadline):
@@ -139,7 +155,7 @@ class WidthTests(unittest.TestCase):
             return dict(name=name, queue_s=queue_s)
         with (patch.object(c, 'warm'), patch.object(w, 'diagnostic', return_value=dict(passed=True)),
               patch.object(c, 'validate', return_value='digest'), patch.object(c, 'sample', side_effect=sample),
-              patch.object(c, 'grade', return_value=dict(verified=True, code='pass', holdout=None))):
+              patch.object(c, 'grade', return_value=dict(ok=True, verified=True, code='pass', holdout=None))):
             result = w.measure(Profile.DUO, False, chat, lambda: 10000, emitted.append, None, None, None)
         self.assertEqual([x['name'] for x in result['cases']], [t.name for t in c.tasks()])
         self.assertEqual([x['name'] for x in result['tools']], ['tool0', 'tool1'])
@@ -151,7 +167,8 @@ class WidthTests(unittest.TestCase):
         import copy
         names = [t.name for t in c.tasks()]
         def arm(parallel):
-            cases = [dict(name=n, verified=True, answer=n, service_s=.2) for n in names]
+            cases = [dict(name=t.name, primary=True, holdout=True if c.checks(t) == 2 else None,
+                          code='pass', verified=True, answer=t.name, service_s=.2) for t in c.tasks()]
             waves = [dict(names=g, elapsed_s=1., release_s=i, overlap_s=.1 if parallel else 0.,
                           streams=[[0, .5], [.4 if parallel else .5, .9]],
                           solved=sum(n in names for n in g)) for i, g in enumerate(w.groups(2))]
@@ -177,6 +194,20 @@ class WidthTests(unittest.TestCase):
             bad = copy.deepcopy(arms)
             bad[1]['tools'][1]['answer'] = 'different'
             self.assertIn('tool negative control drift', w.decide(bad)['reasons'])
+        drift = copy.deepcopy(arms)
+        i = next(i for i, t in enumerate(c.tasks()) if c.checks(t) == 2)
+        for arm in (drift[0], drift[2]):
+            arm['cases'][i].update(verified=False, holdout=False, code='holdout')
+            next(wave for wave in arm['waves'] if names[i] in wave['names'])['solved'] -= 1
+        drift[2]['cases'][i].update(primary=False, code='mismatch')
+        with patch.object(c, 'compare', return_value=dict(passed=True, quality=True, reasons=[])):
+            result = w.decide(drift)
+            self.assertIn('unstable control verdicts', result['reasons'])
+            self.assertFalse(result['quality'] or result['passed'])
+        drift[2]['cases'][i]['holdout'] = None
+        with patch.object(c, 'compare', return_value=dict(passed=True, reasons=[])):
+            with self.assertRaisesRegex(w.p.Invalid, 'inconsistent width verdict'):
+                w.decide(drift)
 
 
 if __name__ == '__main__':

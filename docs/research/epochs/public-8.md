@@ -1,5 +1,11 @@
 # Public epoch 8 · Two 128K coding slots
 
+## First live comparison
+
+[Reviewed remainder](https://github.com/arathi-research/infer-engine/pull/21). Compare serial / concurrent / serial on three fresh workers with the identical two-slot recipe. Each arm requires an authenticated busy-slot observation and two correct keyed answers before timing 12 fixed pairs. Compare verified repairs/hour against the faster control with 10,000 paired whole-wave draws, including checks and both tools. Require at least 5% gain beyond drift, lower bound above one, no lost solves, matching control verdicts and at most 3% p95 verdict regression. Keep the 379 s minimum, 420 s work allowance and 180 s recovery reserve. A short-panel pass cannot establish 128K retrieval or sustained concurrency.
+
+## Original offline screen
+
 **Blocked, offline evidence only.** [Issue #8](https://github.com/arathi-research/infer-engine/issues/8) · [reviewed source](https://github.com/arathi-research/infer-engine/commit/6eeebf2c5c84dd07379d42a072105f852f81edca). The [device safety stop](public-4.md) prevents another live reservation. The original ledger was not reset. No model invocation, interruption or deployment in this epoch.
 
 Both the installed and public pickers produced the same complete private two-slot recipe. Preflight found the expected staged Q4_0 directory, distinct from the solo draft. All four files were hashed. The closed command mapping selects `--batch 2`, 131,072 tokens per slot, K8V4 with 16,384 resident KV, batch MTP4, minimum p 0.5, 13 pool workers, automatic prefix handling and 2,048 MiB reserve. No fusion override. The binary supports the 1,024-token conversation-cache threshold. Eight parked entries share 12 GiB; they are not eight active slots.
