@@ -270,12 +270,69 @@ class Handoff(unittest.TestCase):
         mon.changed = threading.Condition(mon.lock)
         mon.current, mon.sent, mon.port = {}, set(), None
         mon.aborted = False
+        mon.admissions = None
         mon.profile_id = window.Profile.DUO
         mon.budget = lambda: 5
         return mon
 
+    def test_admission_wait_ignores_stale_partial_and_duplicate_slot_messages(self):
+        mon = self.monitor()
+        mon.profile_id = window.Profile.QUAD
+        mon.log = self.work/'engine.log'
+        mon.sent = {45001, 45002, 45003, 45004}
+        mon.port = frozenset(mon.sent)
+        old = b'strata batch: slot 0 takes 2070 tokens (copied in 1.0 ms)\n'
+        mon.log.write_bytes(old)
+        first = b'strata batch: slot 1 takes 2071 tokens (copied in 1.1 ms)\n'
+        second = b'strata batch: slot 2 takes 2070 tokens (copied in 1.2 ms)\n'
+        third = b'strata batch: slot 3 takes 2070 tokens (copied in 1.3 ms)\n'
+        chunks = iter((old+first+first+second[:15], second, third))
+        mon.offset = 0
+
+        def next_chunk(timeout):
+            data = next(chunks)
+            mon.offset += len(data) - (15 if data == second else 0)
+            mon.changed.release()
+            try:
+                mon._observe_log(data)
+            finally:
+                mon.changed.acquire()
+            return True
+
+        with mon.changed, patch.object(mon.changed, 'wait', side_effect=next_chunk) as tick:
+            mon._wait_admission()
+        self.assertEqual(tick.call_count, 3)
+        self.assertIsNone(mon.admissions)
+
+    def test_expired_admission_cannot_sample_or_credit_an_idle_wave(self):
+        mon = self.monitor()
+        mon.log = self.work/'engine.log'
+        mon.log.touch()
+        mon.sent = {45001, 45002}
+        mon.port = frozenset(mon.sent)
+        get = self.mock(h, 'request')
+        with patch.object(mon.changed, 'wait_for', side_effect=[True, False]):
+            with self.assertRaisesRegex(window.panel.Invalid, 'missed native'):
+                mon.slots('key', wait_busy=True)
+        get.assert_not_called()
+
     def test_busy_sample_binds_all_sent_ports_through_one_authenticated_get(self):
         mon = self.monitor()
+        mon.log = self.work/'engine.log'
+        mon.log.touch()
+        mon.offset = 0
+
+        def admit(timeout):
+            line = b'strata batch: slot 0 takes 2071 tokens (copied in 2.7 ms)\n'
+            mon.offset += len(line)
+            mon.changed.release()
+            try:
+                mon._observe_log(line)
+            finally:
+                mon.changed.acquire()
+            return True
+
+        self.mock(mon.changed, 'wait', side_effect=admit)
         mon.sent = {45001, 45002}
         mon.port = frozenset(mon.sent)
         lines = [f'ESTAB 0 0 127.0.0.1:8080 127.0.0.1:{port}' for port in mon.sent]

@@ -413,8 +413,11 @@ class Monitor:
                 f.seek(self.offset)
                 data = self.tail+f.read()
                 self.offset = f.tell()
-            need(not guard.FLAGS.search(data), 'native fatal or recovery')
+            self._observe_log(data)
             self.tail = data[-128:]
+
+    def _observe_log(self, data):
+        need(not guard.FLAGS.search(data), 'native fatal or recovery')
 
     def watch(self):
         try:
