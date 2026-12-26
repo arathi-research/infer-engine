@@ -81,12 +81,14 @@ class PlacementTest(unittest.TestCase):
         for i, line in enumerate(lines):
             if 'decode expert cache hit rate' in line and 11 <= i < len(lines) - 2:
                 lines[i] = 'strata serve: decode expert cache hit rate: 100.0% (100 hits / 100 lookups)'
-        with self.assertRaises(Invalid):
+        with self.assertRaisesRegex(Invalid, 'no nonresident writer routes'):
             run(lines, rows)
         lines, rows = panel(True)
         lines = [line.split('; 100 more')[0] for line in lines]
-        with self.assertRaises(Invalid):
+        with self.assertRaisesRegex(Invalid, 'zero GPU offloads across 220 nonresident writer routes'):
             run(lines, rows, True)
+        with self.assertRaisesRegex(Invalid, 'incomplete native request counters'):
+            run(lines[:-1], rows, True)
 
     def test_counter_and_binding_failures(self):
         lines, rows = panel(True)
