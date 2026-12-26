@@ -35,6 +35,32 @@ These must refer to the original matching private artifacts; the existing hash
 and identity checks still apply. Setting paths does not authorize GPU execution
 or replace the exclusive GPU handoff.
 
+### Offline decision replay · public epoch 35
+
+Run from this directory. No model, running worker, GPU, host configuration or
+network access is needed. The command reads evidence and writes a single JSON
+report to stdout. A rejected input exits nonzero without a partial report.
+
+```sh
+python3 -B run_deep256_decision_replay.py campaign "$RUN" \
+  --evidence-sha256 "$REJECTED_WINDOW_SHA256" --journal-sha256 "$JOURNAL_SHA256"
+python3 -B run_deep256_decision_replay.py routes "$DUMP" \
+  --sha256 "$DUMP_SHA256" --windows "$WINDOWS" --source native --fraction 0.15
+```
+
+For `campaign`, use the original private run directory and the two independent
+digests from [public 31](../../docs/research/epochs/public-31.md) or
+[public 32](../../docs/research/epochs/public-32.md). Keep its sibling campaign
+journals in place, including the predecessor. They bind the frozen plan and
+the previous release. This checks recorded work;
+it does not regrade code, infer tokens or turn a rejected run into a valid timing.
+
+For `routes`, use an owned, sealed (0400), complete `STRATA_ROUTE_DUMP` with
+its previously recorded SHA-256 and expected number of 40-layer windows. Set
+`--source synthetic` for fixtures. The report compares planned assignments, not
+actual transfers. It assumes fixed shares, no learned balancing, all layers
+eligible and no helper or peer. See [the decision report](../../docs/research/epochs/public-35.md).
+
 ### Native replay · epoch 31
 
 From `research/qwen4`, run the portable tests (also in CI; the synthetic I/O test uses C++20 `g++` and `libcrypto.so.3`):
