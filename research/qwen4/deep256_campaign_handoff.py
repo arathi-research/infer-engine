@@ -42,9 +42,14 @@ def _successful_exit(plan, reservation, finish):
             'no evidence of clean CUDA exit before the stop')
 
 
-def predecessor(directory):
+def predecessor(directory, *, history=()):
     """Called under locked() after replay. Follow only the reserved plan hashes."""
     review, *rows = [json.loads(line) for line in (directory/'remainder.jsonl').read_text().splitlines()]
+    for name in history:
+        reservation, finish = _Evidence(directory).rows(name+'.jsonl')
+        require(reservation['track'] == finish['track'] == name and finish['restored'] is True and
+                finish['outcome'] in ('completed', 'rejected'), 'invalid policy handback')
+        rows.extend((reservation, finish))
     owner = _Evidence(directory.parent/review['run']).sealed('comparison/restored.json')
     for reservation in rows[::2]:
         issue = reservation['issue']

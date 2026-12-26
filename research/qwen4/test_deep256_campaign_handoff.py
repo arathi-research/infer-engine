@@ -101,6 +101,30 @@ class Handoff(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'generation drift'):
             handoff.predecessor(self.directory)
 
+    def test_policy_must_follow_verified_stability_generation_not_the_old_remainder(self):
+        previous = self.load('restored.json')
+        current = self.owner('stock.service', 10)
+        next_run = self.directory.parent/'public-31-abcde123'
+        next_run.mkdir(mode=0o700)
+        self.work = next_run/'comparison'
+        self.work.mkdir(mode=0o700)
+        plan = dict(issue=31, track='mtp-stability', campaign=str(self.directory), run=str(next_run))
+        self.save('../plan.json', plan)
+        self.save('before.json', previous)
+        self.save('restored.json', current)
+        self.save('verified.json', dict(owner=current, idle=True, restarted=True))
+        (self.directory/'remainder.jsonl').write_text(json.dumps(dict(boot=self.boot, run=self.run.name))+'\n')
+        journal = self.directory/'mtp-stability.jsonl'
+        rows = [dict(issue=31, track=plan['track'], plan=digest(plan)),
+                dict(track=plan['track'], outcome='rejected', restored=True)]
+        journal.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+        journal.chmod(0o600)
+        self.assertEqual(handoff.predecessor(self.directory), previous)
+        self.assertEqual(handoff.predecessor(self.directory, history=(plan['track'],)), current)
+        self.save('verified.json', dict(owner=previous, idle=True, restarted=True))
+        with self.assertRaisesRegex(RuntimeError, 'unverified'):
+            handoff.predecessor(self.directory, history=(plan['track'],))
+
     def save(self, name, value):
         path = self.work / name
         if path.exists():

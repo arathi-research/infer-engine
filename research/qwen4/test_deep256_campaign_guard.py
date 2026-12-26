@@ -240,6 +240,56 @@ class Private(unittest.TestCase):
                 ledger.reserve(29, g.STUDY, 'e'*64)
             self.assertFalse(ledger.path.exists())
 
+    def stability_return(self):
+        stop, prior = self.reviewed_roster()
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            ledger.reserve(29, g.STUDY, 'e'*64)
+            self.clock.return_value += 250
+            ledger.finish(True, 'rejected')
+            return stop, prior, hashlib.sha256(ledger.path.read_bytes()).hexdigest()
+
+    def test_policy_requires_retained_stock_charge_and_single_use_witness(self):
+        stop, prior, parent = self.stability_return()
+        with self.lock(after_paging=stop) as ledger:
+            with self.assertRaises(RuntimeError):
+                g.policy_ledger(ledger, 'draft-costs', parent)
+            g.stability_ledger(ledger, prior)
+            with self.assertRaisesRegex(RuntimeError, 'predecessor'):
+                g.policy_ledger(ledger, 'draft-costs', 'f'*64)
+            history = g.policy_ledger(ledger, 'draft-costs', parent)
+            self.assertEqual(history, (g.STUDY,))
+            self.assertAlmostEqual(ledger.used, 400.34)
+            with self.assertRaisesRegex(RuntimeError, 'repeated'):
+                ledger.reserve(29, 'draft-costs', 'a'*64)
+            ledger.reserve(31, 'draft-costs', 'a'*64)
+            self.clock.return_value += 210
+            ledger.finish(True, 'completed')
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, 'draft-costs', parent)
+            self.assertAlmostEqual(ledger.used, 610.34)
+            with self.assertRaisesRegex(RuntimeError, 'repeated'):
+                ledger.reserve(32, 'draft-costs', 'a'*64)
+            ledger.path.unlink()
+        with self.assertRaises(FileNotFoundError), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, 'draft-costs', parent)
+
+    def test_policy_never_outlives_the_original_lease_or_replaces_a_missing_study(self):
+        stop, prior = self.reviewed_roster()
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            with self.assertRaisesRegex(RuntimeError, 'missing stability'):
+                g.policy_ledger(ledger, 'draft-costs', prior)
+            ledger.reserve(29, g.STUDY, 'b'*64)
+            ledger.finish(True, 'completed')
+            g.policy_ledger(ledger, 'draft-costs', hashlib.sha256(ledger.path.read_bytes()).hexdigest())
+            self.clock.return_value = ledger.start + g.LIFETIME - 899
+            with self.assertRaisesRegex(RuntimeError, 'exhausted'):
+                ledger.reserve(31, 'draft-costs', 'e'*64)
+            self.assertFalse(ledger.path.exists())
+
     def test_second_stop_cannot_be_reviewed_away(self):
         sha = self.stopped()
         with self.lock(after_paging=sha, review=self.run) as ledger:
