@@ -47,6 +47,7 @@
 | [67 · Single-slot 256K and combined Nano profiles](epochs/67.md) | Both retrieved three keys at 260K+ tokens. Nano n-grams + 11 GiB solved 14/16 on first pass versus 11–12 for Qwen4. Retain Qwen4 for speed |
 | [Public 3 · CPU expert prefetch](epochs/public-3.md) | Disabling lookahead made grouped work 3.74% slower. Retain default prefetch |
 | [Public 4 · SM86 grouped Q4_K](epochs/public-4.md) | Full-phase parity passed. Two host page-ins after probe exit blocked timing and stopped the GPU queue |
+| [Public 5 · Failure-only reasoning](epochs/public-5.md) | 166 low/off prompt pairs rendered. Live quality and speed blocked by the device stop |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
