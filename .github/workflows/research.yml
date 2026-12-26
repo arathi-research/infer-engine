@@ -47,6 +47,7 @@ jobs:
           test_deep256_campaign_width
           test_deep256_campaign_combined
           test_deep256_replay_fixture test_deep256_replay
+          test_deep256_replay_drafts test_deep256_replay_routes test_deep256_decision_replay
           test_deep256_worker test_deep256_worker_state test_deep256_worker_io
 
   epoch:

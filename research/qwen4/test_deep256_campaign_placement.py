@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from deep256_campaign_placement import audit
+from deep256_campaign_placement import audit, observe
 from deep256_panel import Invalid
 
 
@@ -89,6 +89,27 @@ class PlacementTest(unittest.TestCase):
             run(lines, rows, True)
         with self.assertRaisesRegex(Invalid, 'incomplete native request counters'):
             run(lines[:-1], rows, True)
+
+    def test_replay_preserves_zero_exposure_without_qualifying_a_live_arm(self):
+        lines, rows = panel(True)
+        log = '\n'.join(line.split('; 100 more')[0] for line in lines)
+        result = observe(log, rows, gpu_misses=True, routes_per_row=20)
+        self.assertEqual((result['misses'], result['pool_misses'], result['offloaded']), (220, 220, 0))
+        with self.assertRaisesRegex(Invalid, 'zero GPU offloads'):
+            audit(log, rows, gpu_misses=True)
+
+    def test_route_check_accounts_for_bypass_and_rejects_compensating_writer_errors(self):
+        lines, rows = panel(True)
+        observe('\n'.join(lines), rows, gpu_misses=True, routes_per_row=40)
+        # Keep the sum unchanged while moving one routed entry between two writers.
+        writers = [i for i, line in enumerate(lines) if 'decode expert cache hit rate' in line][1:-1]
+        for i, off, pct in zip(writers[:2], (99, 101), ('49.7', '50.2')):
+            lines[i] = lines[i].replace('100 more', f'{off} more').replace(
+                '50.0% of all 200', f'{pct}% of all {off + 100}')
+        moved = '\n'.join(lines)
+        self.assertEqual(observe(moved, rows, gpu_misses=True)['offloaded'], 2200)
+        with self.assertRaisesRegex(Invalid, 'verified rows'):
+            observe(moved, rows, gpu_misses=True, routes_per_row=40)
 
     def test_counter_and_binding_failures(self):
         lines, rows = panel(True)

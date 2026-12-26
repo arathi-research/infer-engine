@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""CPU-only replay of recorded decisions. Never starts a worker or executes recorded code."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+import deep256_campaign as campaign
+import deep256_campaign_exposure as exposure
+import deep256_campaign_guard as guard
+import deep256_campaign_pairs as pairs
+import deep256_campaign_placement as placement
+import deep256_campaign_policy as policy
+from deep256_campaign_remainder import ARM_FILES
+import deep256_panel as panel
+from deep256_panel import Invalid, need
+import deep256_replay_drafts as drafts
+import deep256_replay_routes as routes
+import deep256_traces as traces
+
+
+_SHA = re.compile('[0-9a-f]{64}')
+
+
+def _read(path):
+    mode = 0o400 if path.suffix == '.json' else 0o600
+    size = guard.owned(path, mode=mode).st_size
+    need(0 < size <= 4 << 20, 'empty or oversized receipt')
+    with path.open('rb') as stream:
+        raw = stream.read(size + 1)
+    need(len(raw) == size and (mode == 0o400 or raw.endswith(b'\n')), 'partial receipt')
+    return raw
+
+
+def _rows(data):
+    return [panel._json(line) for line in data.splitlines()]
+
+
+def _absent(path):
+    need(not path.is_symlink() and not path.exists(), 'unexpected decision or private residue')
+
+
+def _snapshot(folder, probe):
+    """Digest exactly the bytes interpreted below, in the published rejected-window format."""
+    guard.owned(folder, mode=0o700, directory=True)
+    for name in ('private.json', 'spec.tmp'):
+        _absent(folder / name)
+    if not probe:
+        _absent(folder / 'schedule.json')
+    files = (*ARM_FILES, 'engine.log', 'resources.jsonl')
+    if probe:
+        files += ('schedule.json',)
+    hashes, data = {}, {}
+    for name in files:
+        raw = _read(folder / name)
+        hashes[name] = hashlib.sha256(raw).hexdigest()
+        if name.endswith('.json'):
+            data[name] = panel._json(raw)
+        elif name == 'engine.log':
+            data[name] = raw.decode()
+        elif name in ('cases.jsonl', 'release.jsonl'):
+            data[name] = _rows(raw)
+    return hashes, data
+
+
+def _archive(run, evidence, journal):
+    need(_SHA.fullmatch(evidence) and _SHA.fullmatch(journal), 'invalid evidence digest')
+    guard.owned(run, mode=0o700, directory=True)
+    plan = panel._json(_read(run / 'plan.json'))
+    issue, track = plan['issue'], plan['track']
+    guard.private(run, run.parent, issue)
+    directory = Path(plan['campaign'])
+    guard.private(directory, run.parent)
+    need(track in guard.POLICY_CAPS and plan['run'] == str(run), 'wrong policy run')
+    raw = _read(directory / (track + '.jsonl'))
+    need(hashlib.sha256(raw).hexdigest() == journal, 'different campaign journal')
+    start, finish = _rows(raw)
+    need(start['event'] == 'reserve' and finish['event'] == 'finish' and
+         start['track'] == finish['track'] == track and start['issue'] == finish['issue'] == issue and
+         start['boot'] == finish['boot'] and start['plan'] == guard.digest(plan) and
+         finish['prev'] == guard.digest(start) and finish['restored'] is True and
+         finish['outcome'] == 'rejected', 'unbound or unfinished policy archive')
+    # freeze() adds the last released journal to the portable recipe. Bind
+    # that actual file and the hash chain without opening a new ledger.
+    parent = guard.STUDY if track == 'draft-costs' else 'draft-costs'
+    previous = _read(directory / (parent + '.jsonl'))
+    _, handback = _rows(previous)
+    need(handback['event'] == 'finish' and handback['track'] == parent and handback['restored'] is True and
+         start['prev'] == guard.digest(handback) and start['boot'] == handback['boot'] and
+         start['at'] >= handback['at'], 'different campaign predecessor')
+    _absent(run / 'decision.json')
+    work = run / 'comparison'
+    guard.owned(work, mode=0o700, directory=True)
+    paging = panel._json(_read(work / 'paging.json'))
+    expected = policy.prepare(plan['cfg'], run, track)
+    expected['parent'] = hashlib.sha256(previous).hexdigest()
+    need(plan['profile'] == 'SOLO' and plan['seed'] == 173 and plan['trial'] == plan['cfg'] and
+         plan['argv'] == plan['stock_argv'] == expected['command'] and plan['spec'] == expected,
+         'policy settings or predecessor changed')
+    order = plan['spec']['order']
+    found = {path.name for path in work.iterdir() if path.is_dir()}
+    # The placement trial stopped after B1. Never invent absent arms. Scheduling
+    # requires both entire diagnostic traces, after the four measured arms.
+    need(found == set(order[:len(found)]) and len(found) >= 2 and
+         (track != 'draft-costs' or len(found) == len(order)), 'incomplete policy pair')
+    arms = {label: _snapshot(work / label, label in policy.PROBES) for label in order[:len(found)]}
+    receipts = [hashes for hashes, _ in arms.values()]
+    need(guard.digest([start, finish, paging, receipts]) == evidence, 'different rejected-window evidence')
+    return plan, arms
+
+
+def _manifest(bindings):
+    names = ['warm', *(t.name for t in campaign.tasks()), 'tool0', 'tool1']
+    need([b['name'] for b in bindings] == names and len({b['request'] for b in bindings}) == len(names),
+         'unmatched coding roster')
+    for i, b in enumerate(bindings):
+        need(_SHA.fullmatch(b['request']) and _SHA.fullmatch(b['render']) and type(b['n']) is int and
+             b['cap'] == (32 if i == 0 else 768 if i <= 22 else 192) and
+             0 < b['n'] <= panel.CONTEXT - b['cap'], 'invalid request binding')
+
+
+def _worker(plan, label, data, hashes, baseline):
+    effective, result, saved = (data[key] for key in ('effective.json', 'result.json', 'panel.json'))
+    release = data['release.jsonl']
+    need(traces.drained(release) and release[0]['owner'] == data['owner.json'] and
+         result['safety'] == data['safety.json'] and not result['safety']['error'], 'unreleased arm')
+    need(effective == data['end.json'] and effective['cmd'] == plan['spec']['command'] and
+         effective['sha256'] == plan['binary'] and effective['env'] == baseline | plan['spec']['env'][label],
+         'worker policy mismatch')
+    need(result['panel'] == guard.digest(saved) and result['cases'] == hashes['cases.jsonl'],
+         'unbound panel or request journal')
+    rows = saved['probe'] if label in policy.PROBES else [saved['warm'], *saved['cases'], saved['tool']]
+    records = data['cases.jsonl']
+    need(all(a['at'] < b['at'] for a, b in zip(records, records[1:])) and
+         [{k: v for k, v in r.items() if k != 'at'} for r in records] == rows,
+         'different or out-of-order request journal')
+    return rows
+
+
+def _probe(rows, bindings, log):
+    # Native tracing stops at the tool header. Check its output and the ninth
+    # (flush) request against the request log, not against an imaginary trace.
+    for row, i, (counts, _) in zip(rows, policy.DIAGNOSTIC, exposure._summaries(log), strict=True):
+        b = bindings[i]
+        pairs._aux(row, b, 'tool' if i == 23 else b['name'], 'tool_calls' if i == 23 else 'stop')
+        native = row['native']
+        need(counts == (row['n'], 0, row['n'], row['out'], native.get('draft_n_accepted', 0),
+                        native.get('draft_n', 0)), 'different native trace work')
+    return rows[:-1]
+
+
+def _writers(rows, bindings, log, hybrid):
+    pairs._aux(rows[0], bindings[0], 'warm', 'stop')
+    pairs._aux(rows[-1], bindings[23], 'tool', 'tool_calls')
+    cases = [pairs._case(r, b, i, False) for i, (r, b) in
+             enumerate(zip(rows[1:-1], bindings[1:23], strict=True))]
+    exposure.audit('S', log, rows)
+    fanout = routes.LAYERS * routes.TOP_K
+    observed = placement.observe(log, rows, gpu_misses=hybrid, routes_per_row=fanout)
+    total = observed['lookups'] + observed['offloaded']
+    return dict(writers=len(cases), verified=sum(c['verified'] for c in cases),
+                generated=sum(c['generated'] for c in cases), verification_rows=total // fanout,
+                routes=total, hits=observed['hits'], nonresident=observed['misses'],
+                pool=observed['pool_misses'], offloaded=observed['offloaded'],
+                logged_fractions=observed['fractions'])
+
+
+def replay_campaign(run, evidence, journal):
+    """Authenticate a closed campaign; output counts only, never a new verdict."""
+    plan, arms = _archive(run, evidence, journal)
+    bindings = plan['cases']
+    _manifest(bindings)
+    baseline = arms['A1'][1]['effective.json']['env']
+    need(baseline.get('STRATA_ROUTE_TAIL_SKIP') == '0' and not
+         {'STRATA_SPEC_FIXED', 'STRATA_SPEC_TRACE', 'STRATA_VERIFY_DEVICE_HITS'} & baseline.keys(),
+         'confounded control policy')
+    need(len({a['owner.json']['invocation'] for _, a in arms.values()}) == len(arms), 'reused worker')
+    panels, schedules, probes = {}, [], []
+    for label, (hashes, data) in arms.items():
+        rows = _worker(plan, label, data, hashes, baseline)
+        if label in policy.PROBES:
+            schedules.append(data['schedule.json'])
+            probes.append(_probe(rows, bindings, data['engine.log']))
+        else:
+            hybrid = plan['track'] == 'expert-placement' and label.startswith('B')
+            panels[label] = _writers(rows, bindings, data['engine.log'], hybrid)
+    result = dict(kind=plan['track'], issue=plan['issue'], plan_sha256=guard.digest(plan),
+                  journal_sha256=journal, evidence_sha256=evidence, original_outcome='rejected',
+                  panels=panels, layer_routes_available=False)
+    if probes:
+        result['drafts'] = drafts.replay(*schedules, receipts=probes)
+        result['drafts']['matching_answers'] = sum(a['answer'] == b['answer'] for a, b in
+                                                   zip(probes[0][1:-1], probes[1][1:-1], strict=True))
+    return result
+
+
+def replay_routes(path, sha256, windows, source, fraction):
+    """Hash the actual consumed stream and bind its independently expected cycle count."""
+    need(_SHA.fullmatch(sha256) and source in ('native', 'synthetic') and type(windows) is int and
+         0 < windows <= routes.MAX_LAYER_WINDOWS // routes.LAYERS, 'invalid route provenance')
+    size = guard.owned(path, mode=0o400).st_size
+    need(0 < size <= windows * routes.LAYERS * routes.MAX_LINE, 'invalid dump size')
+    digest = hashlib.sha256()
+
+    def lines(stream):
+        while raw := stream.readline(routes.MAX_LINE + 1):
+            digest.update(raw)
+            yield raw.decode('ascii')
+
+    with path.open('rb') as stream:
+        result = routes.replay(lines(stream), fraction=fraction)
+    need(digest.hexdigest() == sha256 and result['windows'] == windows, 'different route capture')
+    return dict(kind='routes', source=source, source_sha256=sha256, planned_only=True, **result)
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, 'Invalid replay arguments. See --help.\n')
+
+
+def main(argv=None):
+    parser = _Parser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest='mode', required=True)
+    archive = commands.add_parser('campaign', help='replay a released, rejected policy run', allow_abbrev=False)
+    archive.add_argument('run', type=Path)
+    archive.add_argument('--evidence-sha256', required=True)
+    archive.add_argument('--journal-sha256', required=True)
+    route = commands.add_parser('routes', help='simulate assignments from a sealed route dump', allow_abbrev=False)
+    route.add_argument('dump', type=Path)
+    route.add_argument('--sha256', required=True)
+    route.add_argument('--windows', type=int, required=True)
+    route.add_argument('--source', choices=('synthetic', 'native'), required=True)
+    route.add_argument('--fraction', type=float, default=0.15)
+    args = parser.parse_args(argv)
+    try:
+        if args.mode == 'campaign':
+            result = replay_campaign(args.run.absolute(), args.evidence_sha256, args.journal_sha256)
+        else:
+            result = replay_routes(args.dump.absolute(), args.sha256, args.windows, args.source, args.fraction)
+        print(json.dumps(dict(version=1, measured=False, deployment=False, **result),
+                         sort_keys=True, allow_nan=False, separators=(',', ':')))
+    except Invalid as error:
+        print('Replay rejected:', error, file=sys.stderr)
+        return 1
+    except (OSError, RuntimeError, TypeError, ValueError, LookupError, AttributeError, OverflowError):
+        # Never echo paths, recorded commands, input values or traceback excerpts.
+        print('Replay rejected: invalid or unavailable evidence.', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -36,8 +36,13 @@ def released(arm):
     if not (safety.is_file(follow_symlinks=False) and safety.stat().st_mode & 0o777 == 0o400
             and release.is_file(follow_symlinks=False)):
         return False
+    return drained(rows(release))
+
+
+def drained(records):
+    """Check the terminal drain in either a live journal or an authenticated snapshot."""
     try:
-        stop, *samples = rows(release)
+        stop, *samples = records
         if not stop['owner']['invocation'] or not stop['stopped'] or len(samples) < 10:
             return False
         return all(s['count'] == count and s['drained'] is True and s['gpu'] == [] and s['sockets'] == []

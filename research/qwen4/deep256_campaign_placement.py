@@ -83,8 +83,12 @@ def _profile(lines, gpu_misses):
     return dict(**values, fractions=fractions)
 
 
-def audit(log, rows, *, gpu_misses):
-    """Bind all 24 native counters; count only writers, including offloaded routes."""
+def observe(log, rows, *, gpu_misses, routes_per_row=None):
+    """Reconcile 24 native counters, including when a requested split did no work.
+
+    Only uncached, unmerged, full-routing verifier rows have a known fanout.
+    The initial window and each accepted draft are already in the output count.
+    """
     need(type(gpu_misses) is bool and isinstance(log, str) and isinstance(rows, list) and len(rows) == 24,
          'invalid placement inputs')
     lines = [' '.join(line.split()) for line in log.splitlines()]
@@ -131,6 +135,9 @@ def audit(log, rows, *, gpu_misses):
                 need(off_pct is None, 'invalid PCIe counts')
             need(gpu_misses or off == 0, 'PCIe entries contradict stock policy')
             if 0 < position < 23:
+                if routes_per_row is not None:
+                    need(look + off == (out + offered - accepted) * routes_per_row,
+                         'writer route count disagrees with verified rows')
                 misses = look - hit + off
                 totals['hits'] += hit
                 totals['lookups'] += look
@@ -140,7 +147,13 @@ def audit(log, rows, *, gpu_misses):
                 totals['writers_with_misses'] += misses > 0
             hit_seen = True
     need(position == 23 and hit_seen, 'incomplete native request counters')
-    need(totals['misses'] > 0, 'no nonresident writer routes')
-    need(not gpu_misses or totals['offloaded'] > 0,
-         f"zero GPU offloads across {totals['misses']} nonresident writer routes")
     return {**values, **totals}
+
+
+def audit(log, rows, *, gpu_misses):
+    """Live screening additionally requires cache pressure and actual exposure."""
+    result = observe(log, rows, gpu_misses=gpu_misses)
+    need(result['misses'] > 0, 'no nonresident writer routes')
+    need(not gpu_misses or result['offloaded'] > 0,
+         f"zero GPU offloads across {result['misses']} nonresident writer routes")
+    return result
