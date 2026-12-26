@@ -76,6 +76,18 @@ class Handoff(unittest.TestCase):
         self.mock(h, 'selected')
         self.mock(h, 'status')
 
+    def test_quad_bracket_refused_before_window_or_lease(self):
+        import deep256_campaign_width as width
+        import deep256_campaign_guard as guard
+        bounds = width._schedule(window.Profile.QUAD)
+        plan = dict(track='quad', seconds=guard.CAPS['quad'], recovery=guard.RESERVE, **bounds)
+        self.mock(driver, 'revalidate')
+        self.mock(driver.signal, 'signal')
+        start = self.mock(driver, 'Window')
+        with self.assertRaisesRegex(h.Blocked, 'minimum useful bracket will not fit'):
+            driver.launch(self.work, plan, None, None, width)
+        start.assert_not_called()
+
     def test_stop_succeeded_before_settle_failure(self):
         self.hooks()
         with self.assertRaisesRegex(h.Blocked, 'settle failure'), h.window(self.work, self.work, campaign=self.window):

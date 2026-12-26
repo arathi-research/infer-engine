@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import deep256_campaign as c
 import deep256_campaign_width as w
+import deep256_campaign_guard as guard
 from deep256_campaign_profile import Profile
 
 
@@ -24,9 +25,42 @@ class WidthTests(unittest.TestCase):
         with self.assertRaises(w.p.Invalid):
             w.groups(3)
 
-    def test_quad_requires_explicit_activation(self):
+    def test_four_writers_and_holdout_cannot_borrow_recovery_time(self):
+        duo = w._schedule(Profile.DUO)
+        quad = w._schedule(Profile.QUAD)
+        self.assertEqual(sum(quad['wave_checks']), 26)
+        self.assertEqual(max(quad['wave_checks']), 5)
+        self.assertGreater(quad['minimum_s'], guard.CAPS['quad']-guard.RESERVE)
+        self.assertLess(duo['minimum_s'], guard.CAPS['duo']-guard.RESERVE)
         with self.assertRaisesRegex(w.p.Invalid, 'unsupported width profile'):
-            w.prepare(None, 'quad', None)
+            w.prepare(None, 'solo', None)
+
+    def test_four_requests_require_four_distinct_busy_slots_and_private_answers(self):
+        slots = [dict(id=i, n_ctx=131072, is_processing=True) for i in range(4)]
+        rows = [dict(content=key) for _, key in w._diagnostic_inputs(Profile.QUAD, self)]
+        lives = [(1., 5.), (2., 6.), (2.5, 6.), (2.9, 4.)]
+        evidence = rows, lives, (3., 3.5, slots)
+        with patch.object(c, 'validate', return_value='render'), patch.object(w, '_parallel', return_value=evidence):
+            def run():
+                return w.diagnostic(Profile.QUAD, None, lambda: 10, None, None, self)
+            self.assertEqual(run()['busy'], [0, 1, 2, 3])
+            slots[3]['is_processing'] = False
+            with self.assertRaisesRegex(w.p.Invalid, 'missing busy'):
+                run()
+            slots[3]['is_processing'] = True
+            rows[3] = rows[1]
+            with self.assertRaisesRegex(w.p.Invalid, 'cross-slot archive mismatch'):
+                run()
+            slots.pop()
+            with self.assertRaisesRegex(RuntimeError, 'wrong active slot topology'):
+                run()
+
+    def test_three_way_intersection_cannot_prove_four_way_concurrency(self):
+        slots = [dict(id=i, n_ctx=131072, is_processing=True) for i in range(4)]
+        evidence = [], [(1., 2.), (1., 2.), (1., 2.), (2., 3.)], (1.1, 1.2, slots)
+        with patch.object(w, '_parallel', return_value=evidence):
+            with self.assertRaisesRegex(w.p.Invalid, 'outside concurrent'):
+                w.diagnostic(Profile.QUAD, None, lambda: 10, None, None, self)
 
     def test_early_failure_aborts_other_connection(self):
         entered = threading.Event()

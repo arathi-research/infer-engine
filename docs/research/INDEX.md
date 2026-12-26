@@ -51,6 +51,7 @@
 | [Public 6 · Private history isolation](epochs/public-6.md) | 34 identical renders and a 33,570-token shared cut. No live cache or coding result |
 | [Public 7 · Grading overlap](epochs/public-7.md) | One-deep verifier and block accounting checked. No measured coding gain |
 | [Public 8 · Two 128K agents](epochs/public-8.md) | Installed recipe and two diagnostic renders matched. Actual occupancy and rate unmeasured |
+| [Public 9 · Four 128K agents](epochs/public-9.md) | Installed profile matched. The 499 s bound exceeds the 420 s work allowance |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
