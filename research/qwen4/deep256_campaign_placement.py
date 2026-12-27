@@ -83,7 +83,7 @@ def _profile(lines, gpu_misses):
     return dict(**values, fractions=fractions)
 
 
-def observe(log, rows, *, gpu_misses, routes_per_row=None):
+def observe(log, rows, *, gpu_misses, routes_per_row=None, writer_counters=None):
     """Reconcile 24 native counters, including when a requested split did no work.
 
     Only uncached, unmerged, full-routing verifier rows have a known fanout.
@@ -145,6 +145,8 @@ def observe(log, rows, *, gpu_misses, routes_per_row=None):
                 totals['offloaded'] += off
                 totals['misses'] += misses
                 totals['writers_with_misses'] += misses > 0
+                if writer_counters is not None:
+                    writer_counters.append(dict(hits=hit, misses=misses))
             hit_seen = True
     need(position == 23 and hit_seen, 'incomplete native request counters')
     return {**values, **totals}

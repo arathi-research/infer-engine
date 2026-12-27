@@ -17,11 +17,13 @@ TOTAL, RESERVE, LIFETIME = 5400, 180, 86400
 STUDY = 'mtp-stability'
 STUDY_CAP = 900
 POLICY_CAPS = {'draft-costs': 900, 'expert-placement': 780}
+CAPTURE = 'route-capture'
+CHAIN_CAPS = {**POLICY_CAPS, CAPTURE: 480}
 
 
 def limit(track):
-    if track in POLICY_CAPS:
-        return POLICY_CAPS[track]
+    if track in CHAIN_CAPS:
+        return CHAIN_CAPS[track]
     return STUDY_CAP if track == STUDY else CAPS[track]
 
 
@@ -107,7 +109,7 @@ class Ledger:
     def _append(self, event, at, **fields):
         row = dict(event=event, at=at, boot=self.boot, prev=self.prev, **fields)
         # An unsafe finish must remain durable even though it prohibits replay.
-        first = event == 'reserve' and (row['track'] == STUDY or row['track'] in POLICY_CAPS)
+        first = event == 'reserve' and (row['track'] == STUDY or row['track'] in CHAIN_CAPS)
         if event == 'reserve':
             self._apply(row)
         if first:
@@ -220,11 +222,13 @@ def _single_window(ledger, track):
 
 def policy_ledger(ledger, track, parent):
     """Continue the locked single-boot chain, never issuing a second attempt."""
-    require(ledger.path.name == STUDY+'.jsonl' and STUDY in ledger.tracks and track in POLICY_CAPS,
+    require(ledger.path.name == STUDY+'.jsonl' and STUDY in ledger.tracks and track in CHAIN_CAPS,
             'missing stability handback or unknown policy')
     history = [STUDY]
-    for name in POLICY_CAPS:
+    for name in CHAIN_CAPS:
         if name == track:
+            if track == CAPTURE:
+                require(history == [STUDY, *POLICY_CAPS], 'capture requires both policy handbacks')
             require(hashlib.sha256(ledger.path.read_bytes()).hexdigest() == parent,
                     'changed policy predecessor')
             _single_window(ledger, name)

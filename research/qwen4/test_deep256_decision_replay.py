@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import deep256_campaign_capture as capture
 import deep256_campaign_guard as guard
 import deep256_campaign_policy as policy
 from deep256_panel import Invalid
@@ -15,6 +16,7 @@ import test_deep256_campaign_policy as recipes
 from test_deep256_campaign_exposure import _suffix
 from test_deep256_campaign_placement import panel
 from test_deep256_replay_routes import line
+import test_deep256_route_boundaries as boundaries
 
 
 def route_sweep():
@@ -96,7 +98,7 @@ class DecisionReplay(unittest.TestCase):
         path.chmod(0o600)
         self.cli(*args, '--sha256', digest, status=1)
 
-    def _archive(self):
+    def _archive(self, *, recording=False, outcome='rejected'):
         fixture, roster = recipes.Plan(), pairs.PairsTest()
         fixture.setUp()
         roster.setUp()
@@ -104,33 +106,41 @@ class DecisionReplay(unittest.TestCase):
         work = run/'comparison'
         for path in (run, directory, work):
             path.mkdir(mode=0o700)
-        track = 'expert-placement'
-        spec = policy.prepare(fixture.stock, run, track)
-        parent = dict(event='finish', track='draft-costs', restored=True, boot='private-marker', at=1)
-        spec['parent'] = _put(directory/'draft-costs.jsonl', [dict(event='reserve'), parent])
+        track = guard.CAPTURE if recording else 'expert-placement'
+        spec = (capture if recording else policy).prepare(fixture.stock, run, track)
+        prior = 'expert-placement' if recording else 'draft-costs'
+        parent = dict(event='finish', track=prior, restored=True, boot='private-marker', at=1)
+        spec['parent'] = _put(directory/(prior+'.jsonl'), [dict(event='reserve'), parent])
         bindings = roster.manifest
         for i, b in enumerate(bindings):
             b.update(n=28+i, request=guard.digest(['request', i]), render=guard.digest(['render', i]))
         plan = dict(run=str(run), campaign=str(directory), issue=9, track=track, binary='b'*64,
                     spec=spec, cfg=fixture.stock, trial=fixture.stock, cases=bindings, profile='SOLO',
                     seed=173, argv=spec['command'], stock_argv=spec['command'])
+        if recording:
+            old = dict(boot=parent['boot'], group='worker', unit='local', invocation='before')
+            restored = dict(old, invocation='after')
+            plan['predecessor'] = old
+            _put(work/'before.json', old)
+            _put(work/'restored.json', restored)
+            _put(work/'verified.json', dict(idle=True, restarted=True, owner=restored))
         _put(run/'plan.json', plan)
         start = dict(event='reserve', track=track, issue=9, boot='private-marker', plan=guard.digest(plan),
                      prev=guard.digest(parent), at=2)
         finish = dict(event='finish', track=track, issue=9, boot=start['boot'], prev=guard.digest(start),
-                      outcome='rejected', restored=True)
+                      outcome=outcome, restored=True, elapsed=20)
         journal = _put(directory/(track+'.jsonl'), [start, finish])
-        paging = dict(warning=True, violations=[])
+        paging = dict(warning=outcome == 'rejected', violations=[], swap_out_pages=0)
         _put(work/'paging.json', paging)
         receipts = []
-        for label in ('A1', 'B1'):
+        for label in spec['order'] if recording else ('A1', 'B1'):
             arm = work/label
             arm.mkdir(mode=0o700)
             owner = dict(invocation=label)
             release = [dict(stopped=1, owner=owner)] + [dict(count=i, drained=True, gpu=[], sockets=[],
                        unit=dict(ActiveState='inactive', ControlGroup=''), paging=dict(violations=[]),
                        memory=dict(mem_available_bytes=53 << 30)) for i in range(1, 11)]
-            lines, rows = panel(label == 'B1')
+            lines, rows = panel(recording or label == 'B1')
             for i, row in enumerate(rows):
                 b = bindings[i]
                 row.update(name='tool' if i == 23 else b['name'], request=b['request'], prompt=b['render'],
@@ -144,15 +154,62 @@ class DecisionReplay(unittest.TestCase):
             saved = dict(warm=rows[0], cases=rows[1:-1], tool=rows[-1])
             actual = dict(sha256=plan['binary'], cmd=spec['command'],
                           env={'STRATA_ROUTE_TAIL_SKIP': '0', **spec['env'][label]})
+            if recording:
+                _put(work/'release.jsonl', [dict(stopped=1, owner=old), *release[1:]])
+                actual['env'].update(STRATA_OFFLINE='1', STRATA_START_RETRIES='0', STRATA_NO_PRESET='1',
+                                     STRATA_KEEP_LEFTOVERS='1', CUDA_DEVICE_ORDER='PCI_BUS_ID', CUDA_VISIBLE_DEVICES='0')
+                lines.insert(0, boundaries._HEADER)
+                # Five verifier rows, exactly 160 nonresident entries per request.
+                body = boundaries._cycle(1, 0) + boundaries._cycle(4, 1)
+                chunks = [boundaries._region(boundaries._STARTUP, 0)] + [body] * 24
+                path = arm/capture.DUMP
+                path.write_bytes(b''.join(chunks))
+                path.chmod(0o600)
+                saved.update(route_offsets=boundaries._offsets(chunks), route_identity=capture._position(path)[0])
+                receipt = capture._seal(path, saved)
+                if outcome == 'completed':
+                    _put(run/'decision.json', dict(plan=start['plan'], deployment=False, result=receipt,
+                                                   charged_s=1234, remaining_s=guard.TOTAL-1234))
             files = {'owner.json': owner, 'release.jsonl': release, 'panel.json': saved,
                      'effective.json': actual, 'end.json': actual, 'safety.json': dict(error=None),
                      'engine.log': ('\n'.join(lines)+'\n').encode(), 'worker.jsonl': [dict(phase='bind')],
                      'resources.jsonl': [dict(sample=1)], 'cases.jsonl': [dict(r, at=i) for i, r in enumerate(rows)]}
+            if recording:
+                files['capture.json'] = receipt
             hashes = {k: _put(arm/k, v) for k, v in files.items()}
             result = dict(panel=guard.digest(saved), cases=hashes['cases.jsonl'], safety=files['safety.json'])
             hashes['result.json'] = _put(arm/'result.json', result)
             receipts.append(hashes)
         return run, guard.digest([start, finish, paging, receipts]), journal
+
+    def test_completed_capture_replays_the_same_writer_range_but_never_measures(self):
+        run, receipt, journal = self._archive(recording=True, outcome='completed')
+        args = ('campaign', str(run), '--evidence-sha256', receipt, '--journal-sha256', journal)
+        report = json.loads(self.cli(*args))
+        self.assertEqual(report['original_outcome'], 'completed')
+        self.assertFalse(report['deployment'] or report['measured'] or report['capture']['screen'])
+        self.assertEqual(report['capture']['miss_bins'], {'0': 880, '1': 880, '2-6': 0, '7+': 0})
+        span = report['capture']['writer_range']
+        data = (run/'comparison'/capture.ARM/capture.DUMP).read_bytes()[span['start']:span['end']]
+        path = self.root/'writers.dump'
+        self.assertEqual(_put(path, data), span['sha256'])
+        replayed = replay.replay_routes(path, span['sha256'], 44, 'synthetic', .15)
+        self.assertEqual(report['capture']['replay']['policies'], replayed['policies'])
+        (run/'decision.json').unlink()
+        self.cli(*args, status=1)
+
+    def test_host_warning_remains_rejected_and_handback_is_required(self):
+        run, receipt, journal = self._archive(recording=True)
+        args = ('campaign', str(run), '--evidence-sha256', receipt, '--journal-sha256', journal)
+        report = json.loads(self.cli(*args))
+        self.assertEqual(report['original_outcome'], 'rejected')
+        self.assertEqual(report['capture']['placement']['misses'], 22 * 160)
+        self.assertFalse(report['measured'] or report['deployment'])
+        verified = run/'comparison'/'verified.json'
+        proof = json.loads(verified.read_bytes())
+        verified.unlink()
+        _put(verified, dict(proof, restarted=False))
+        self.cli(*args, status=1)
 
     def test_rejected_window_has_counts_but_not_layer_replay_or_a_promotion(self):
         run, receipt, journal = self._archive()

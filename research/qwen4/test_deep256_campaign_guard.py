@@ -308,6 +308,41 @@ class Private(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'repeated'):
                 ledger.reserve(33, 'expert-placement', 'c'*64)
 
+    def test_capture_is_single_use_and_needs_the_entire_previous_chain(self):
+        stop, prior, parent = self.stability_return()
+        for issue, track in ((31, 'draft-costs'), (32, 'expert-placement')):
+            with self.assertRaisesRegex(RuntimeError, 'both policy handbacks'), self.lock(after_paging=stop) as ledger:
+                g.stability_ledger(ledger, prior)
+                g.policy_ledger(ledger, g.CAPTURE, parent)
+            with self.lock(after_paging=stop) as ledger:
+                g.stability_ledger(ledger, prior)
+                g.policy_ledger(ledger, track, parent)
+                ledger.reserve(issue, track, 'a'*64)
+                self.clock.return_value += 100
+                ledger.finish(True, 'rejected')
+                parent = hashlib.sha256(ledger.path.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(RuntimeError, 'predecessor'), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.CAPTURE, 'f'*64)
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            history = g.policy_ledger(ledger, g.CAPTURE, parent)
+            self.assertEqual(history, (g.STUDY, 'draft-costs', 'expert-placement'))
+            self.assertAlmostEqual(ledger.used, 600.34)
+            self.assertEqual(ledger.reserve(37, g.CAPTURE, 'b'*64)['seconds'], 480)
+            self.clock.return_value += 90
+            ledger.finish(True, 'completed')
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.CAPTURE, parent)
+            self.assertAlmostEqual(ledger.used, 690.34)
+            with self.assertRaisesRegex(RuntimeError, 'repeated'):
+                ledger.reserve(38, g.CAPTURE, 'c'*64)
+            ledger.path.unlink()
+        with self.assertRaises(FileNotFoundError), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.CAPTURE, parent)
+
     def test_policy_never_outlives_the_original_lease_or_replaces_a_missing_study(self):
         stop, prior = self.reviewed_roster()
         with self.lock(after_paging=stop) as ledger:

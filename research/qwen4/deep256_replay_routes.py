@@ -29,7 +29,11 @@ def replay(lines, *, fraction=0.15):
     """Consume native ASCII text lines once; reject malformed or partial dumps."""
     need(type(fraction) in (int, float) and 0 <= fraction <= 1
          and math.isfinite(fraction), 'invalid route fraction')
-    num = int(fraction * 256 + .5)
+    return _consume(lines, int(fraction * 256 + .5))
+
+
+def _consume(lines, num, *, validate_prefix=False):
+    """The terminal tool may have an incomplete cycle; never return counts for a prefix."""
     widths, histogram = {}, {}
     # Classify each expert once. MIN1 differs from the fraction rule only
     # where that rule rounds to zero, and then takes the last eligible miss.
@@ -75,6 +79,9 @@ def replay(lines, *, fraction=0.15):
         histogram[str(nmiss)] = histogram.get(str(nmiss), 0) + 1
         chosen += share
         count += 1
+    if validate_prefix:
+        need(count >= LAYERS and not entries[2], 'invalid tool route prefix')
+        return
     need(count > 0 and count % LAYERS == 0, 'incomplete route dump')
 
     def allocation(totals, selected):
