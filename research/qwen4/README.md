@@ -102,7 +102,7 @@ may launch the device comparison, with a matching forced-frontier parent.
 For a released comparison use `deep256_campaign_arithmetic.py replay "$RUN"
 --evidence-sha256 "$EVIDENCE" --journal-sha256 "$JOURNAL"` on the archive
 host. Use the digests from [public 42](../../docs/research/epochs/public-42.md).
-This verifies the frozen model, selection, signed-off program identity,
+This verifies the frozen model, selection, program identity,
 device handshake, paging and recovery receipts. The output is arithmetic
 evidence, not a generation, context or performance verdict.
 

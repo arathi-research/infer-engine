@@ -224,7 +224,7 @@ def main():
         result = replay(args.run.absolute(), args.journal_sha256)
         need(result['evidence_sha256'] == args.evidence_sha256, 'changed arithmetic evidence')
         print(json.dumps(result, sort_keys=True, separators=(',', ':'), allow_nan=False))
-    except (OSError, ValueError, RuntimeError, LookupError, TypeError, AttributeError, OverflowError):
+    except (Invalid, OSError, ValueError, RuntimeError, LookupError, TypeError, AttributeError, OverflowError):
         print('Arithmetic replay rejected: invalid or unavailable evidence.', file=sys.stderr)
         return 1
     return 0

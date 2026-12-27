@@ -61,7 +61,7 @@
 | [Public 37 · Native route capture](epochs/public-37.md) | No dispatch reached seven misses. Minimum-one would move 1,121 of 8,157 misses across 22 writers. Test separately; no measured speedup |
 | [Public 39 · Minimum-one placement](epochs/public-39.md) | GPU read 68 of 276 misses on B1’s warm-up, but the reply failed the exact check. No candidate writers, no speed comparison. Keep stock |
 | [Public 41 · Forced frontier](epochs/public-41.md) | Stable within both policies. Minimum-one changed scores at prompt position 1 and flipped the stop choice at 28. Retain stock |
-| [Public 42 · Native expert arithmetic](epochs/public-42.md) | Check identical weights and activations at three CPU and CUDA stages, without free generation |
+| [Public 42 · Native expert arithmetic](epochs/public-42.md) | Input quantization already differs. All 32 cases stable within path; CPU vs CUDA final relative L1 1.7944%. Moving work is a numerical change |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
