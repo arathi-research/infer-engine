@@ -39,10 +39,10 @@ def _line(stream):
         raise Invalid('invalid route line') from None
 
 
-def _region(stream, windows, initial):
+def _region(stream, windows, initial, *, on_entry=None):
     # Stop on the last group of layer 39. Never peek into the next request.
     report = _consume(iter(lambda: _line(stream), ''), 38, split12=True,
-                      stop_after=windows, initial=initial)
+                      stop_after=windows, initial=initial, on_entry=on_entry)
     need(not report['policies']['cpu_only']['entries']['skipped'], 'skipped request routes')
     return report
 

@@ -91,6 +91,16 @@ its previously recorded SHA-256 and expected number of 40-layer windows. Set
 actual transfers. It assumes fixed shares, no learned balancing, all layers
 eligible and no helper or peer. See [the decision report](../../docs/research/epochs/public-35.md).
 
+### Static expert residency · public 43
+
+Run `python3 -B deep256_residency_replay.py "$CAPTURE" "$PROFILE"` with
+the original public 37 directory and the stock STRP file. This is a
+read-only CPU replay. It authenticates the capture, checks the ranking
+against native residency flags and reports the candidate fingerprint and
+held-out counts. It neither installs a ranking nor starts a worker.
+The [registered split and decision](../../docs/research/epochs/public-43.md)
+refer to dispatches, not distinct model weights or wall time.
+
 ### Native expert arithmetic · public 42
 
 `deep256_campaign_arithmetic.py build "$RUN" "$CAPTURE"` needs a fresh

@@ -33,7 +33,7 @@ def replay(lines, *, fraction=0.15, split12=False):
     return _consume(lines, int(fraction * 256 + .5), split12=split12)
 
 
-def _consume(lines, num, *, split12=False, stop_after=None, initial=(), validate_prefix=False):
+def _consume(lines, num, *, split12=False, stop_after=None, initial=(), validate_prefix=False, on_entry=None):
     """Consume whole logical windows. A tool prefix returns framing only, never assignments."""
     widths, histogram = {}, {}
     # Classify each expert once. MIN1 differs from the fraction rule only
@@ -74,6 +74,10 @@ def _consume(lines, num, *, split12=False, stop_after=None, initial=(), validate
                 # The first routed expert is rank zero and cannot be tail-skipped.
                 need(seen, 'invalid first skipped route')
                 skipped += n
+            if on_entry is not None:
+                # The first entry in each physical group starts a new dispatch,
+                # including the second half of a split width-12 layer.
+                on_entry(layer, expert, n, state, not seen)
             seen.add(expert)
             distinct_counts[state] += 1
             entries[state] += n
