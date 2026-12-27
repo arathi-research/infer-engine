@@ -96,7 +96,8 @@ class Build:
         dep = obj.with_suffix('.d')
         self.call([*flags, '-MD', '-MF', dep, '-o', obj, '-c', source])
         target, sep, graph = dep.read_text().replace('\\\n', '').partition(':')
-        need(target == str(obj) and sep and graph.strip(), 'invalid native dependencies')
+        # NVCC separates its target and colon with a space, unlike the host compiler.
+        need(target.rstrip() == str(obj) and sep and graph.strip(), 'invalid native dependencies')
         for name in shlex.split(graph):
             path = self.sm/name
             if not path.is_relative_to(self.stage):

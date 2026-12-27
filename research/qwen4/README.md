@@ -165,6 +165,21 @@ the operator's idle lane; it does not stop or change the service. `replay`
 checks the receipts and recomputes the gate. Pool intervals cover all expert
 work; single-core down-only measurements diagnose, not replace, that result.
 
+### Fused SM86 word-dot chains · public 52
+
+`python3 -B deep256_campaign_matrix.py build "$RUN" "$CENSUS"` compiles
+the private mode-8 sibling against the pinned installed sources and the
+public-51 GPU mix. This is a device-hidden build. The emitted code must
+show independent signed dot chains, not merely a different source.
+Only the reviewed binary fingerprint and registered campaign driver can
+admit `fused-ptx`. The synthetic fixture checks physical launch graphs,
+all live quantized hidden bytes, scattered floats and padding before timing.
+It opens no inference port.
+
+After return use `python3 -B deep256_campaign_matrix.py replay "$RUN"
+--journal-sha256 "$JOURNAL" --evidence-sha256 "$EVIDENCE"` to authenticate
+the launch, clean drains, continuity, paired intervals and decision.
+
 ### Native replay · epoch 31
 
 From `research/qwen4`, run the portable tests (also in CI; the synthetic I/O test uses C++20 `g++` and `libcrypto.so.3`):
