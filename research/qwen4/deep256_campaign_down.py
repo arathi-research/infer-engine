@@ -486,19 +486,23 @@ def _host_symbols(data):
     return sorted(required)
 
 
-def _probe_specs(stage, binary, runtime_lib, symbols):
+def device_spec(stage, runtime_lib, args, limit, *, split=False):
     env = dict(PATH='/usr/bin:/bin', HOME=str(stage), TMPDIR=str(stage), LC_ALL='C',
                LD_LIBRARY_PATH=str(runtime_lib), CUDA_VISIBLE_DEVICES='0', CUDA_DEVICE_ORDER='PCI_BUS_ID',
                CUDA_DISABLE_PTX_JIT='1')
+    if split:
+        env['STRATA_KQ_SPLIT'] = '1'
+    return dict(argv=['/usr/bin/env', '-i', *(f'{k}={v}' for k, v in env.items()), *args],
+                probe_argv=args, env=env, cwd=str(stage), stdout_max_bytes=limit)
+
+
+def _probe_specs(stage, binary, runtime_lib, symbols):
     probes = {}
     for name, mode, split in (('phase2', '--phase2', True), ('phase0_control', '--phase0', False),
                               ('phase0_split', '--phase0', True)):
-        exact = dict(env, STRATA_KQ_SPLIT='1') if split else env.copy()
         args = [str(binary), mode, symbols['old'], symbols['multi']]
-        probes[name] = dict(argv=['/usr/bin/env', '-i', *(f'{k}={v}' for k, v in exact.items()), *args],
-                            probe_argv=args, env=exact, cwd=str(stage),
-                            stdout_max_bytes=PHASE2_MAX_BYTES if name == 'phase2' else
-                            PHASE0_HEADER_MAX_BYTES + PHASE0_FRAME_BYTES)
+        limit = PHASE2_MAX_BYTES if name == 'phase2' else PHASE0_HEADER_MAX_BYTES + PHASE0_FRAME_BYTES
+        probes[name] = device_spec(stage, runtime_lib, args, limit, split=split)
     return probes
 
 
@@ -510,8 +514,17 @@ def verify_build(manifest):
         _need(_identity(Path(path)) == frozen, f'build evidence changed: {Path(path).name}')
 
 
-def build(run):
-    """Create a fresh, CPU-only cuda-down build in an owned 0700 public run directory."""
+def _seal_build(stage, manifest):
+    verify_build(manifest)
+    path = stage / 'build.json'
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o400), 'w') as f:
+        json.dump(manifest, f, sort_keys=True, indent=2)
+        f.write('\n')
+    return manifest
+
+
+def build(run, *, arithmetic=None):
+    """Use one pinned, device-hidden toolchain for both native probes."""
     data = Path(os.environ['INFER_DATA_DIR'])
     run = Path(run)
     _need(data.is_absolute() and data.resolve(strict=True) == data and data.is_dir(), 'canonical data root required')
@@ -520,7 +533,9 @@ def build(run):
           run == run.resolve(strict=True) and run.is_dir() and os.getuid() != 0 and run.stat().st_uid == os.getuid() and
           stat.S_IMODE(run.stat().st_mode) == 0o700, 'private public-issue directory required')
     _need(shutil.disk_usage(run).free >= (16 << 30) + (350 << 20), 'disk reserve')
-    stage = run / 'cuda-down'
+    track = 'cuda-down' if arithmetic is None else 'expert-arithmetic'
+    source = PROBE if arithmetic is None else DRIVER.with_name('deep256_expert_arithmetic.cpp')
+    stage = run / track
     stage.mkdir(mode=0o700)
     install = root / 'strata'
     engine = install / 'repo/engine'
@@ -559,7 +574,7 @@ def build(run):
     cuobjdump, nvdisasm = (_tool(n) for n in ('cuobjdump', 'nvdisasm'))
     ar, nm, nice, ionice, bwrap = (_tool(n) for n in ('ar', 'nm', 'nice', 'ionice', 'bwrap'))
     python = Path('/usr/bin/python3')
-    for path in (DRIVER, PROBE, Path(cc[0]), python, cuobjdump, nvdisasm, ar, nm, nice, ionice, bwrap,
+    for path in (DRIVER, source, Path(cc[0]), python, cuobjdump, nvdisasm, ar, nm, nice, ionice, bwrap,
                  Path('/usr/bin/env'), Path(nvcc[0]), toolkit / 'bin/ptxas', runtime_lib / 'libcudadevrt.a',
                  runtime_lib / 'libcudart.so.12', sm.parent / 'nvcc12-gcc15-compat.hpp'):
         record(path)
@@ -608,6 +623,48 @@ def build(run):
     _need(_digest(baseline) == PINS['helpfix'], 'cannot reproduce installed helpfix link')
     baseline.unlink()
 
+    probe_obj = stage / 'probe.o'
+    depfile = stage / 'probe.d'
+    flags = ['-std=c++20', '-fno-fast-math'] if arithmetic is not None else []
+    call([*cc[:-4], *flags, '-MD', '-MF', depfile, '-o', probe_obj, '-c', source])
+    target, delim, graph = depfile.read_text().replace('\\\n', '').partition(':')
+    _need(delim and target == str(probe_obj) and graph.strip(), 'invalid C++ dependency recipe')
+    for name in shlex.split(graph):
+        record(sm / name)
+    depfile.unlink()
+    for program in ('cc1plus', 'as', 'ld', 'collect2'):
+        path = call([cc[0], f'-print-prog-name={program}']).decode().strip()
+        record(Path(path) if Path(path).is_absolute() else Path('/usr/bin') / path)
+    version = call([cc[0], '-dumpfullversion']).decode().strip()
+    probe_link = link_recipe('iq_multi_parity')
+    _need(probe_link.count(object_path) == 1, 'cannot bind installed probe link recipe')
+    probe_link[probe_link.index(object_path)] = str(probe_obj)
+    if arithmetic is not None:
+        cpu, quant = 'libstrata_kernels_cpu.a', 'libstrata_quant.a'
+        _need(stock.count(cpu) == 1 and probe_link.count(quant) == 1 and cpu not in probe_link and
+              record(sm/cpu) == '201afa646b8e36857dfefa0e44aea41ffb47f49f19914ffcd11a19c793aa7f33' and
+              record(sm/quant) == 'c064ebbe2129c119ec8e508d48c7f68ccdf71ce1f9c710cc9da1f0957c73577b',
+              'unbound native CPU archives')
+        probe_link.insert(probe_link.index(quant), cpu)
+        probe_link.append('-pthread')
+    binary = stage / (track + '-probe')
+    _output_arg(probe_link, binary)
+    call(probe_link)
+    _need(_host_symbols(call([nm, '--defined-only', '-C', binary])) == kernel_exports, 'probe symbols changed')
+    probe_obj.unlink()
+    binary.chmod(0o500)
+    common = dict(protocol=1, track=track, engine_sha256=PINS['helpfix'], inputs=inputs, build_env=env,
+                  commands=commands, compiler_version=version, installed_cuda_compile=nvcc,
+                  archive_member_sha256=PINS['engine_object'], exports=kernel_exports, model_layout=model,
+                  unit_properties=dict(UNIT_PROPERTIES), host_floors=dict(HOST_FLOORS))
+    if arithmetic is not None:
+        args = [str(binary), str(gguf), *map(str, arithmetic['offsets'])]
+        control = call([binary, '--cpu-control', *args[1:]], cwd=stage)
+        _need(control == b'cpu-control: 32 repeat pairs\n', 'incomplete CPU control')
+        (stage/'build.stderr').chmod(0o400)
+        return _seal_build(stage, dict(common, outputs={str(binary): _identity(binary)},
+                                       selection=arithmetic, cpu_control=control.decode().strip()))
+
     # Disassemble the actual installed object, not source-compiled approximations or another GPU architecture.
     res = call([cuobjdump, '--dump-resource-usage', '-arch', 'sm_86', kernel_obj]).decode()
     resources = resource_evidence(res.splitlines())
@@ -630,46 +687,14 @@ def build(run):
     down_ptx = stage / 'down.ptx'
     ptx = _ptx_evidence(full_ptx, down_ptx, symbols)
     full_ptx.unlink()
-
-    probe_obj = stage / 'probe.o'
-    depfile = stage / 'probe.d'
-    call([*cc[:-4], '-MD', '-MF', depfile, '-o', probe_obj, '-c', PROBE])
-    target, delim, graph = depfile.read_text().replace('\\\n', '').partition(':')
-    _need(delim and target == str(probe_obj) and graph.strip(), 'invalid C++ dependency recipe')
-    for name in shlex.split(graph):
-        record(sm / name)
-    depfile.unlink()
-    for program in ('cc1plus', 'as', 'ld', 'collect2'):
-        path = call([cc[0], f'-print-prog-name={program}']).decode().strip()
-        record(Path(path) if Path(path).is_absolute() else Path('/usr/bin') / path)
-    version = call([cc[0], '-dumpfullversion']).decode().strip()
-    probe_link = link_recipe('iq_multi_parity')
-    _need(probe_link.count(object_path) == 1, 'cannot bind installed probe link recipe')
-    probe_link[probe_link.index(object_path)] = str(probe_obj)
-    binary = stage / 'cuda-down-probe'
-    _output_arg(probe_link, binary)
-    call(probe_link)
-    _need(_host_symbols(call([nm, '--defined-only', '-C', binary])) == kernel_exports, 'probe symbols changed')
-    probe_obj.unlink()
-    binary.chmod(0o500)
     for artifact in (down_sass, down_ptx, stage / 'build.stderr'):
         artifact.chmod(0o400)
-    manifest = dict(protocol=1, track='cuda-down', engine_sha256=PINS['helpfix'], inputs=inputs,
-                    outputs={str(p): _identity(p) for p in (binary, down_sass, down_ptx)},
-                    build_env=env, commands=commands, compiler_version=version, installed_cuda_compile=nvcc,
-                    archive_member_sha256=PINS['engine_object'], cubin_sha256=cubin_sha256, symbols=symbols,
-                    resources=resources, sass=sass, ptx=ptx, exports=kernel_exports, model_layout=model,
-                    switch=dict(FORMAT_SWITCH), workload=workload_evidence(),
-                    probes=_probe_specs(stage, binary, runtime_lib, symbols), unit_properties=dict(UNIT_PROPERTIES),
-                    probe_order=['phase0_control', 'phase0_split', 'phase2'],
-                    package_seconds=dict(unit_runtime_reserve=90, unit_stop_wait_reserve=15),
-                    host_floors=dict(HOST_FLOORS))
-    verify_build(manifest)
-    path = stage / 'build.json'
-    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o400), 'w') as f:
-        json.dump(manifest, f, sort_keys=True, indent=2)
-        f.write('\n')
-    return manifest
+    return _seal_build(stage, dict(common, outputs={str(p): _identity(p) for p in (binary, down_sass, down_ptx)},
+                                   cubin_sha256=cubin_sha256, symbols=symbols, resources=resources, sass=sass,
+                                   ptx=ptx, switch=dict(FORMAT_SWITCH), workload=workload_evidence(),
+                                   probes=_probe_specs(stage, binary, runtime_lib, symbols),
+                                   probe_order=['phase0_control', 'phase0_split', 'phase2'],
+                                   package_seconds=dict(unit_runtime_reserve=90, unit_stop_wait_reserve=15)))
 
 
 def main():

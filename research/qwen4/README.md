@@ -91,6 +91,21 @@ its previously recorded SHA-256 and expected number of 40-layer windows. Set
 actual transfers. It assumes fixed shares, no learned balancing, all layers
 eligible and no helper or peer. See [the decision report](../../docs/research/epochs/public-35.md).
 
+### Native expert arithmetic · public 42
+
+`deep256_campaign_arithmetic.py build "$RUN" "$CAPTURE"` needs a fresh
+private issue directory and the original released public 37 capture. It
+runs the CPU repeats in the device-hidden build sandbox. It does **not**
+launch CUDA. Only the single-attempt `expert-arithmetic` campaign track
+may launch the device comparison, with a matching forced-frontier parent.
+
+For a released comparison use `deep256_campaign_arithmetic.py replay "$RUN"
+--evidence-sha256 "$EVIDENCE" --journal-sha256 "$JOURNAL"` on the archive
+host. Use the digests from [public 42](../../docs/research/epochs/public-42.md).
+This verifies the frozen model, selection, program identity,
+device handshake, paging and recovery receipts. The output is arithmetic
+evidence, not a generation, context or performance verdict.
+
 ### Native replay · epoch 31
 
 From `research/qwen4`, run the portable tests (also in CI; the synthetic I/O test uses C++20 `g++` and `libcrypto.so.3`):

@@ -71,7 +71,7 @@ def _sample(window, unit, spec, owner, identity, phase):
     return dict(memory=row, cg=cg, phase=phase, pids=pids, observed=now())
 
 
-def _receive(proc, marker, limit, window, deadline, observe=None):
+def _receive(proc, marker, limit, window, deadline, observe=None, *, text_rows=None):
     # R: no CUDA call yet. G: the sole CUDA context is live. D: payload
     # complete, before CUDA teardown. A partial frame can never grant exit.
     data = bytearray()
@@ -92,8 +92,9 @@ def _receive(proc, marker, limit, window, deadline, observe=None):
             if marker == b'D':
                 # A full-phase header or an interior byte can contain D. The
                 # two binary frames have an exact size and end in guard bytes.
-                if limit == down.PHASE2_MAX_BYTES:
-                    if data.count(b'\n') != 1+len(down.WIDTHS)*down.TRIPLETS or not data.endswith(b'\nD'):
+                if text_rows is not None or limit == down.PHASE2_MAX_BYTES:
+                    rows = text_rows if text_rows is not None else 1 + len(down.WIDTHS)*down.TRIPLETS
+                    if data.count(b'\n') != rows or not data.endswith(b'\nD'):
                         continue
                 elif b'\n' not in data or len(data) != data.index(10)+2+down.PHASE0_FRAME_BYTES:
                     continue
@@ -202,7 +203,7 @@ def _probe(window, name, validate, capture=None):
         try:
             for marker in (b'R', b'G', b'D'):
                 payload = _receive(proc, marker, spec['stdout_max_bytes'] if marker == b'D' else 0,
-                                   window, started+30, observe if owner else None)
+                                   window, started+30, observe if owner else None, text_rows=spec.get('text_rows'))
                 if marker == b'R':
                     info = guard.units(unit)[unit]
                     owner = dict(guard.binding(info), boot=h.rt.boot_id())
