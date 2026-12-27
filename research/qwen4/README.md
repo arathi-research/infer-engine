@@ -35,6 +35,15 @@ These must refer to the original matching private artifacts; the existing hash
 and identity checks still apply. Setting paths does not authorize GPU execution
 or replace the exclusive GPU handoff.
 
+### Packed Q8 projection census · public 59
+
+With devices hidden, run `python3 -B deep256_packed_census.py "$RUN59" "$CAPTURE49"`
+from this directory. Use a fresh private issue directory and the original released
+device-planned capture. The census reads only the model header and index, checks
+the loader summary, and disassembles the installed SM86 archive member. The
+separate logical and physical histograms exclude warm-up and the terminal tool.
+They describe verifier groups, **not** per-kernel execution counts or time.
+
 ### Offline decision replay
 
 Run from this directory. No model, running worker, GPU, host configuration or
