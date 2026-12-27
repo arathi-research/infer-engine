@@ -127,7 +127,8 @@ def study(run, source):
         if arm == 'candidate':
             shutil.copyfile(original, cu)
             header.write_text(stage.overlay((owner.engine/census.Q8_HEADER).read_text()))
-            owner.compile([*flags, '-I'+str(original.parent)], cu, candidate)
+            # This full translation unit instantiates all MMVQ formats, not only Q8.
+            owner.compile([*flags, '-I'+str(original.parent)], cu, candidate, timeout=600)
             for file in files:
                 file.chmod(0o400)
         image, selected = sm86.inspect(owner, candidate if arm == 'candidate' else installed, symbols, arm)
