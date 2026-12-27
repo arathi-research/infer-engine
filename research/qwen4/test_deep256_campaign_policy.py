@@ -16,7 +16,8 @@ class Plan(unittest.TestCase):
         fixture = mtp_tests.Recipes()
         fixture.setUp()
         self.stock = fixture.stock
-        self.stock['args'][:0] = ['--expert-cache', 'auto']
+        self.stock['args'][:0] = ['--expert-cache', 'auto', '--expert-profile', 'profile',
+                                  '--resident-experts', '--prefill', 'auto']
         self.run = Path('trial')
 
     def test_only_probes_trace_and_no_placement_or_drafter_change(self):
@@ -46,6 +47,31 @@ class Plan(unittest.TestCase):
         self.assertEqual(plan['minimum_s'], 560)
         self.assertLess(plan['minimum_s'], policy.guard.limit('expert-placement')-policy.guard.RESERVE)
 
+    def test_fixed_share_does_not_change_stock_or_expose_other_interventions(self):
+        original = copy.deepcopy(self.stock)
+        spec = policy.prepare(self.stock, self.run, policy.guard.MINIMUM)
+        self.assertEqual(self.stock, original)
+        self.assertEqual(spec['trial'], dict(original, args=[*original['args'], '--pcie-frac', '0.15']))
+        self.assertEqual(spec['command'], policy.mtp.Profile.SOLO.argv(spec['trial']))
+        self.assertEqual(spec['order'], ['A1', 'B1', 'B2', 'A2'])
+        self.assertEqual(spec['remaining_s'], [540, 435, 330, 225])
+        self.assertLess(spec['minimum_s'], policy.guard.limit(policy.guard.MINIMUM)-policy.guard.RESERVE)
+        self.assertFalse(spec['diagnostic'])
+        for label in spec['order']:
+            expected = {'STRATA_VERIFY_DEVICE_HITS': '0'}
+            if label.startswith('B'):
+                expected['STRATA_PCIE_MIN1'] = '1'
+            self.assertEqual(spec['env'][label], expected)
+        for flag in ('--expert-profile', '--prefill', '--resident-experts'):
+            bad = copy.deepcopy(original)
+            bad['args'].remove(flag)
+            with self.assertRaises(Invalid):
+                policy.prepare(bad, self.run, policy.guard.MINIMUM)
+        with self.assertRaises(Invalid):
+            policy.prepare(spec['trial'], self.run, policy.guard.MINIMUM)
+        with self.assertRaises(Invalid):
+            policy.prepare(dict(original, extra_env={'STRATA_PCIE_MIN1': '1'}), self.run, policy.guard.MINIMUM)
+
     def test_confounded_or_unknown_settings_fail_before_worker_start(self):
         for flag in ('--pcie-frac', '--deterministic', '--expert-cache', '--no-pool', '--draft-costs'):
             with self.subTest(flag=flag), self.assertRaises(Invalid):
@@ -72,7 +98,7 @@ class Plan(unittest.TestCase):
     def test_failed_or_malformed_probe_never_leaves_a_trace(self):
         with tempfile.TemporaryDirectory() as root:
             work = Path(root).resolve()
-            plan = dict(cfg=self.stock, spec=policy.prepare(self.stock, work.parent, 'draft-costs'))
+            plan = dict(trial=self.stock, spec=policy.prepare(self.stock, work.parent, 'draft-costs'))
             win = SimpleNamespace(work=work, plan=plan)
             for label in ('A0', 'B0'):
                 def arm(name, cfg, measure, validate):

@@ -28,7 +28,7 @@ ROOT = h.R.parents[1]
 # not a historical epoch number or a user-supplied Python import path.
 MODULES = {'avx-prefetch': 'avx', 'cuda-down': 'device', 'effort': 'effort', 'mixed-prefix': 'prefix',
            'cpu-overlap': 'overlap', 'duo': 'width', 'quad': 'width', policy.STUDY: 'mtp',
-           **dict.fromkeys(policy.POLICY_CAPS, 'policy'), policy.CAPTURE: 'capture'}
+           **dict.fromkeys(policy.POLICY_CAPS, 'policy'), policy.CAPTURE: 'capture', policy.MINIMUM: 'policy'}
 
 
 def _git(*args):

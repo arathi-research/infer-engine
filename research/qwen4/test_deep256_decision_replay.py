@@ -116,7 +116,7 @@ class DecisionReplay(unittest.TestCase):
         path.chmod(0o600)
         self.cli(*args, '--sha256', digest, status=1)
 
-    def _archive(self, *, recording=False, outcome='rejected'):
+    def _archive(self, *, recording=False, fixed=False, warm_stop=False, outcome='rejected'):
         fixture, roster = recipes.Plan(), pairs.PairsTest()
         fixture.setUp()
         roster.setUp()
@@ -124,18 +124,18 @@ class DecisionReplay(unittest.TestCase):
         work = run/'comparison'
         for path in (run, directory, work):
             path.mkdir(mode=0o700)
-        track = guard.CAPTURE if recording else 'expert-placement'
+        track = guard.CAPTURE if recording else guard.MINIMUM if fixed else 'expert-placement'
         spec = (capture if recording else policy).prepare(fixture.stock, run, track)
-        prior = 'expert-placement' if recording else 'draft-costs'
-        parent = dict(event='finish', track=prior, restored=True, boot='private-marker', at=1)
+        prior = 'expert-placement' if recording else guard.CAPTURE if fixed else 'draft-costs'
+        parent = dict(event='finish', track=prior, restored=True, boot='private-marker', at=1, outcome='completed')
         spec['parent'] = _put(directory/(prior+'.jsonl'), [dict(event='reserve'), parent])
         bindings = roster.manifest
         for i, b in enumerate(bindings):
             b.update(n=28+i, request=guard.digest(['request', i]), render=guard.digest(['render', i]))
         plan = dict(run=str(run), campaign=str(directory), issue=9, track=track, binary='b'*64,
-                    spec=spec, cfg=fixture.stock, trial=fixture.stock, cases=bindings, profile='SOLO',
-                    seed=173, argv=spec['command'], stock_argv=spec['command'])
-        if recording:
+                    spec=spec, cfg=fixture.stock, trial=spec.get('trial', fixture.stock), cases=bindings,
+                    profile='SOLO', seed=173, argv=spec['command'], stock_argv=policy.mtp.Profile.SOLO.argv(fixture.stock))
+        if recording or fixed:
             old = dict(boot=parent['boot'], group='worker', unit='local', invocation='before')
             restored = dict(old, invocation='after')
             plan['predecessor'] = old
@@ -150,8 +150,8 @@ class DecisionReplay(unittest.TestCase):
         journal = _put(directory/(track+'.jsonl'), [start, finish])
         paging = dict(warning=outcome == 'rejected', violations=[], swap_out_pages=0)
         _put(work/'paging.json', paging)
-        receipts = []
-        for label in spec['order'] if recording else ('A1', 'B1'):
+        receipts, panels, observations = [], {}, {}
+        for label in spec['order'] if recording or outcome == 'completed' else ('A1', 'B1'):
             arm = work/label
             arm.mkdir(mode=0o700)
             owner = dict(invocation=label)
@@ -172,10 +172,24 @@ class DecisionReplay(unittest.TestCase):
             saved = dict(warm=rows[0], cases=rows[1:-1], tool=rows[-1])
             actual = dict(sha256=plan['binary'], cmd=spec['command'],
                           env={'STRATA_ROUTE_TAIL_SKIP': '0', **spec['env'][label]})
-            if recording:
-                _put(work/'release.jsonl', [dict(stopped=1, owner=old), *release[1:]])
+            if recording or fixed:
+                if label == spec['order'][0]:
+                    _put(work/'release.jsonl', [dict(stopped=1, owner=old), *release[1:]])
                 actual['env'].update(STRATA_OFFLINE='1', STRATA_START_RETRIES='0', STRATA_NO_PRESET='1',
                                      STRATA_KEEP_LEFTOVERS='1', CUDA_DEVICE_ORDER='PCI_BUS_ID', CUDA_VISIBLE_DEVICES='0')
+            if fixed:
+                lines = [s for s in lines if not any(k in s for k in
+                         ('PCIe probe:', 'CPU share rule:', 'PCIe share:', 'STRATA_VERIFY_DEVICE_HITS='))]
+                lines.insert(0, 'FileExpertSource: mapped pinned cache complement ready: resident 10.15 GiB, '
+                             'pinned 10.15 GiB in 6 s; page-locked and mapped')
+                if label.startswith('B'):
+                    lines = [s.replace('90.0% (1440 hits / 1600 lookups)', '90.9% (1440 hits / 1584 lookups); '
+                                       '16 more read by the GPU over PCIe or from another GPU (1.0% of all 1600 routed)')
+                             for s in lines]
+                saved.update(wall_s=50., tool_s=1.)
+                for row in saved['cases']:
+                    row.update(queue_s=0, ttft_s=1., visible_ttft_s=1., reply_s=1.5, verdict_s=2.)
+            if recording:
                 lines.insert(0, boundaries._HEADER)
                 # Five verifier rows, exactly 160 nonresident entries per request.
                 body = boundaries._cycle(1, 0) + boundaries._cycle(4, 1)
@@ -195,11 +209,86 @@ class DecisionReplay(unittest.TestCase):
                      'resources.jsonl': [dict(sample=1)], 'cases.jsonl': [dict(r, at=i) for i, r in enumerate(rows)]}
             if recording:
                 files['capture.json'] = receipt
+            if warm_stop and label == 'B1':
+                files.pop('panel.json')
+                files.pop('end.json')
+                files['safety.json'].update(gpu_free_min_mib=1900, mem_available_min=40 << 30, peak_cgroup_bytes=26 << 30)
+                files['cases.jsonl'] = [dict(event='invalid_output', name='warm', finish='stop', at=1,
+                                             prompt_tokens=28, completion_tokens=2, cached_tokens=0)]
+                first = next(i for i, s in enumerate(lines) if 'decode expert cache hit rate:' in s)
+                files['engine.log'] = ('\n'.join(lines[:first+1])+'\n').encode()
+                receipts.append({k: _put(arm/k, v) for k, v in files.items()})
+                continue
             hashes = {k: _put(arm/k, v) for k, v in files.items()}
             result = dict(panel=guard.digest(saved), cases=hashes['cases.jsonl'], safety=files['safety.json'])
             hashes['result.json'] = _put(arm/'result.json', result)
             receipts.append(hashes)
+            if fixed and outcome == 'completed':
+                panels[label] = saved
+                observations[label] = policy.audit(arm, saved, fixed=True)
+        if fixed and outcome == 'completed':
+            score = policy.evaluate(guard.MINIMUM, panels, bindings, observations)
+            _put(run/'decision.json', dict(plan=start['plan'], deployment=False, result=score,
+                                           charged_s=1234, remaining_s=guard.TOTAL-1234))
         return run, guard.digest([start, finish, paging, receipts]), journal
+
+    def test_fixed_share_recomputes_complete_score_and_rejects_relabelled_result(self):
+        run, receipt, journal = self._archive(fixed=True, outcome='completed')
+        args = ('campaign', str(run), '--evidence-sha256', receipt, '--journal-sha256', journal)
+        report = json.loads(self.cli(*args))
+        decision = run/'decision.json'
+        sealed = json.loads(decision.read_bytes())
+        self.assertEqual(report['score_sha256'], guard.digest(sealed['result']))
+        self.assertFalse(sealed['result']['eligible'])  # same wall time, no new solves
+        for label, totals in report['panels'].items():
+            self.assertEqual(totals['routes'], 22 * 1600)
+            self.assertEqual(totals['nonresident'], 22 * 160)
+            self.assertEqual(totals['offloaded'], 22 * 16 if label.startswith('B') else 0)
+            self.assertEqual(totals['writers_offloaded'], 22 if label.startswith('B') else 0)
+        decision.unlink()
+        sealed['result']['eligible'] = True
+        _put(decision, sealed)
+        self.cli(*args, status=1)
+
+    def test_rejected_fixed_share_returns_only_available_counters(self):
+        run, receipt, journal = self._archive(fixed=True)
+        args = ('campaign', str(run), '--evidence-sha256', receipt, '--journal-sha256', journal)
+        result = json.loads(self.cli(*args))
+        self.assertEqual(set(result['panels']), {'A1', 'B1'})
+        self.assertEqual(result['panels']['B1']['offloaded'], 352)
+        self.assertNotIn('score_sha256', result)
+        _put(run/'decision.json', dict(deployment=False))
+        self.cli(*args, status=1)
+
+    def test_stopped_warmup_is_not_a_writer_and_must_not_have_a_result(self):
+        run, receipt, journal = self._archive(fixed=True, warm_stop=True)
+        args = ('campaign', str(run), '--evidence-sha256', receipt, '--journal-sha256', journal)
+        result = json.loads(self.cli(*args))
+        self.assertEqual(list(result['panels']), ['A1'])
+        self.assertNotIn('score_sha256', result)
+        self.assertEqual(result['rejected_warmup'], dict(arm='B1', generated=2, offered=3, accepted=0,
+                         routes=1600, hits=1440, nonresident=160, pool=144, offloaded=16))
+        arm = run/'comparison'/'B1'
+        _put(arm/'result.json', dict(passed=False))
+        self.cli(*args, status=1)
+        (arm/'result.json').unlink()
+        (arm/'worker.jsonl').write_bytes(b'{"phase":"other"}\n')
+        self.cli(*args, status=1)
+
+    def test_stopped_warmup_rejects_extra_requests_bad_fanout_and_mismatched_metadata(self):
+        run, _, _ = self._archive(fixed=True, warm_stop=True)
+        arm = run/'comparison'/'B1'
+        data = replay._snapshot(arm, False, allow_warm_stop=True)[1]
+        binding = json.loads((run/'plan.json').read_bytes())['cases'][0]
+        record, = data['cases.jsonl']
+        for records in ([record, record], [dict(record, name='writer')], [dict(record, completion_tokens=3)],
+                        [dict(record, event='ungraded_sibling')], [dict(record, cached_tokens=False)]):
+            with self.assertRaises(Invalid):
+                replay._rejected_warm('B1', {**data, 'cases.jsonl': records}, binding)
+        log = data['engine.log']
+        for text in (log+log.splitlines()[-1]+'\n', log.replace('0 of 3', '0 of 4')):
+            with self.assertRaises(Invalid):
+                replay._rejected_warm('B1', {**data, 'engine.log': text}, binding)
 
     def test_completed_capture_replays_the_same_writer_range_but_never_measures(self):
         run, receipt, journal = self._archive(recording=True, outcome='completed')

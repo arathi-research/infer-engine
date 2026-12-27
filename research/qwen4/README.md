@@ -50,11 +50,20 @@ python3 -B run_deep256_decision_replay.py routes "$DUMP" \
 
 For `campaign`, use the original private run directory and the two independent
 digests from [public 31](../../docs/research/epochs/public-31.md),
-[public 32](../../docs/research/epochs/public-32.md) or
-[public 37](../../docs/research/epochs/public-37.md). Keep its sibling campaign
+[public 32](../../docs/research/epochs/public-32.md),
+[public 37](../../docs/research/epochs/public-37.md) or
+[public 39](../../docs/research/epochs/public-39.md). Keep its sibling campaign
 journals in place, including the predecessor. They bind the frozen plan and
 the previous release. This checks recorded work;
 it does not regrade code, infer tokens or turn a rejected run into a valid timing.
+
+For minimum-one, `campaign` reports GPU reads outside the lookup denominator
+and the number of writers affected. The fixed share is an argument, not an
+observed transfer. A complete window must reproduce the registered score
+from its four panels and match the saved decision (`score_sha256`). A
+rejected window can report counts for the released workers only, not a score.
+If the last worker stopped on its first response, `rejected_warmup` reports
+that request separately. It is not a writer panel or proof of the reply text.
 
 For a route capture, `campaign` also
 authenticates the private native dump and the return to stock serving. It

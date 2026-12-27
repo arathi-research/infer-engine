@@ -343,6 +343,51 @@ class Private(unittest.TestCase):
             g.stability_ledger(ledger, prior)
             g.policy_ledger(ledger, g.CAPTURE, parent)
 
+    def capture_return(self, outcome):
+        stop, prior, parent = self.stability_return()
+        for issue, track in ((31, 'draft-costs'), (32, 'expert-placement'), (37, g.CAPTURE)):
+            with self.assertRaisesRegex(RuntimeError, 'full capture chain'), self.lock(after_paging=stop) as ledger:
+                g.stability_ledger(ledger, prior)
+                g.policy_ledger(ledger, g.MINIMUM, parent)
+            with self.lock(after_paging=stop) as ledger:
+                g.stability_ledger(ledger, prior)
+                g.policy_ledger(ledger, track, parent)
+                ledger.reserve(issue, track, 'a'*64)
+                self.clock.return_value += 100
+                ledger.finish(True, outcome if track == g.CAPTURE else 'rejected')
+                parent = hashlib.sha256(ledger.path.read_bytes()).hexdigest()
+        return stop, prior, parent
+
+    def test_rejected_capture_does_not_admit_minimum_one(self):
+        stop, prior, parent = self.capture_return('rejected')
+        with self.assertRaisesRegex(RuntimeError, 'completed capture'), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.MINIMUM, parent)
+
+    def test_minimum_one_binds_the_capture_and_never_renews_a_spent_window(self):
+        stop, prior, parent = self.capture_return('completed')
+        with self.assertRaisesRegex(RuntimeError, 'predecessor'), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.MINIMUM, 'e'*64)
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            history = g.policy_ledger(ledger, g.MINIMUM, parent)
+            self.assertEqual(history, (g.STUDY, *g.POLICY_CAPS, g.CAPTURE))
+            self.assertAlmostEqual(ledger.used, 700.34)
+            self.assertEqual(ledger.reserve(39, g.MINIMUM, 'b'*64)['seconds'], 780)
+            self.clock.return_value += 200
+            ledger.finish(True, 'rejected')
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.MINIMUM, parent)
+            self.assertAlmostEqual(ledger.used, 900.34)
+            with self.assertRaisesRegex(RuntimeError, 'repeated'):
+                ledger.reserve(40, g.MINIMUM, 'c'*64)
+            ledger.path.unlink()
+        with self.assertRaises(FileNotFoundError), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.MINIMUM, parent)
+
     def test_policy_never_outlives_the_original_lease_or_replaces_a_missing_study(self):
         stop, prior = self.reviewed_roster()
         with self.lock(after_paging=stop) as ledger:
