@@ -58,7 +58,7 @@
 | [Public 31 · Fixed draft costs](epochs/public-31.md) | All six traced writers changed schedule. Stock solved 14/22 twice, fixed costs 13 and 11. One host swap-in invalidated timing. No combination |
 | [Public 32 · Decode expert placement](epochs/public-32.md) | A 15% starting PCIe share sent zero of 7,817 nonresident writer routes to the GPU. Stopped after B1. Replay distinct misses per layer before another trial |
 | [Public 35 · Offline decision replay](epochs/public-35.md) | Reconciled 132 writer requests and 11,533,760 routes. All 291 synthetic placement cases matched the native count rules. Capture real layer windows before testing minimum-one |
-| [Public 37 · Native route capture](epochs/public-37.md) | One untimed worker. Check distinct misses and projected PCIe work before any live minimum-one trial |
+| [Public 37 · Native route capture](epochs/public-37.md) | No dispatch reached seven misses. Minimum-one would move 1,121 of 8,157 misses across 22 writers. Test separately; no measured speedup |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
