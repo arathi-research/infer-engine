@@ -101,6 +101,13 @@ held-out counts. It neither installs a ranking nor starts a worker.
 The [registered split and decision](../../docs/research/epochs/public-43.md)
 refer to dispatches, not distinct model weights or wall time.
 
+The original capture **rejects** that static assumption. For the
+[observed-state diagnostic](../../docs/research/epochs/public-46.md), run
+`python3 -B deep256_profile_screen.py "$CAPTURE" "$PROFILE"` on the same
+two inputs. Success reports a verified veto (`screen=false`), not a
+successful candidate. `within` and `across` count changes between successive
+observations of a pair, not swaps or bytes transferred.
+
 ### Native expert arithmetic · public 42
 
 `deep256_campaign_arithmetic.py build "$RUN" "$CAPTURE"` needs a fresh
