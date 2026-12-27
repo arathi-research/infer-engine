@@ -35,7 +35,7 @@ All 291 combinations of miss count and share agreed with the pinned C++ count ru
 
 ## Evidence
 
-Use the [read-only CLI](../../../research/qwen4/README.md#offline-decision-replay--public-epoch-35) with the input fingerprints in the original reports. Reports contain no code, answer text, paths or per-expert IDs. Private evidence and synthetic inputs remain outside the repository.
+Use the [read-only CLI](../../../research/qwen4/README.md#offline-decision-replay) with the input fingerprints in the original reports. Reports contain no code, answer text, paths or per-expert IDs. Private evidence and synthetic inputs remain outside the repository.
 
 - Draft report SHA-256: `0046b291e04a21943e4115e8a491bf35aeffbe72d374db977b0099264443a82b`
 - Placement report SHA-256: `53a2e2d59654fbd9e52cdfac51d0a9d5663c087e6336951cc554b8c8c89c51c5`

@@ -2,7 +2,7 @@
 import re
 
 from deep256_panel import Invalid, need
-from deep256_replay_routes import LAYERS, MAX_LAYER_WINDOWS, MAX_LINE, TOP_K, _consume, replay
+from deep256_replay_routes import LAYERS, MAX_LAYER_WINDOWS, MAX_LINE, TOP_K, _consume
 
 _WRITERS = 22
 _BUFFER = 4096
@@ -13,7 +13,6 @@ _HEADER = re.compile('strata serve: window warm-up: ms per width '
                      + ' '.join(fr'{width}:{_MS}' for width in _STARTUP)
                      + fr', total {_MS} ms')
 _HEADER_LINE = re.compile(r'^[ \t]*strata[ \t]+serve:[ \t]*window[ \t]+warm-up\b[^\n]*', re.M)
-_WIDTH = re.compile(r'0 ([1-9]|1[0-2]) ')
 _UINT = re.compile(r'0|[1-9][0-9]{0,2}')
 
 
@@ -40,13 +39,25 @@ def _line(stream):
         raise Invalid('invalid route line') from None
 
 
-def _region(stream, windows, initial_widths):
-    for i in range(windows):
-        for layer in range(LAYERS):
-            line = _line(stream)
-            if layer == 0 and i < len(initial_widths):
-                need(line.startswith(f'0 {initial_widths[i]} '), 'unexpected route window width')
-            yield line
+def _region(stream, windows, initial):
+    # Stop on the last group of layer 39. Never peek into the next request.
+    report = _consume(iter(lambda: _line(stream), ''), 38, split12=True,
+                      stop_after=windows, initial=initial)
+    need(not report['policies']['cpu_only']['entries']['skipped'], 'skipped request routes')
+    return report
+
+
+def _warm_prompt(row):
+    # generate.cpp reads a short uncached text prompt through the verifier,
+    # reserving the last prompt token for the first single-row decode window.
+    n = row.get('n')
+    need(type(n) is int and 1 < n <= 65, 'unexpected short prompt length')
+    left = n - 1
+    widths = []
+    for width in reversed(_STARTUP):
+        count, left = divmod(left, width)
+        widths.extend([width] * count)
+    return widths
 
 
 def _cut(stream, observed):
@@ -128,50 +139,50 @@ def _tail_prefix(text, layer, width):
 
 
 def _tool(stream, size, observed, windows, total_width):
-    complete, widths, width, tail = 0, 0, None, ''
+    tail = ''
 
     def lines():
-        nonlocal complete, widths, width, tail
-        for i in range(windows):
-            for layer in range(LAYERS):
-                line = _line(stream)
-                if not line.endswith('\n'):
-                    need(i > 0, 'missing emitted tool delimiter')
-                    tail = line
-                    return
-                if layer == 0:
-                    match = _WIDTH.match(line)
-                    need(match is not None, 'invalid tool route window')
-                    width = int(match[1])
-                    need(i > 0 or width == 1, 'unexpected first tool window width')
-                    widths += width
-                complete += 1
-                yield line
-            if i == 0:
+        nonlocal tail
+        count = 0
+        while True:
+            line = _line(stream)
+            if not line.endswith('\n'):
+                tail = line
+                return
+            count += 1
+            yield line
+            if count == LAYERS:
                 need(stream.tell() <= observed, 'missing emitted tool delimiter')
 
-    _consume(lines(), 0, validate_prefix=True)
-    need(stream.tell() == size, 'extra tool route data')
-    whole, layer = divmod(complete, LAYERS)
-    remaining = windows - whole - bool(layer)
-    want = total_width - widths
-    if tail and not layer:
-        # The new window's width may be only partly present in the last line.
-        lo = max(1, want - _MAX_WIDTH * (remaining - 1))
-        hi = min(_MAX_WIDTH, want - (remaining - 1))
-        need(any(_tail_prefix(tail, 0, w) for w in range(lo, hi + 1)), 'invalid tool route tail')
-    else:
-        need(remaining <= want <= _MAX_WIDTH * remaining, 'tool route width mismatch')
-        need(not tail or _tail_prefix(tail, layer, width), 'invalid tool route tail')
-
-    if complete < windows * LAYERS:
-        need(size == observed, 'partial tool route after final observation')
-        # Even with one-digit widths, counts and eight one-digit entries,
-        # missing lines take 58 bytes plus a byte for layer indices >= 10.
-        missing = windows * LAYERS - complete
-        two_digit_layers = (LAYERS - 10) * (windows - whole - 1) + LAYERS - max(layer, 10)
-        minimum = 58 * missing + two_digit_layers - min(len(tail), 57 + (layer >= 10))
-        need(minimum <= _BUFFER, 'tool route tail exceeds buffering')
+    whole, used, index, width, groups = _consume(lines(), 0, split12=True, initial=(1,), validate_prefix=True)
+    need(stream.tell() == size and whole <= windows, 'extra tool route data')
+    if whole == windows:
+        need(not tail and not index and used == total_width, 'tool route width mismatch')
+        return
+    need(size == observed, 'partial tool route after final observation')
+    # One 40-layer group occupies at least 40*58 + 30 bytes even with
+    # single-digit expert IDs. Two entirely missing groups cannot fit.
+    later = windows - whole - 1
+    need(later <= 1, 'tool route tail exceeds buffering')
+    valid_prefix = False
+    for logical in _STARTUP:
+        lanes = 2 if logical == 12 else 1
+        physical = logical // lanes
+        if index and (physical != width or (index > 1 and groups != lanes)):
+            continue
+        rest = total_width - used - logical
+        if (later == 0 and rest != 0) or (later == 1 and not 1 <= rest <= 6):
+            continue
+        layer = index // lanes
+        if tail and not _tail_prefix(tail, layer, physical):
+            continue
+        valid_prefix = True
+        minimum = (58 * LAYERS + LAYERS - 10) * (lanes + later)
+        minimum -= 58 * index + max(0, index - 10 * lanes)
+        minimum -= min(len(tail), 57 + (layer >= 10))
+        if minimum <= _BUFFER:
+            return
+    raise Invalid('tool route tail exceeds buffering' if valid_prefix else 'malformed tool route tail')
 
 
 def split(stream, rows, offsets, log):
@@ -196,15 +207,14 @@ def split(stream, rows, offsets, log):
     size = _cut(stream, offsets[-1])
     stream.seek(0)
 
-    startup = replay(_region(stream, len(_STARTUP), _STARTUP))
-    need(not startup['policies']['cpu_only']['entries']['skipped'], 'skipped startup routes')
+    _region(stream, len(_STARTUP), _STARTUP)
     _cut(stream, offsets[0])
+    prompt = _warm_prompt(rows[0])
+    _region(stream, len(prompt), prompt)
     reports = []
     for i, (windows, total_width) in enumerate(shapes[:-1]):
-        report = replay(_region(stream, windows, (1,)), fraction=0.15)
-        need(not report['policies']['cpu_only']['entries']['skipped'], 'skipped request routes')
-        need(report['windows'] == windows and
-             sum(int(w) * n for w, n in report['widths'].items()) == total_width, 'request route width mismatch')
+        report = _region(stream, windows, (1,))
+        need(sum(int(w) * n for w, n in report['widths'].items()) == total_width, 'request route width mismatch')
         boundary = _cut(stream, offsets[i + 1])
         if i == 0:
             start = boundary

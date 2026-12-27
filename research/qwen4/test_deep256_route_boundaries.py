@@ -12,6 +12,8 @@ _TOOL = (1, 2, 3)
 
 
 def _cycle(width, misses):
+    if width == 12:
+        return b''.join(line * 2 for line in _cycle(6, misses).splitlines(keepends=True))
     body = ''.join(f' {i}:{width}:{int(i >= misses)}' for i in range(8))
     return ''.join(f'{layer} {width} 8 {misses} |{body}\n' for layer in range(40)).encode('ascii')
 
@@ -30,7 +32,8 @@ def _receipt(widths):
 def _panel(*, startup=_STARTUP, warm=(1, 4), writers=_WRITERS, tool=_TOOL):
     shapes = [warm, *writers, tool]
     rows = [_receipt(widths) for widths in shapes]
-    chunks = [_region(startup, 8), _region(warm, 7)]
+    rows[0]['n'] = 28
+    chunks = [_region(startup, 8), _region((12, 12, 3), 7) + _region(warm, 7)]
     chunks.extend(_region(widths, i % 6) for i, widths in enumerate(writers))
     chunks.append(_region(tool, 6))
     return rows, chunks
@@ -61,6 +64,28 @@ class RouteBoundariesTest(unittest.TestCase):
         self.assertNotIn('6', reports[-1]['miss_histogram'])
         self.assertNotIn('7', reports[0]['miss_histogram'])
         self.assertNotIn('8', reports[0]['miss_histogram'])
+
+    def test_prompt_and_decode_split_windows_have_independent_boundaries(self):
+        rows, chunks = _panel(writers=[(1, 12, 6)] * 22, tool=(1, 12))
+        start, end, reports = _split(rows, chunks)
+        self.assertEqual((start, end), (_offsets(chunks)[1], _offsets(chunks)[-2]))
+        self.assertEqual(reports[1]['windows'], 3)
+        self.assertEqual(reports[1]['widths'], {'1': 1, '12': 1, '6': 1})
+        self.assertEqual(reports[1]['miss_histogram'], {'1': 160})
+        self.assertEqual(reports[1]['policies']['fraction_min1']['entries']['pcie'], 0)
+        # A dropped half, or treating the short prompt as decode, cannot be
+        # repaired by accepting another cycle of equal width later.
+        for replacement in (_region((12, 3, 12, 1, 4), 7), _region((1, 4), 7)):
+            with self.assertRaises(Invalid):
+                _split(rows, [chunks[0], replacement, *chunks[2:]])
+        with self.assertRaises(Invalid):
+            _split([dict(rows[0], n=27), *rows[1:]], chunks)
+        lines = chunks[2].splitlines(keepends=True)
+        with self.assertRaises(Invalid):
+            _split(rows, [*chunks[:2], b''.join(lines[:63] + lines[64:]), *chunks[3:]])
+        # Last unscored tool group partially buffered, either side of a pair.
+        for cut in (1, 70, 650, 2000):
+            self.assertEqual(_split(rows, [*chunks[:-1], chunks[-1][:-cut]])[:2], (start, end))
 
     def test_equal_adjacent_byte_sizes_do_not_merge_or_reorder(self):
         rows, chunks = _panel(writers=[(1,)] * 22)

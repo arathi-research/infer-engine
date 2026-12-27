@@ -41,6 +41,20 @@ layer is eligible and no helpers or peers; actual offloads are separate.
 cover at least 5% of all nonresident writer entries **and** touch at least
 six writers. This does not predict speed, quality or transfer cost.
 
+## Reading the native layout
+
+The first decoder rejected the seventh startup width before computing any
+placement result. [Format finding](https://github.com/arathi-research/infer-engine/issues/37#issuecomment-8107211134):
+`verify.cpp` splits a wide solo window into two groups. Each 12-row window
+has two consecutive six-row dispatches per layer. `expert_source.cpp` makes
+a separate rounding decision for each. Count one logical window for the
+draft receipt but two decisions per layer; do not merge expert sets.
+`generate.cpp` also reads the first 27 tokens of the 28-token warm prompt
+through the verifier (12, 12, 3). The last token starts its width-one decode.
+Require all of these widths in order, not a search for the first plausible
+writer boundary. Only the offline decoder changed; the capture and screen
+are unchanged.
+
 ## Limits
 
 One idle-only window, 480 seconds including a 180-second recovery reserve.

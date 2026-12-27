@@ -242,12 +242,12 @@ def replay_campaign(run, evidence, journal):
     return result
 
 
-def replay_routes(path, sha256, windows, source, fraction):
+def replay_routes(path, sha256, windows, source, fraction, *, split12=False):
     """Hash the actual consumed stream and bind its independently expected cycle count."""
     need(_SHA.fullmatch(sha256) and source in ('native', 'synthetic') and type(windows) is int and
          0 < windows <= routes.MAX_LAYER_WINDOWS // routes.LAYERS, 'invalid route provenance')
     size = guard.owned(path, mode=0o400).st_size
-    need(0 < size <= windows * routes.LAYERS * routes.MAX_LINE, 'invalid dump size')
+    need(0 < size <= windows * routes.LAYERS * routes.MAX_LINE * (2 if split12 else 1), 'invalid dump size')
     digest = hashlib.sha256()
 
     def lines(stream):
@@ -256,7 +256,9 @@ def replay_routes(path, sha256, windows, source, fraction):
             yield raw.decode('ascii')
 
     with path.open('rb') as stream:
-        result = routes.replay(lines(stream), fraction=fraction)
+        result = routes.replay(lines(stream), fraction=fraction, split12=split12)
+    if split12:
+        result['layout'] = 'split12'
     need(digest.hexdigest() == sha256 and result['windows'] == windows, 'different route capture')
     return dict(kind='routes', source=source, source_sha256=sha256, planned_only=True, **result)
 
@@ -279,12 +281,15 @@ def main(argv=None):
     route.add_argument('--windows', type=int, required=True)
     route.add_argument('--source', choices=('synthetic', 'native'), required=True)
     route.add_argument('--fraction', type=float, default=0.15)
+    route.add_argument('--split12', action='store_true',
+                       help='width 12 uses two adjacent six-row dispatches per layer; count logical windows')
     args = parser.parse_args(argv)
     try:
         if args.mode == 'campaign':
             result = replay_campaign(args.run.absolute(), args.evidence_sha256, args.journal_sha256)
         else:
-            result = replay_routes(args.dump.absolute(), args.sha256, args.windows, args.source, args.fraction)
+            result = replay_routes(args.dump.absolute(), args.sha256, args.windows, args.source, args.fraction,
+                                   split12=args.split12)
         print(json.dumps(dict(version=1, measured=False, deployment=False, **result),
                          sort_keys=True, allow_nan=False, separators=(',', ':')))
     except Invalid as error:

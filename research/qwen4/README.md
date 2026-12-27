@@ -35,7 +35,7 @@ These must refer to the original matching private artifacts; the existing hash
 and identity checks still apply. Setting paths does not authorize GPU execution
 or replace the exclusive GPU handoff.
 
-### Offline decision replay · public epochs 35 and 37
+### Offline decision replay
 
 Run from this directory. No model, running worker, GPU, host configuration or
 network access is needed. The command reads evidence and writes a single JSON
@@ -60,7 +60,11 @@ For a route capture, `campaign` also
 authenticates the private native dump and the return to stock serving. It
 counts only the 22 writers, not startup, warm-up or the terminal tool.
 `capture.writer_range` identifies the writer bytes (end exclusive) and
-their SHA-256 for an independent `routes` run. Keep both files private.
+their SHA-256 for an independent `routes` run. Add `--split12` for the
+epoch 37 layout: a 12-row verification window emits two six-row dispatches
+per layer. Supply the logical window count to `--windows`. The miss histogram
+counts each dispatch separately, as the native placement rule does. Without
+`--split12`, the reader requires one dispatch per layer. Keep both files private.
 `capture.screen` is a threshold for further research, not a speed estimate.
 
 For `routes`, use an owned, sealed (0400), complete `STRATA_ROUTE_DUMP` with

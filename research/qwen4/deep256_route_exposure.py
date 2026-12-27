@@ -39,11 +39,12 @@ def _validate(report, row, counters):
     layer_windows = _count(report['layer_windows'])
     need(report['layers'] == 40 and type(report['layers']) is int and
          report['fraction_num'] == 38 and type(report['fraction_num']) is int and
-         windows > 0 and layer_windows == 40 * windows, 'invalid replay geometry')
+         windows > 0, 'invalid replay geometry')
     widths = _histogram(report['widths'], 1, 12)
-    hist = _histogram(report['miss_histogram'], 0, 96)
-    need(sum(widths.values()) == windows and sum(hist.values()) == layer_windows and
-         all(int(key) <= 8 * max(map(int, widths)) for key in hist),
+    hist = _histogram(report['miss_histogram'], 0, 48)
+    need(layer_windows == 40 * (windows + widths.get('12', 0)) and
+         sum(widths.values()) == windows and sum(hist.values()) == layer_windows and
+         all(int(key) <= 8 * min(6, max(map(int, widths))) for key in hist),
          'invalid replay geometry')
     native = row['native']
     offered, accepted = native.get('draft_n', 0), native.get('draft_n_accepted', 0)
@@ -81,11 +82,11 @@ def _validate(report, row, counters):
         if kind == 'entries':
             need(f['pcie'] >= fixed['distinct']['pcie'] and
                  m['pcie'] - f['pcie'] >= extra and
-                 f['pcie'] <= 12 * chosen and m['pcie'] - f['pcie'] <= 12 * extra,
+                 f['pcie'] <= 6 * chosen and m['pcie'] - f['pcie'] <= 6 * extra,
                  'inconsistent replay assignments')
     d, e = base['distinct'], base['entries']
     need(8 * layer_windows <= d['cpu'] + d['resident'] <= 320 * verified and
-         d['cpu'] <= e['cpu'] <= 12 * d['cpu'] and d['resident'] <= e['resident'] <= 12 * d['resident'] and
+         d['cpu'] <= e['cpu'] <= 6 * d['cpu'] and d['resident'] <= e['resident'] <= 6 * d['resident'] and
          e['cpu'] == counters['misses'] and e['resident'] == counters['hits'] and
          e['cpu'] + e['resident'] == verified * 320,
          'writer placement mismatch')

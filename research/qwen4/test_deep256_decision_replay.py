@@ -79,6 +79,24 @@ class DecisionReplay(unittest.TestCase):
         self.cli(*args[:-1], '4', status=1)  # losing a complete cycle must also be detected
         self.cli(*args, '--execute', status=2)
 
+    def test_split_dispatches_are_not_merged_at_the_pcie_rounding_threshold(self):
+        path = self.root/'split.dump'
+        a = boundaries._cycle(6, 1).splitlines(keepends=True)
+        b = boundaries._cycle(6, 2).splitlines(keepends=True)
+        raw = b''.join(x+y for x, y in zip(a, b))
+        digest = _put(path, raw)
+        args = ('routes', str(path), '--source', 'synthetic', '--windows', '1')
+        self.cli(*args, '--sha256', digest, status=1)
+        result = json.loads(self.cli(*args, '--split12', '--sha256', digest))
+        self.assertEqual(result['widths'], {'12': 1})
+        self.assertEqual(result['miss_histogram'], {'1': 40, '2': 40})
+        self.assertEqual(result['policies']['fraction_min1']['entries']['pcie'], 240)
+        self.assertEqual(result['policies']['fraction']['entries']['pcie'], 0)
+        for bad in (b''.join(a + b), raw + b[-1], raw[:-len(b[-1])],
+                    raw.replace(b'1 6 8 1 |', b'1 5 8 1 |', 1), boundaries._cycle(5, 1) * 2):
+            path.unlink()
+            self.cli(*args, '--split12', '--sha256', _put(path, bad), status=1)
+
     def test_missing_digest_links_bad_encoding_and_unsealed_inputs_fail_closed(self):
         path = self.root/'private-marker.dump'
         args = ('routes', str(path), '--windows', '1', '--source', 'native')
@@ -161,7 +179,8 @@ class DecisionReplay(unittest.TestCase):
                 lines.insert(0, boundaries._HEADER)
                 # Five verifier rows, exactly 160 nonresident entries per request.
                 body = boundaries._cycle(1, 0) + boundaries._cycle(4, 1)
-                chunks = [boundaries._region(boundaries._STARTUP, 0)] + [body] * 24
+                chunks = [boundaries._region(boundaries._STARTUP, 0),
+                          boundaries._region((12, 12, 3), 0) + body] + [body] * 23
                 path = arm/capture.DUMP
                 path.write_bytes(b''.join(chunks))
                 path.chmod(0o600)
