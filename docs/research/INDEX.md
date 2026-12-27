@@ -60,6 +60,7 @@
 | [Public 35 · Offline decision replay](epochs/public-35.md) | Reconciled 132 writer requests and 11,533,760 routes. All 291 synthetic placement cases matched the native count rules. Capture real layer windows before testing minimum-one |
 | [Public 37 · Native route capture](epochs/public-37.md) | No dispatch reached seven misses. Minimum-one would move 1,121 of 8,157 misses across 22 writers. Test separately; no measured speedup |
 | [Public 39 · Minimum-one placement](epochs/public-39.md) | GPU read 68 of 276 misses on B1’s warm-up, but the reply failed the exact check. No candidate writers, no speed comparison. Keep stock |
+| [Public 41 · Forced frontier](epochs/public-41.md) | Compare matched short-prompt and continuation positions, separating repeat drift from placement differences |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 

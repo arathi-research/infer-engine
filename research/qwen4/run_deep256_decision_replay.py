@@ -10,6 +10,7 @@ import sys
 import deep256_campaign as campaign
 import deep256_campaign_capture as capture
 import deep256_campaign_exposure as exposure
+import deep256_campaign_frontier as frontier
 import deep256_campaign_guard as guard
 import deep256_campaign_pairs as pairs
 import deep256_campaign_placement as placement
@@ -44,7 +45,7 @@ def _absent(path):
     need(not path.is_symlink() and not path.exists(), 'unexpected decision or private residue')
 
 
-def _snapshot(folder, probe, *, allow_warm_stop=False):
+def _snapshot(folder, probe, *, allow_warm_stop=False, forced=False):
     """Digest exactly the bytes interpreted below, in the published rejected-window format."""
     guard.owned(folder, mode=0o700, directory=True)
     for name in ('private.json', 'spec.tmp'):
@@ -63,6 +64,10 @@ def _snapshot(folder, probe, *, allow_warm_stop=False):
         files += ('schedule.json',)
     if folder.name == capture.ARM:
         files += ('capture.json',)
+    if forced:
+        for name in frontier.FILES.values():
+            _absent(folder / name)
+        files += ('frontier.json',)
     hashes, data = {}, {}
     for name in files:
         raw = _read(folder / name)
@@ -86,6 +91,7 @@ def _archive(run, evidence, journal):
     guard.private(directory, run.parent)
     need(track in guard.CHAIN_CAPS and plan['run'] == str(run), 'wrong policy run')
     recorded, fixed = track == guard.CAPTURE, track == guard.MINIMUM
+    forced = track == guard.FRONTIER
     raw = _read(directory / (track + '.jsonl'))
     need(hashlib.sha256(raw).hexdigest() == journal, 'different campaign journal')
     start, finish = _rows(raw)
@@ -93,12 +99,12 @@ def _archive(run, evidence, journal):
          start['track'] == finish['track'] == track and start['issue'] == finish['issue'] == issue and
          start['boot'] == finish['boot'] and start['plan'] == guard.digest(plan) and
          finish['prev'] == guard.digest(start) and finish['restored'] is True and
-         (finish['outcome'] == 'rejected' or (recorded or fixed) and finish['outcome'] == 'completed'),
+         (finish['outcome'] == 'rejected' or (recorded or fixed or forced) and finish['outcome'] == 'completed'),
          'unbound or unfinished policy archive')
     # freeze() adds the last released journal to the portable recipe. Bind
     # that actual file and the hash chain without opening a new ledger.
     parent = {'draft-costs': guard.STUDY, 'expert-placement': 'draft-costs',
-              guard.CAPTURE: 'expert-placement', guard.MINIMUM: guard.CAPTURE}[track]
+              guard.CAPTURE: 'expert-placement', guard.MINIMUM: guard.CAPTURE, guard.FRONTIER: guard.MINIMUM}[track]
     previous = _read(directory / (parent + '.jsonl'))
     _, handback = _rows(previous)
     need(handback['event'] == 'finish' and handback['track'] == parent and handback['restored'] is True and
@@ -110,7 +116,10 @@ def _archive(run, evidence, journal):
     work = run / 'comparison'
     guard.owned(work, mode=0o700, directory=True)
     paging = panel._json(_read(work / 'paging.json'))
-    handler = capture if recorded else policy
+    if forced:
+        need(handback['outcome'] == 'rejected', 'wrong minimum-one predecessor')
+        _absent(work / frontier.FORCE)
+    handler = frontier if forced else capture if recorded else policy
     expected = handler.prepare(plan['cfg'], run, track)
     expected['parent'] = hashlib.sha256(previous).hexdigest()
     need(plan['profile'] == 'SOLO' and plan['seed'] == 173 and plan['trial'] == expected.get('trial', plan['cfg']) and
@@ -127,7 +136,7 @@ def _archive(run, evidence, journal):
         required = 1
     need(found == set(order[:len(found)]) and len(found) >= required, 'incomplete policy pair')
     labels = order[:len(found)]
-    arms = {label: _snapshot(work / label, label in policy.PROBES,
+    arms = {label: _snapshot(work / label, label in policy.PROBES, forced=forced,
                             allow_warm_stop=fixed and finish['outcome'] == 'rejected' and label == labels[-1])
             for label in labels}
     receipts = [hashes for hashes, _ in arms.values()]
@@ -179,7 +188,10 @@ def _worker(plan, label, data, hashes, baseline):
     need(effective == data['end.json'] and result['safety'] == safety, 'final worker evidence changed')
     need(result['panel'] == guard.digest(saved) and result['cases'] == hashes['cases.jsonl'],
          'unbound panel or request journal')
-    rows = saved['probe'] if label in policy.PROBES else [saved['warm'], *saved['cases'], saved['tool']]
+    if plan['track'] == guard.FRONTIER:
+        rows = [saved['warm']]
+    else:
+        rows = saved['probe'] if label in policy.PROBES else [saved['warm'], *saved['cases'], saved['tool']]
     records = data['cases.jsonl']
     need(all(a['at'] < b['at'] for a, b in zip(records, records[1:])) and
          [{k: v for k, v in r.items() if k != 'at'} for r in records] == rows,
@@ -247,9 +259,10 @@ def replay_campaign(run, evidence, journal):
     bindings = plan['cases']
     _manifest(bindings)
     recorded, fixed = plan['track'] == guard.CAPTURE, plan['track'] == guard.MINIMUM
+    forced = plan['track'] == guard.FRONTIER
     first = plan['spec']['order'][0]
     baseline = arms[first][1]['effective.json']['env']
-    if recorded or fixed:
+    if recorded or fixed or forced:
         baseline = dict(STRATA_ROUTE_TAIL_SKIP='0', STRATA_OFFLINE='1', STRATA_START_RETRIES='0',
                         STRATA_NO_PRESET='1', STRATA_KEEP_LEFTOVERS='1', CUDA_DEVICE_ORDER='PCI_BUS_ID',
                         CUDA_VISIBLE_DEVICES='0')
@@ -265,6 +278,10 @@ def replay_campaign(run, evidence, journal):
         rows = _worker(plan, label, data, hashes, baseline)
         if rows is None:
             result['rejected_warmup'] = _rejected_warm(label, data, bindings[0])
+            continue
+        if forced:
+            observations[label] = frontier.audit(label, data['panel.json'], bindings[0], data['engine.log'],
+                                                 data['frontier.json'])
             continue
         if recorded:
             _handback(run, plan, finish, paging, data['capture.json'])
@@ -287,6 +304,11 @@ def replay_campaign(run, evidence, journal):
             observed = placement.observe(data['engine.log'], rows, gpu_misses=hybrid,
                                          routes_per_row=routes.LAYERS * routes.TOP_K)
             panels[label] = dict(_counts(_cases(rows, bindings), observed), logged_fractions=observed['fractions'])
+    if forced:
+        diagnostic = frontier.compare({label: data['frontier.json'] for label, (_, data) in arms.items()},
+                                      observations)
+        _handback(run, plan, finish, paging, diagnostic)
+        return dict(result, frontier=diagnostic)
     if fixed:
         score = None
         if finish['outcome'] == 'completed':

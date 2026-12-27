@@ -388,6 +388,36 @@ class Private(unittest.TestCase):
             g.stability_ledger(ledger, prior)
             g.policy_ledger(ledger, g.MINIMUM, parent)
 
+    def test_forced_frontier_requires_released_rejection_and_preserves_charge(self):
+        stop, prior, parent = self.capture_return('completed')
+        with self.assertRaisesRegex(RuntimeError, 'minimum-one handback'), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.FRONTIER, parent)
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.MINIMUM, parent)
+            ledger.reserve(39, g.MINIMUM, 'a'*64)
+            self.clock.return_value += 113
+            ledger.finish(True, 'rejected')
+            sealed = hashlib.sha256(ledger.path.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(RuntimeError, 'predecessor'), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.FRONTIER, parent)
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            history = g.policy_ledger(ledger, g.FRONTIER, sealed)
+            self.assertEqual(history[-1], g.MINIMUM)
+            self.assertAlmostEqual(ledger.used, 813.34)
+            self.assertEqual(ledger.reserve(41, g.FRONTIER, 'b'*64)['seconds'], 480)
+            self.clock.return_value += 140
+            ledger.finish(True, 'completed')
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.FRONTIER, sealed)
+            self.assertAlmostEqual(ledger.used, 953.34)
+            with self.assertRaisesRegex(RuntimeError, 'repeated'):
+                ledger.reserve(42, g.FRONTIER, 'c'*64)
+
     def test_policy_never_outlives_the_original_lease_or_replaces_a_missing_study(self):
         stop, prior = self.reviewed_roster()
         with self.lock(after_paging=stop) as ledger:
