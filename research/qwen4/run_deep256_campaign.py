@@ -28,7 +28,7 @@ ROOT = h.R.parents[1]
 # not a historical epoch number or a user-supplied Python import path.
 MODULES = {'avx-prefetch': 'avx', 'cuda-down': 'device', 'effort': 'effort', 'mixed-prefix': 'prefix',
            'cpu-overlap': 'overlap', 'duo': 'width', 'quad': 'width', policy.STUDY: 'mtp',
-           **dict.fromkeys(policy.POLICY_CAPS, 'policy')}
+           **dict.fromkeys(policy.POLICY_CAPS, 'policy'), policy.CAPTURE: 'capture'}
 
 
 def _git(*args):
@@ -106,7 +106,7 @@ def freeze(run, issue, track, directory, handler, *, after_paging=None, history=
     independent = audit.preflight()
     need(len(checks['tasks']) == 16 and len(independent) == 10, 'incomplete grading controls')
     cases = common.manifest(fixtures)
-    if track in policy.POLICY_CAPS:
+    if track in policy.CHAIN_CAPS:
         need(after_paging and history, 'policy study needs the verified chain')
         spec = handler.prepare(cfg, run, track)
         spec['parent'] = guard.sha(directory/(history[-1]+'.jsonl'))
@@ -183,7 +183,7 @@ def main():
     gpu_data_root.require_shared_data_root()
     run = Path(args.run)
     need(str(run) == args.run and str(h.D.parent.parent) == os.environ['INFER_DATA_DIR'], 'non-canonical root or run')
-    policy_trial = args.track in policy.POLICY_CAPS
+    policy_trial = args.track in policy.CHAIN_CAPS
     chained = args.track == policy.STUDY or policy_trial
     need(chained == (args.stability_parent is not None) and
          (not chained or (args.after_paging and args.stability_parent)) and

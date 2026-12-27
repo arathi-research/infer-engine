@@ -8,6 +8,7 @@ import re
 import sys
 
 import deep256_campaign as campaign
+import deep256_campaign_capture as capture
 import deep256_campaign_exposure as exposure
 import deep256_campaign_guard as guard
 import deep256_campaign_pairs as pairs
@@ -52,6 +53,8 @@ def _snapshot(folder, probe):
     files = (*ARM_FILES, 'engine.log', 'resources.jsonl')
     if probe:
         files += ('schedule.json',)
+    if folder.name == capture.ARM:
+        files += ('capture.json',)
     hashes, data = {}, {}
     for name in files:
         raw = _read(folder / name)
@@ -73,7 +76,8 @@ def _archive(run, evidence, journal):
     guard.private(run, run.parent, issue)
     directory = Path(plan['campaign'])
     guard.private(directory, run.parent)
-    need(track in guard.POLICY_CAPS and plan['run'] == str(run), 'wrong policy run')
+    need(track in guard.CHAIN_CAPS and plan['run'] == str(run), 'wrong policy run')
+    recorded = track == guard.CAPTURE
     raw = _read(directory / (track + '.jsonl'))
     need(hashlib.sha256(raw).hexdigest() == journal, 'different campaign journal')
     start, finish = _rows(raw)
@@ -81,20 +85,24 @@ def _archive(run, evidence, journal):
          start['track'] == finish['track'] == track and start['issue'] == finish['issue'] == issue and
          start['boot'] == finish['boot'] and start['plan'] == guard.digest(plan) and
          finish['prev'] == guard.digest(start) and finish['restored'] is True and
-         finish['outcome'] == 'rejected', 'unbound or unfinished policy archive')
+         (finish['outcome'] == 'rejected' or recorded and finish['outcome'] == 'completed'),
+         'unbound or unfinished policy archive')
     # freeze() adds the last released journal to the portable recipe. Bind
     # that actual file and the hash chain without opening a new ledger.
-    parent = guard.STUDY if track == 'draft-costs' else 'draft-costs'
+    parent = {'draft-costs': guard.STUDY, 'expert-placement': 'draft-costs',
+              guard.CAPTURE: 'expert-placement'}[track]
     previous = _read(directory / (parent + '.jsonl'))
     _, handback = _rows(previous)
     need(handback['event'] == 'finish' and handback['track'] == parent and handback['restored'] is True and
          start['prev'] == guard.digest(handback) and start['boot'] == handback['boot'] and
          start['at'] >= handback['at'], 'different campaign predecessor')
-    _absent(run / 'decision.json')
+    if finish['outcome'] == 'rejected':
+        _absent(run / 'decision.json')
     work = run / 'comparison'
     guard.owned(work, mode=0o700, directory=True)
     paging = panel._json(_read(work / 'paging.json'))
-    expected = policy.prepare(plan['cfg'], run, track)
+    handler = capture if recorded else policy
+    expected = handler.prepare(plan['cfg'], run, track)
     expected['parent'] = hashlib.sha256(previous).hexdigest()
     need(plan['profile'] == 'SOLO' and plan['seed'] == 173 and plan['trial'] == plan['cfg'] and
          plan['argv'] == plan['stock_argv'] == expected['command'] and plan['spec'] == expected,
@@ -103,12 +111,33 @@ def _archive(run, evidence, journal):
     found = {path.name for path in work.iterdir() if path.is_dir()}
     # The placement trial stopped after B1. Never invent absent arms. Scheduling
     # requires both entire diagnostic traces, after the four measured arms.
-    need(found == set(order[:len(found)]) and len(found) >= 2 and
-         (track != 'draft-costs' or len(found) == len(order)), 'incomplete policy pair')
+    required = 2 if track == 'expert-placement' else len(order)
+    need(found == set(order[:len(found)]) and len(found) >= required, 'incomplete policy pair')
     arms = {label: _snapshot(work / label, label in policy.PROBES) for label in order[:len(found)]}
     receipts = [hashes for hashes, _ in arms.values()]
-    need(guard.digest([start, finish, paging, receipts]) == evidence, 'different rejected-window evidence')
-    return plan, arms
+    need(guard.digest([start, finish, paging, receipts]) == evidence, 'different window evidence')
+    if recorded:
+        _handback(run, plan, finish, paging, arms[capture.ARM][1]['capture.json'])
+    return plan, arms, finish['outcome']
+
+
+def _handback(run, plan, finish, paging, receipt):
+    work = run / 'comparison'
+    old = plan['predecessor']
+    release = _rows(_read(work / 'release.jsonl'))
+    restored = panel._json(_read(work / 'restored.json'))
+    verified = panel._json(_read(work / 'verified.json'))
+    need(traces.drained(release) and release[0]['owner'] == old == panel._json(_read(work / 'before.json')) and
+         verified == dict(idle=True, restarted=True, owner=restored) and
+         restored['boot'] == old['boot'] == finish['boot'] and restored['unit'] == old['unit'] and
+         restored['group'] == old['group'] and
+         restored['invocation'] != old['invocation'] and not paging['violations'] and paging['swap_out_pages'] == 0,
+         'unverified capture handback')
+    if finish['outcome'] == 'completed':
+        decision = panel._json(_read(run / 'decision.json'))
+        need(not paging['warning'] and decision['deployment'] is False and decision['plan'] == guard.digest(plan)
+             and decision['result'] == receipt and finish['elapsed'] <= decision['charged_s'] <= guard.TOTAL
+             and decision['remaining_s'] == guard.TOTAL - decision['charged_s'], 'unbound capture decision')
 
 
 def _manifest(bindings):
@@ -151,11 +180,15 @@ def _probe(rows, bindings, log):
     return rows[:-1]
 
 
-def _writers(rows, bindings, log, hybrid):
+def _cases(rows, bindings):
     pairs._aux(rows[0], bindings[0], 'warm', 'stop')
     pairs._aux(rows[-1], bindings[23], 'tool', 'tool_calls')
-    cases = [pairs._case(r, b, i, False) for i, (r, b) in
-             enumerate(zip(rows[1:-1], bindings[1:23], strict=True))]
+    return [pairs._case(r, b, i, False) for i, (r, b) in
+            enumerate(zip(rows[1:-1], bindings[1:23], strict=True))]
+
+
+def _writers(rows, bindings, log, hybrid):
+    cases = _cases(rows, bindings)
     exposure.audit('S', log, rows)
     fanout = routes.LAYERS * routes.TOP_K
     observed = placement.observe(log, rows, gpu_misses=hybrid, routes_per_row=fanout)
@@ -169,26 +202,39 @@ def _writers(rows, bindings, log, hybrid):
 
 def replay_campaign(run, evidence, journal):
     """Authenticate a closed campaign; output counts only, never a new verdict."""
-    plan, arms = _archive(run, evidence, journal)
+    plan, arms, outcome = _archive(run, evidence, journal)
     bindings = plan['cases']
     _manifest(bindings)
-    baseline = arms['A1'][1]['effective.json']['env']
+    recorded = plan['track'] == guard.CAPTURE
+    first = plan['spec']['order'][0]
+    baseline = arms[first][1]['effective.json']['env']
+    if recorded:
+        baseline = dict(STRATA_ROUTE_TAIL_SKIP='0', STRATA_OFFLINE='1', STRATA_START_RETRIES='0',
+                        STRATA_NO_PRESET='1', STRATA_KEEP_LEFTOVERS='1', CUDA_DEVICE_ORDER='PCI_BUS_ID',
+                        CUDA_VISIBLE_DEVICES='0')
     need(baseline.get('STRATA_ROUTE_TAIL_SKIP') == '0' and not
          {'STRATA_SPEC_FIXED', 'STRATA_SPEC_TRACE', 'STRATA_VERIFY_DEVICE_HITS'} & baseline.keys(),
          'confounded control policy')
     need(len({a['owner.json']['invocation'] for _, a in arms.values()}) == len(arms), 'reused worker')
+    result = dict(kind=plan['track'], issue=plan['issue'], plan_sha256=guard.digest(plan),
+                  journal_sha256=journal, evidence_sha256=evidence, original_outcome=outcome,
+                  layer_routes_available=recorded)
     panels, schedules, probes = {}, [], []
     for label, (hashes, data) in arms.items():
         rows = _worker(plan, label, data, hashes, baseline)
+        if recorded:
+            cases = _cases(rows, bindings)
+            result['verified'] = sum(c['verified'] for c in cases)
+            result['capture'] = capture.reduce(run/'comparison'/label, data['panel.json'], data['capture.json'],
+                                               rows, data['engine.log'])
+            return result
         if label in policy.PROBES:
             schedules.append(data['schedule.json'])
             probes.append(_probe(rows, bindings, data['engine.log']))
         else:
             hybrid = plan['track'] == 'expert-placement' and label.startswith('B')
             panels[label] = _writers(rows, bindings, data['engine.log'], hybrid)
-    result = dict(kind=plan['track'], issue=plan['issue'], plan_sha256=guard.digest(plan),
-                  journal_sha256=journal, evidence_sha256=evidence, original_outcome='rejected',
-                  panels=panels, layer_routes_available=False)
+    result['panels'] = panels
     if probes:
         result['drafts'] = drafts.replay(*schedules, receipts=probes)
         result['drafts']['matching_answers'] = sum(a['answer'] == b['answer'] for a, b in
@@ -196,12 +242,12 @@ def replay_campaign(run, evidence, journal):
     return result
 
 
-def replay_routes(path, sha256, windows, source, fraction):
+def replay_routes(path, sha256, windows, source, fraction, *, split12=False):
     """Hash the actual consumed stream and bind its independently expected cycle count."""
     need(_SHA.fullmatch(sha256) and source in ('native', 'synthetic') and type(windows) is int and
          0 < windows <= routes.MAX_LAYER_WINDOWS // routes.LAYERS, 'invalid route provenance')
     size = guard.owned(path, mode=0o400).st_size
-    need(0 < size <= windows * routes.LAYERS * routes.MAX_LINE, 'invalid dump size')
+    need(0 < size <= windows * routes.LAYERS * routes.MAX_LINE * (2 if split12 else 1), 'invalid dump size')
     digest = hashlib.sha256()
 
     def lines(stream):
@@ -210,7 +256,9 @@ def replay_routes(path, sha256, windows, source, fraction):
             yield raw.decode('ascii')
 
     with path.open('rb') as stream:
-        result = routes.replay(lines(stream), fraction=fraction)
+        result = routes.replay(lines(stream), fraction=fraction, split12=split12)
+    if split12:
+        result['layout'] = 'split12'
     need(digest.hexdigest() == sha256 and result['windows'] == windows, 'different route capture')
     return dict(kind='routes', source=source, source_sha256=sha256, planned_only=True, **result)
 
@@ -223,7 +271,7 @@ class _Parser(argparse.ArgumentParser):
 def main(argv=None):
     parser = _Parser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest='mode', required=True)
-    archive = commands.add_parser('campaign', help='replay a released, rejected policy run', allow_abbrev=False)
+    archive = commands.add_parser('campaign', help='replay a released policy run or route capture', allow_abbrev=False)
     archive.add_argument('run', type=Path)
     archive.add_argument('--evidence-sha256', required=True)
     archive.add_argument('--journal-sha256', required=True)
@@ -233,12 +281,15 @@ def main(argv=None):
     route.add_argument('--windows', type=int, required=True)
     route.add_argument('--source', choices=('synthetic', 'native'), required=True)
     route.add_argument('--fraction', type=float, default=0.15)
+    route.add_argument('--split12', action='store_true',
+                       help='width 12 uses two adjacent six-row dispatches per layer; count logical windows')
     args = parser.parse_args(argv)
     try:
         if args.mode == 'campaign':
             result = replay_campaign(args.run.absolute(), args.evidence_sha256, args.journal_sha256)
         else:
-            result = replay_routes(args.dump.absolute(), args.sha256, args.windows, args.source, args.fraction)
+            result = replay_routes(args.dump.absolute(), args.sha256, args.windows, args.source, args.fraction,
+                                   split12=args.split12)
         print(json.dumps(dict(version=1, measured=False, deployment=False, **result),
                          sort_keys=True, allow_nan=False, separators=(',', ':')))
     except Invalid as error:

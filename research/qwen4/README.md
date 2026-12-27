@@ -35,7 +35,7 @@ These must refer to the original matching private artifacts; the existing hash
 and identity checks still apply. Setting paths does not authorize GPU execution
 or replace the exclusive GPU handoff.
 
-### Offline decision replay · public epoch 35
+### Offline decision replay
 
 Run from this directory. No model, running worker, GPU, host configuration or
 network access is needed. The command reads evidence and writes a single JSON
@@ -43,17 +43,29 @@ report to stdout. A rejected input exits nonzero without a partial report.
 
 ```sh
 python3 -B run_deep256_decision_replay.py campaign "$RUN" \
-  --evidence-sha256 "$REJECTED_WINDOW_SHA256" --journal-sha256 "$JOURNAL_SHA256"
+  --evidence-sha256 "$WINDOW_SHA256" --journal-sha256 "$JOURNAL_SHA256"
 python3 -B run_deep256_decision_replay.py routes "$DUMP" \
   --sha256 "$DUMP_SHA256" --windows "$WINDOWS" --source native --fraction 0.15
 ```
 
 For `campaign`, use the original private run directory and the two independent
-digests from [public 31](../../docs/research/epochs/public-31.md) or
-[public 32](../../docs/research/epochs/public-32.md). Keep its sibling campaign
+digests from [public 31](../../docs/research/epochs/public-31.md),
+[public 32](../../docs/research/epochs/public-32.md) or
+[public 37](../../docs/research/epochs/public-37.md). Keep its sibling campaign
 journals in place, including the predecessor. They bind the frozen plan and
 the previous release. This checks recorded work;
 it does not regrade code, infer tokens or turn a rejected run into a valid timing.
+
+For a route capture, `campaign` also
+authenticates the private native dump and the return to stock serving. It
+counts only the 22 writers, not startup, warm-up or the terminal tool.
+`capture.writer_range` identifies the writer bytes (end exclusive) and
+their SHA-256 for an independent `routes` run. Add `--split12` for the
+epoch 37 layout: a 12-row verification window emits two six-row dispatches
+per layer. Supply the logical window count to `--windows`. The miss histogram
+counts each dispatch separately, as the native placement rule does. Without
+`--split12`, the reader requires one dispatch per layer. Keep both files private.
+`capture.screen` is a threshold for further research, not a speed estimate.
 
 For `routes`, use an owned, sealed (0400), complete `STRATA_ROUTE_DUMP` with
 its previously recorded SHA-256 and expected number of 40-layer windows. Set

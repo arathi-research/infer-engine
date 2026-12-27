@@ -5,7 +5,8 @@ peer, helper or foresight, and sufficient staging/pinning. A dump cannot prove
 those assumptions. Tail-skipped entries remain skipped in every policy. MIN1
 also requires a nonzero quantized fraction, as native pcie_ok does.
 
-replay returns windows (40-layer cycles), layer_windows, layers (40), widths
+replay returns windows (logical 40-layer cycles), layer_windows (physical
+dispatches, two per layer for a split window), layers (40), logical widths
 and miss_histogram (decimal-string keys to counts), fraction_num, policies,
 and exposure_deltas. Each policy has distinct and entries dictionaries with
 cpu, resident, pcie and skipped totals. Policies are cpu_only, fraction, and
@@ -25,29 +26,36 @@ _NUMBER = r'(0|[1-9][0-9]?)'
 _LINE = re.compile(' '.join([_NUMBER] * 4) + r' \|((?: (?:0|[1-9][0-9]{0,2}):(?:0|[1-9][0-9]?):[012])+)\n')
 
 
-def replay(lines, *, fraction=0.15):
+def replay(lines, *, fraction=0.15, split12=False):
     """Consume native ASCII text lines once; reject malformed or partial dumps."""
     need(type(fraction) in (int, float) and 0 <= fraction <= 1
          and math.isfinite(fraction), 'invalid route fraction')
-    num = int(fraction * 256 + .5)
+    return _consume(lines, int(fraction * 256 + .5), split12=split12)
+
+
+def _consume(lines, num, *, split12=False, stop_after=None, initial=(), validate_prefix=False):
+    """Consume whole logical windows. A tool prefix returns framing only, never assignments."""
     widths, histogram = {}, {}
     # Classify each expert once. MIN1 differs from the fraction rule only
     # where that rule rounds to zero, and then takes the last eligible miss.
-    groups, entries = [0, 0, 0], [0, 0, 0]
+    distinct_counts, entries = [0, 0, 0], [0, 0, 0]
     chosen = chosen_entries = extra = extra_entries = 0
-    count, width = 0, None
+    count = windows = index = 0
+    groups, width = 1, None
     for line in lines:
         need(count < MAX_LAYER_WINDOWS, 'route dump exceeds limit')
         need(type(line) is str and len(line) <= MAX_LINE, 'invalid route line')
         match = _LINE.fullmatch(line)
         need(match is not None, 'invalid route line')
         layer, n_tok, nd, nmiss = map(int, match.group(1, 2, 3, 4))
-        need(layer == count % LAYERS and 1 <= n_tok <= 12, 'invalid route cycle')
-        if layer == 0:
-            width = n_tok
-            key = str(width)
-            widths[key] = widths.get(key, 0) + 1
-        need(n_tok == width, 'invalid route cycle')
+        if index == 0:
+            groups, width = 1, n_tok
+        elif split12 and index == 1 and layer == 0 and width == 6:
+            # verify.cpp issues A then B for each layer, not two sequential
+            # 40-layer windows. expert_source.cpp rounds each group separately.
+            groups = 2
+        need(layer == index // groups and n_tok == width and 1 <= width <= (6 if split12 else 12),
+             'invalid route cycle')
         need(TOP_K <= nd <= TOP_K * n_tok and nmiss <= nd, 'invalid route counts')
         share = (nmiss * num) >> 8
         seen = set()
@@ -67,7 +75,7 @@ def replay(lines, *, fraction=0.15):
                 need(seen, 'invalid first skipped route')
                 skipped += n
             seen.add(expert)
-            groups[state] += 1
+            distinct_counts[state] += 1
             entries[state] += n
             rows += n
         need(len(seen) == nd and rows == TOP_K * n_tok and misses == nmiss and
@@ -75,15 +83,29 @@ def replay(lines, *, fraction=0.15):
         histogram[str(nmiss)] = histogram.get(str(nmiss), 0) + 1
         chosen += share
         count += 1
-    need(count > 0 and count % LAYERS == 0, 'incomplete route dump')
+        index += 1
+        if index == LAYERS * groups:
+            logical = width * groups
+            if windows < len(initial):
+                need(logical == initial[windows], 'unexpected route window width')
+            key = str(logical)
+            widths[key] = widths.get(key, 0) + 1
+            index = 0
+            windows += 1
+            if windows == stop_after:
+                break
+    if validate_prefix:
+        need(windows > 0 and not entries[2], 'invalid tool route prefix')
+        return windows, sum(int(w) * n for w, n in widths.items()), index, width, groups
+    need(windows > 0 and not index and (stop_after is None or windows == stop_after), 'incomplete route dump')
 
     def allocation(totals, selected):
         return dict(cpu=totals[0] - selected, resident=totals[1], skipped=totals[2], pcie=selected)
 
     def policy(distinct, weighted):
-        return dict(distinct=allocation(groups, distinct), entries=allocation(entries, weighted))
+        return dict(distinct=allocation(distinct_counts, distinct), entries=allocation(entries, weighted))
 
-    return dict(windows=count // LAYERS, layer_windows=count, layers=LAYERS,
+    return dict(windows=windows, layer_windows=count, layers=LAYERS,
                 widths=widths, miss_histogram=histogram, fraction_num=num,
                 policies=dict(cpu_only=policy(0, 0), fraction=policy(chosen, chosen_entries),
                               fraction_min1=policy(chosen + extra, chosen_entries + extra_entries)),

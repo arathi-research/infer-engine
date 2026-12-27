@@ -217,6 +217,9 @@ class Handoff(unittest.TestCase):
                      ['draft-costs', '--after-paging', 'b'*64, '--stability-parent', 'c'*64],
                      ['draft-costs', '--policy-parent', 'a'*64, '--stability-parent', 'c'*64],
                      ['draft-costs', '--policy-parent', 'a'*64, '--after-paging', 'b'*64],
+                     ['route-capture', '--after-paging', 'b'*64, '--stability-parent', 'c'*64],
+                     ['route-capture', '--policy-parent', 'a'*64, '--stability-parent', 'c'*64],
+                     ['route-capture', '--policy-parent', 'a'*64, '--after-paging', 'b'*64],
                      ['mtp-stability', '--policy-parent', 'a'*64, '--after-paging', 'b'*64, '--stability-parent', 'c'*64]):
             with self.subTest(args=args), patch.object(sys, 'argv', ['driver', str(run), '--issue', '29',
                                                                      '--execute', '--track', *args]):
