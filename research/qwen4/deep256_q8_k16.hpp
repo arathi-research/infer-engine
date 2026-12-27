@@ -9,7 +9,7 @@
 #endif
 namespace q8k16 {
 constexpr int K = 2048, ROWS = 16, COLS = 6, PAD_COLS = 8, CHUNKS = 128;
-constexpr int BLOCKS = 64, LANES = 32, LEVELS = 5;
+constexpr int BLOCKS = 64, LANES = 32;
 Q8_HD constexpr int a_row(int lane, int reg) { return lane / 4 + 8 * reg; }
 Q8_HD constexpr int a_k(int lane, int byte) { return (lane % 4) * 4 + byte; }
 Q8_HD constexpr int b_col(int lane) { return lane / 4; }
@@ -26,23 +26,27 @@ Q8_HD inline int leaf(int rank) {
 #endif
 }
 struct Tree {
-    float left[LEVELS];
-    Q8_HD inline float fold(int rank, float v) {
+    // An indexed array with a variable exit materializes in device local
+    // memory. Each field holds a completed left subtree of the named size.
+    float one, two, four, eight, sixteen;
+    Q8_HD static inline float add(float left, float right) {
 #ifdef __CUDA_ARCH__
-#pragma unroll
-#endif
-        for (int level = 0; level < LEVELS; ++level) {
-            if (!(rank & (1 << level))) {
-                left[level] = v;
-                return 0.f;
-            }
-#ifdef __CUDA_ARCH__
-            v = __fadd_rn(left[level], v);
+        return __fadd_rn(left, right);
 #else
-            v = left[level] + v;
+        return left + right;
 #endif
-        }
-        return v;
+    }
+    Q8_HD inline float fold(int rank, float v) {
+        if (!(rank & 1))  { one = v; return 0.f; }
+        v = add(one, v);
+        if (!(rank & 2))  { two = v; return 0.f; }
+        v = add(two, v);
+        if (!(rank & 4))  { four = v; return 0.f; }
+        v = add(four, v);
+        if (!(rank & 8))  { eight = v; return 0.f; }
+        v = add(eight, v);
+        if (!(rank & 16)) { sixteen = v; return 0.f; }
+        return add(sixteen, v);
     }
 };
 }

@@ -18,7 +18,7 @@ extern "C" __global__ void deep256_q8_k16(const int8_t* __restrict__ qs,
     const int lane = threadIdx.x, row0 = int(blockIdx.x) * ROWS;
     const int rowa = row0 + a_row(lane, 0), rowb = row0 + a_row(lane, 1);
     const int col = b_col(lane);
-    Tree tree[4] = {};
+    Tree t0{}, t1{}, t2{}, t3{};
     // Each MMA result stays with its owning lane. Fold five pending left
     // subtrees per result instead of transposing 96 x 32 partials through shared.
 #pragma unroll 1
@@ -49,12 +49,14 @@ extern "C" __global__ void deep256_q8_k16(const int8_t* __restrict__ qs,
                 }
             }
         }
+        const float result[4] = {t0.fold(rank, total[0]), t1.fold(rank, total[1]),
+                                 t2.fold(rank, total[2]), t3.fold(rank, total[3])};
+        if (rank == LANES - 1) {
 #pragma unroll
-        for (int r = 0; r < 4; ++r) {
-            float v = tree[r].fold(rank, total[r]);
-            int row = row0 + d_row(lane, r), c = d_col(lane, r);
-            if (rank == LANES - 1 && row < n_out && c < COLS)
-                y[size_t(c) * n_out + row] = v;
+            for (int r = 0; r < 4; ++r) {
+                int row = row0 + d_row(lane, r), c = d_col(lane, r);
+                if (row < n_out && c < COLS) y[size_t(c) * n_out + row] = result[r];
+            }
         }
     }
 }
