@@ -180,6 +180,21 @@ After return use `python3 -B deep256_campaign_matrix.py replay "$RUN"
 --journal-sha256 "$JOURNAL" --evidence-sha256 "$EVIDENCE"` to authenticate
 the launch, clean drains, continuity, paired intervals and decision.
 
+### Dense INT8 crossover · public 53
+
+`python3 -B deep256_campaign_matrix.py build-dense "$RUN"` builds the
+signed MMA and DP4A reference fragments offline. It links the installed
+dense kernels without replacing them. The `dense-mma` campaign track
+requires a matching sealed build and the same exclusive owner, release
+and replay checks as `fused-ptx`. Do not launch the binary directly.
+
+The unit is one K=2048, N=1024 IQ4_XS call, including activation quantization,
+padding and all passes. T is the number of input columns, not agent slots.
+Capture the default router separately from the forced MMVQ/TC brackets.
+Read the exact bit counts alongside the numeric error: a faster dense
+projection need not be bit-identical, and cannot qualify a grouped expert
+replacement. Use the same `replay` command and the public 53 digests.
+
 ### Native replay · epoch 31
 
 From `research/qwen4`, run the portable tests (also in CI; the synthetic I/O test uses C++20 `g++` and `libcrypto.so.3`):
