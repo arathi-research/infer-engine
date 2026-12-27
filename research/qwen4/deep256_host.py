@@ -641,6 +641,10 @@ def window(run, work, *, campaign=None):
             else:
                 if campaign:
                     campaign.lane.transition('idle')
+                    # Keep the original exclusive lease until the last stock check
+                    # and receipt. A new request may take a shared lease on unlock.
+                    campaign.verify_return()
                 else:
                     coord.set_gpu_state('idle',MODEL,owner='deep256')
-    selected(status())
+    if not campaign:
+        selected(status())

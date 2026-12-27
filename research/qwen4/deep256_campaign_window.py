@@ -346,18 +346,19 @@ class Window:
                                      remaining_s=self.minimum, cases=h.guard.sha(arm/'cases.jsonl')))
         return result
 
-    def _verify(self):
-        with guard.locks(shared_switch=False):
-            self.lane.check(idle=True)
-            owner = stock(self.plan)
-            path = self.work/'restored.json'
-            if path.exists():
-                need(owner == guard.load(path) and owner['boot'] == self.owner['boot'] and
-                     owner['invocation'] != self.owner['invocation'], 'unverified return')
-            else:
-                need(owner == self.owner, 'unverified predecessor')
+    def verify_return(self):
+        """Called inside the host window after the router and idle lane have returned."""
+        self.lane.check(idle=True)
+        owner = stock(self.plan)  # Also asserts the retained exclusive switch lease.
+        path = self.work/'restored.json'
+        restarted = path.exists()
+        if restarted:
+            need(owner == guard.load(path) and owner['boot'] == self.owner['boot'] and
+                 owner['invocation'] != self.owner['invocation'], 'unverified return')
+        else:
+            need(owner == self.owner, 'unverified predecessor')
         operator()
-        save(self.work/'verified.json', dict(owner=owner, restarted=path.exists(), idle=True))
+        save(self.work/'verified.json', dict(owner=owner, restarted=restarted, idle=True))
         self.restored = True
 
     def execute(self, compare):
@@ -378,12 +379,10 @@ class Window:
             reservation = self.ledger.reserve(self.plan['issue'], self.plan['track'], digest(self.plan))
             self.ends = reservation['at']+self.cap
             self.deadline = now() + (self.ends-clock()) - RESERVE
-            try:
-                with h.window(self.run, self.work, campaign=self):
-                    result = compare(self)
-                    self.budget()
-            finally:
-                self._verify()
+            with h.window(self.run, self.work, campaign=self):
+                result = compare(self)
+                self.budget()
+            need(self.restored, 'missing verified stock return')
             complete = True
         except panel.Invalid:
             # A wrong answer, failed admission or contaminated measurement

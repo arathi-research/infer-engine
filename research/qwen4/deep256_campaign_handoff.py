@@ -109,19 +109,26 @@ def _owner(row, boot=None):
     return row
 
 
-def _restored(evidence, boot):
+def _restart(evidence, boot):
+    """Prove process replacement, not final verification or timing eligibility."""
     before = _owner(evidence.sealed('comparison/before.json'), boot)
     after = _owner(evidence.sealed('comparison/restored.json'), boot)
-    verified = evidence.sealed('comparison/verified.json')
     require(after['unit'] == before['unit'] and after['group'] == before['group'] and
-            after['invocation'] != before['invocation'] and verified['owner'] == after and
-            verified['restarted'] is True and verified['idle'] is True, 'stock restoration not verified')
+            after['invocation'] != before['invocation'], 'stock restoration not verified')
     log, = evidence.rows('ledger.jsonl')
     require(log['event'] == 'restored' and log['owner'] == after, 'stock restoration journal disagrees')
     router = _owner(evidence.sealed('comparison/router-before.json'))
     resumed = _owner(evidence.sealed('comparison/router-after.json'))
     require(router['unit'] == resumed['unit'] and router['group'] == resumed['group'] and
             router['invocation'] != resumed['invocation'], 'router restoration not verified')
+    return before, after
+
+
+def _restored(evidence, boot):
+    before, after = _restart(evidence, boot)
+    verified = evidence.sealed('comparison/verified.json')
+    require(verified['owner'] == after and verified['restarted'] is True and verified['idle'] is True,
+            'stock restoration not verified')
     return before, after
 
 

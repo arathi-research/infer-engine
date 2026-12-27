@@ -8,6 +8,8 @@ import re
 
 import deep256_campaign_down as down
 import deep256_campaign_guard as guard
+import deep256_dense_build as dense
+import deep256_dense_score as dense_score
 import deep256_fused_build as fused
 import deep256_matrix_score as score
 import deep256_matrix_shapes as shapes
@@ -15,7 +17,7 @@ from deep256_panel import Invalid, need
 import deep256_sm86 as sm86
 
 HERE = Path(__file__).resolve().parent
-ISSUES = {guard.FUSED: 52}
+ISSUES = {guard.FUSED: 52, guard.DENSE: 53}
 ARM = 'matrix'
 
 
@@ -38,10 +40,14 @@ def _build(run, track):
          re.fullmatch('[a-f0-9]{64}', pin) and m['outputs'][str(binary)]['sha256'] == pin and
          '--generate-code=arch=compute_86,code=[compute_86,sm_86]' in m['installed_cuda_compile'],
          'unapproved SM86 probe')
-    need(m['outputs'][str(stage/'gpu.mix')]['sha256'] == score.GPU_MIX and
-         all(str(p) in m['inputs'] for p in (fused.FIXTURE, fused.OVERLAY, Path(sm86.__file__).resolve())),
-         'missing native mode-8 inputs')
-    sm86.fused_sites(m['image']['kernels'])
+    need(str(Path(sm86.__file__).resolve()) in m['inputs'], 'missing SM86 inspector')
+    if track == guard.FUSED:
+        need(m['outputs'][str(stage/'gpu.mix')]['sha256'] == score.GPU_MIX and
+             all(str(p) in m['inputs'] for p in (fused.FIXTURE, fused.OVERLAY)), 'missing native mode-8 inputs')
+        sm86.fused_sites(m['image']['kernels'])
+    else:
+        need(str(dense.FIXTURE) in m['inputs'], 'missing signed tensor fragment')
+        dense.verify(m['image']['kernels'])
     return m, hashlib.sha256(raw).hexdigest(), pin
 
 
@@ -55,11 +61,15 @@ def recipe(run, track, manifest, sha, pin):
     from deep256_campaign_device import UNIT_S
     stage = run/track
     runtime = Path(manifest['installed_cuda_compile'][0]).parent.parent/'lib64'
-    args = [str(stage/(track+'-probe')), '--both', str(stage/'gpu.mix')]
+    args = [str(stage/(track+'-probe')), '--both']
+    if track == guard.FUSED:
+        args.append(str(stage/'gpu.mix'))
     probe = dict(down.device_spec(stage, runtime, args, score.LIMIT), text_rows=1)
-    probe['env']['STRATA_EXP_MODE'] = '8'
-    probe['argv'].insert(-len(args), 'STRATA_EXP_MODE=8')
-    return dict(profile='SOLO', order=[ARM], minimum_s=UNIT_S+55, arm_s=UNIT_S, primary='resident_mix',
+    if track == guard.FUSED:
+        probe['env']['STRATA_EXP_MODE'] = '8'
+        probe['argv'].insert(-len(args), 'STRATA_EXP_MODE=8')
+    primary = {guard.FUSED: 'resident_mix', guard.DENSE: 'dense_by_width'}[track]
+    return dict(profile='SOLO', order=[ARM], minimum_s=UNIT_S+55, arm_s=UNIT_S, primary=primary,
                 serving=False, retries=0, probes={ARM: probe}, properties=down.UNIT_PROPERTIES, seed=173,
                 build_sha256=sha, probe_sha256=pin, warmups=32, launches=128, triplets=12)
 
@@ -86,9 +96,10 @@ def verify(plan):
 
 
 def reduce(raw, track, m):
-    need(track == guard.FUSED, 'unknown matrix workload')
+    need(track in ISSUES, 'unknown matrix workload')
     try:
-        return score.fused(raw, m['image']['kernels'])
+        evaluate = score.fused if track == guard.FUSED else dense_score.reduce
+        return evaluate(raw, m['image']['kernels'])
     except (ValueError, KeyError, TypeError, RecursionError, OverflowError) as e:
         raise Invalid('malformed device evidence') from e
 
@@ -104,8 +115,8 @@ def execute(window, fixtures, validate):
     return window.execute(compare)
 
 
-def _chain(plan, ledger, journal):
-    """Use frozen inputs, not the current lease clock, for retrospective replay."""
+def _chronology(plan, ledger, journal):
+    """Bind all preceding handbacks. The terminal record is not a timing grant."""
     track = plan['track']
     directory = Path(plan['campaign'])
     def history_rows(name):
@@ -139,8 +150,8 @@ def _chain(plan, ledger, journal):
              start['issue'] == end['issue'] and start['event'] == 'reserve' and end['event'] == 'finish' and
              previous['at'] <= start['at'] <= first['at']+guard.LIFETIME-start['seconds'] and
              cost+start['seconds'] <= guard.TOTAL and start['seconds'] == guard.limit(name) and
-             end['prev'] == guard.digest(start) and end['restored'] is True and
-             end['outcome'] in ('completed', 'rejected') and
+             end['prev'] == guard.digest(start) and
+             (name == track or end['restored'] is True and end['outcome'] in ('completed', 'rejected')) and
              0 < end['elapsed'] == end['at']-start['at'] <= start['seconds'], 'wrong matrix chain')
         cost += end['elapsed']
         if name == track:
@@ -152,14 +163,20 @@ def _chain(plan, ledger, journal):
                  and end['outcome'] == 'completed', 'unrecognized arithmetic handback')
         previous = end
         history.append(name)
-    need(name == track and start['issue'] == ISSUES[track] and end['outcome'] == 'completed' and
+    need(name == track and start['issue'] == ISSUES[track] and
          ledger.files[track+'.jsonl'] == journal and start['plan'] == guard.digest(plan) and
          plan['spec']['parent'] == ledger.files[history[-1]+'.jsonl'] and
          plan['seconds'] == start['seconds'] and plan['recovery'] == guard.RESERVE, 'unbound matrix receipt')
     return history, end, cost
 
 
-def replay(run, journal):
+def _chain(plan, ledger, journal):
+    history, finish, cost = _chronology(plan, ledger, journal)
+    need(finish['restored'] is True and finish['outcome'] == 'completed', 'incomplete matrix handback')
+    return history, finish, cost
+
+
+def _receipt(run, journal, *, stopped):
     import deep256_host  # establish the sealed host module path
     import deep256_campaign_handoff as handoff
 
@@ -170,12 +187,19 @@ def replay(run, journal):
     directory = Path(p['campaign'])
     guard.private(directory, run.parent)
     ledger = handoff._Evidence(directory)
-    history, finish, cost = _chain(p, ledger, journal)
+    if stopped:
+        history, finish, cost = _chronology(p, ledger, journal)
+        need(track == guard.DENSE and finish['outcome'] == 'unsafe' and finish['restored'] is False
+             and not os.path.lexists(run/'comparison/verified.json') and not os.path.lexists(run/'decision.json'),
+             'not a stopped dense handback')
+        before, after = handoff._restart(evidence, finish['boot'])
+    else:
+        history, finish, cost = _chain(p, ledger, journal)
+        before, after = handoff._restored(evidence, finish['boot'])
     need(p['run'] == str(run) and p['predecessor'] == handoff.predecessor(directory, history=history),
          'changed stock continuity')
     manifest = verify(p)
     boot = finish['boot']
-    before, after = handoff._restored(evidence, boot)
     host = handoff._Host(evidence.sealed('comparison/paging.json'), boot, finish['elapsed'], clean=True)
     handoff._stock_release(evidence, before, host)
     owner = handoff._probe(evidence, p['spec'], ARM, boot, host)
@@ -185,13 +209,26 @@ def replay(run, journal):
     need(before == p['predecessor'] and owner['invocation'] not in (before['invocation'], after['invocation']) and
          exit_state == dict(rc=0, clean=True, parity_rejected=False) and receipt['bytes'] == len(raw),
          'unbound CUDA release')
-    result = reduce(raw, track, manifest)
-    decision = evidence.sealed('decision.json')
-    need(decision['plan'] == guard.digest(p) and decision['deployment'] is False and
-         guard.digest(decision['result']) == guard.digest(result) and decision['charged_s'] == cost and
-         decision['remaining_s'] == guard.TOTAL-cost, 'different matrix decision')
+    if stopped:
+        result, _ = dense_score.diagnostics(raw, manifest['image']['kernels'])
+        result.update(outcome='blocked', timing_admissible=False, handback_verified=False)
+    else:
+        result = reduce(raw, track, manifest)
+        decision = evidence.sealed('decision.json')
+        need(decision['plan'] == guard.digest(p) and decision['deployment'] is False and
+             guard.digest(decision['result']) == guard.digest(result) and decision['charged_s'] == cost and
+             decision['remaining_s'] == guard.TOTAL-cost, 'different matrix decision')
     return dict(result, evidence_sha256=guard.digest(dict(files=evidence.files, ledger=ledger.files)),
-                journal_sha256=journal, plan_sha256=decision['plan'], charged_s=cost, elapsed_s=finish['elapsed'])
+                journal_sha256=journal, plan_sha256=guard.digest(p), charged_s=cost, elapsed_s=finish['elapsed'])
+
+
+def replay(run, journal):
+    return _receipt(run, journal, stopped=False)
+
+
+def audit_stop(run, journal):
+    """Read-only numerical diagnostics. No timings, decision, release or continuation."""
+    return _receipt(run, journal, stopped=True)
 
 
 def main():
@@ -200,18 +237,21 @@ def main():
     build = sub.add_parser('build')
     build.add_argument('run', type=Path)
     build.add_argument('census', type=Path)
-    archive = sub.add_parser('replay')
-    archive.add_argument('run', type=Path)
-    archive.add_argument('--journal-sha256', required=True)
-    archive.add_argument('--evidence-sha256', required=True)
+    sub.add_parser('build-dense').add_argument('run', type=Path)
+    for name in ('replay', 'audit-stop'):
+        archive = sub.add_parser(name)
+        archive.add_argument('run', type=Path)
+        archive.add_argument('--journal-sha256', required=True)
+        archive.add_argument('--evidence-sha256', required=True)
     args = cli.parse_args()
     os.umask(0o077)
-    if args.mode == 'build':
-        m = fused.build(args.run, args.census)
-        binary = args.run/guard.FUSED/(guard.FUSED+'-probe')
+    if args.mode in ('build', 'build-dense'):
+        m = fused.build(args.run, args.census) if args.mode == 'build' else dense.build(args.run)
+        binary = args.run/m['track']/(m['track']+'-probe')
         print(json.dumps(dict(m['image'], binary_sha256=m['outputs'][str(binary)]['sha256'])))
     else:
-        result = replay(args.run, args.journal_sha256)
+        reader = replay if args.mode == 'replay' else audit_stop
+        result = reader(args.run, args.journal_sha256)
         need(result['evidence_sha256'] == args.evidence_sha256, 'unexpected GPU evidence fingerprint')
         print(json.dumps(result, sort_keys=True, allow_nan=False))
 

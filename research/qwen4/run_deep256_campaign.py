@@ -30,7 +30,7 @@ MODULES = {'avx-prefetch': 'avx', 'cuda-down': 'device', 'effort': 'effort', 'mi
            'cpu-overlap': 'overlap', 'duo': 'width', 'quad': 'width', policy.STUDY: 'mtp',
            **dict.fromkeys(policy.POLICY_CAPS, 'policy'), policy.CAPTURE: 'capture', policy.MINIMUM: 'policy',
            policy.FRONTIER: 'frontier', policy.ARITHMETIC: 'arithmetic', policy.TRACE: 'trace',
-           policy.FUSED: 'matrix'}
+           policy.FUSED: 'matrix', policy.DENSE: 'matrix'}
 
 
 def _git(*args):

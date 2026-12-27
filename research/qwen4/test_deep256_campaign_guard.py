@@ -514,6 +514,30 @@ class Private(unittest.TestCase):
             g.stability_ledger(ledger, prior)
             g.policy_ledger(ledger, g.TRACE, parent)
 
+    def test_dense_inherits_rejected_fused_charge_and_cannot_reuse_a_skipped_track(self):
+        stop, prior, parent = self.arithmetic_return()
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.FUSED, parent)
+            ledger.reserve(52, g.FUSED, 'd'*64)
+            self.clock.return_value += 52
+            ledger.finish(True, 'rejected')
+            sealed = hashlib.sha256(ledger.path.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(RuntimeError, 'predecessor'), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.DENSE, parent)
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            history = g.policy_ledger(ledger, g.DENSE, sealed)
+            self.assertEqual(history[-2:], (g.ARITHMETIC, g.FUSED))
+            self.assertAlmostEqual(ledger.used, 1025.34)
+            ledger.reserve(53, g.DENSE, 'e'*64)
+            self.clock.return_value += 51
+            ledger.finish(True, 'completed')
+        with self.assertRaisesRegex(RuntimeError, 'later policy'), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.TRACE, parent)
+
     def test_missing_trace_journal_never_returns_spent_time(self):
         stop, prior, parent = self.arithmetic_return()
         with self.lock(after_paging=stop) as ledger:

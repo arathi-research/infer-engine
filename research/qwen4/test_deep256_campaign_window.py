@@ -1,6 +1,8 @@
 """Host-side fault injection. No systemd jobs, model traffic or GPU actions."""
 from contextlib import ExitStack, nullcontext
+import fcntl
 import json
+import os
 from pathlib import Path
 import socket
 import tempfile
@@ -47,7 +49,7 @@ class Handoff(unittest.TestCase):
         self.mock(h.guard, 'locks', nullcontext())
         self.mock(window, 'stock', self.owner)
         self.mock(h, 'window', nullcontext())
-        self.mock(self.window, '_verify', side_effect=lambda: setattr(self.window, 'restored', restored))
+        self.window.restored = restored
         self.mock(self.window, 'budget', 200)
         host = self.window.host
         host.paging.base = dict(boot='boot')
@@ -107,8 +109,11 @@ class Handoff(unittest.TestCase):
         with self.assertRaisesRegex(h.Blocked, 'binary changed'):
             driver.revalidate(data)
 
-    def hooks(self):
-        self.mock(h.guard, 'locks', nullcontext())
+    def hooks(self, *, real_lease=False):
+        self.window.work.mkdir()
+        if not real_lease:
+            self.mock(h.guard, 'locks', nullcontext())
+        self.operator = self.mock(window, 'operator')
         self.mock(h.hr, 'outgoing')
         self.mock(h.hr, 'assert_switch_lease')
         self.mock(h.rt, 'boot_id', 'boot')
@@ -124,7 +129,7 @@ class Handoff(unittest.TestCase):
         self.mock(self.window, 'budget', 200)
         self.unit = self.mock(h.rt, 'unit_info', {'ActiveState': 'inactive'})
         self.restored = dict(self.owner, invocation='new')
-        self.admit = self.mock(h, 'admit', side_effect=[({}, self.owner), ({}, self.restored)])
+        self.admit = self.mock(h, 'admit', side_effect=[({}, self.owner), ({}, self.restored), ({}, self.restored)])
         self.release = self.mock(h, 'release', side_effect=h.Blocked('settle failure'))
         self.restore = self.mock(h, 'restore', self.restored)
         self.settle = self.mock(h, 'settle')
@@ -243,33 +248,69 @@ class Handoff(unittest.TestCase):
             driver.launch(self.work, plan, None, None, width)
         start.assert_not_called()
 
+    def test_return_proof_precedes_first_shared_request_after_restore(self):
+        self.hooks(real_lease=True)
+        self.release.side_effect = None
+        locks = [self.work/name for name in ('coordinator', 'switch')]
+        for path in locks:
+            path.touch()
+        self.stack.enter_context(patch.object(h.guard, 'LOCKS', locks))
+        self.stack.enter_context(patch.dict(os.environ, INFER_DATA_DIR=str(self.work)))
+        self.mock(h.guard, 'cmd', f'INFER_DATA_DIR={self.work}\n')
+        with locks[1].open() as client:
+            def request():
+                fcntl.flock(client, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+            def verify_picker():
+                self.assertTrue((self.window.work/'restored.json').exists())
+                with self.assertRaises(BlockingIOError):
+                    request()
+
+            self.operator.side_effect = verify_picker
+            with h.window(self.work, self.window.work, campaign=self.window):
+                pass
+            request()
+            self.assertEqual(h.guard.load(self.window.work/'verified.json'),
+                             dict(owner=self.restored, restarted=True, idle=True))
+            self.assertTrue(self.window.restored)
+
+    def test_changed_generation_at_final_check_never_gets_a_receipt(self):
+        self.hooks()
+        self.release.side_effect = None
+        self.admit.side_effect = [({}, self.owner), ({}, self.restored), ({}, dict(self.restored, invocation='other'))]
+        with self.assertRaisesRegex(h.Blocked, 'unverified return'), h.window(
+                self.work, self.window.work, campaign=self.window):
+            pass
+        self.assertFalse((self.window.work/'verified.json').exists())
+        self.assertFalse(self.window.restored)
+
     def test_stop_succeeded_before_settle_failure(self):
         self.hooks()
-        with self.assertRaisesRegex(h.Blocked, 'settle failure'), h.window(self.work, self.work, campaign=self.window):
+        with self.assertRaisesRegex(h.Blocked, 'settle failure'), h.window(self.work, self.window.work, campaign=self.window):
             self.fail('continued experiment after settle error')
         self.release.assert_called_once()
         self.settle.assert_called_once()
         self.restore.assert_called_once_with(self.previous)
         self.assertTrue(self.window.unsafe)
-        self.assertEqual(json.loads((self.work/'restored.json').read_text()), self.restored)
+        self.assertEqual(json.loads((self.window.work/'restored.json').read_text()), self.restored)
 
     def test_failed_worker_or_probe_settle_cannot_reselect_stock(self):
         self.hooks()
         self.release.side_effect = None
         self.admit.side_effect = [({}, self.owner), h.Blocked('unverified return')]
-        with self.assertRaisesRegex(h.Blocked, 'unverified return'), h.window(self.work, self.work, campaign=self.window):
+        with self.assertRaisesRegex(h.Blocked, 'unverified return'), h.window(self.work, self.window.work, campaign=self.window):
             self.window.begin_unit('candidate')
             with self.assertRaisesRegex(h.Blocked, 'unmatched trial release'):
                 self.window.end_unit('different')
             raise h.Blocked('settle timed out')
         self.restore.assert_not_called()
         self.window.lane.transition.assert_called_with('blocked')
-        self.assertFalse((self.work/'restored.json').exists())
+        self.assertFalse((self.window.work/'restored.json').exists())
 
     def test_late_counter_failure_after_proven_drain_still_restores(self):
         self.hooks()
         self.release.side_effect = None
-        with self.assertRaisesRegex(h.Blocked, 'counter'), h.window(self.work, self.work, campaign=self.window):
+        with self.assertRaisesRegex(h.Blocked, 'counter'), h.window(self.work, self.window.work, campaign=self.window):
             self.window.begin_unit('candidate')
             self.window.end_unit('candidate')
             raise h.Blocked('counter changed')
@@ -279,8 +320,8 @@ class Handoff(unittest.TestCase):
     def test_denied_stop_never_replaces_active_predecessor(self):
         self.hooks()
         self.unit.return_value = {'ActiveState': 'active'}
-        self.admit.side_effect = [({}, self.owner), ({}, self.owner)]
-        with self.assertRaisesRegex(h.Blocked, 'settle failure'), h.window(self.work, self.work, campaign=self.window):
+        self.admit.side_effect = [({}, self.owner), ({}, self.owner), ({}, self.owner)]
+        with self.assertRaisesRegex(h.Blocked, 'settle failure'), h.window(self.work, self.window.work, campaign=self.window):
             self.fail('continued experiment after denied stop')
         self.settle.assert_not_called()
         self.restore.assert_not_called()
@@ -289,16 +330,16 @@ class Handoff(unittest.TestCase):
         self.hooks()
         self.release.side_effect = None
         self.admit.side_effect = [({}, self.owner), ({}, dict(self.restored, invocation='foreign'))]
-        with self.assertRaisesRegex(h.Blocked, 'expected generation'), h.window(self.work, self.work, campaign=self.window):
+        with self.assertRaisesRegex(h.Blocked, 'expected generation'), h.window(self.work, self.window.work, campaign=self.window):
             pass
         self.window.lane.transition.assert_called_with('blocked')
-        self.assertFalse((self.work/'restored.json').exists())
+        self.assertFalse((self.window.work/'restored.json').exists())
 
     def test_unstable_release_prevents_reselection(self):
         self.hooks()
         self.settle.side_effect = h.Blocked('unproven drain')
         self.admit.side_effect = [({}, self.owner), h.Blocked('no stock')]
-        with self.assertRaisesRegex(h.Blocked, 'no stock'), h.window(self.work, self.work, campaign=self.window):
+        with self.assertRaisesRegex(h.Blocked, 'no stock'), h.window(self.work, self.window.work, campaign=self.window):
             self.fail('continued experiment')
         self.restore.assert_not_called()
         self.window.lane.transition.assert_called_with('blocked')
@@ -307,7 +348,7 @@ class Handoff(unittest.TestCase):
         self.hooks()
         self.release.side_effect = None
         self.admit.side_effect = [({}, self.owner), OSError('router offline')]
-        with self.assertRaisesRegex(OSError, 'router offline'), h.window(self.work, self.work, campaign=self.window):
+        with self.assertRaisesRegex(OSError, 'router offline'), h.window(self.work, self.window.work, campaign=self.window):
             pass
         self.restore.assert_called_once()
         self.window.lane.transition.assert_called_with('blocked')
