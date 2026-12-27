@@ -75,6 +75,17 @@ census. The one-warp tile uses the stock lane-zero XOR order, not a single
 K32 accumulator. The host model checks this order; it cannot establish CUDA
 parity or throughput. There is no device launcher in this study.
 
+### Recent-use singleton dispatch · public 67
+
+With devices hidden, use `python3 -B deep256_reuse_study.py build "$RUN67"
+--capture "$CAPTURE49"` to authenticate the native trace and select real
+matrices. The offset plan stays private. Check the build digest before a single
+`measure "$RUN67" --sha256 "$BUILD"` on the otherwise idle host. Stop if a
+client arrives; do not score or repeat a partial window. Use `replay "$RUN67"
+--sha256 "$DECISION"` on the sealed result without running any dots. The
+middle slices preserve job order, not actual per-worker affinity or cache
+residence. Timings are local to the singleton down projection.
+
 ### Offline decision replay
 
 Run from this directory. No model, running worker, GPU, host configuration or
