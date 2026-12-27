@@ -92,9 +92,9 @@ class Build:
                 self.bind(self.sm/arg)
         return args
 
-    def compile(self, flags, source, obj):
+    def compile(self, flags, source, obj, *, timeout=180):
         dep = obj.with_suffix('.d')
-        self.call([*flags, '-MD', '-MF', dep, '-o', obj, '-c', source])
+        self.call([*flags, '-MD', '-MF', dep, '-o', obj, '-c', source], timeout=timeout)
         target, sep, graph = dep.read_text().replace('\\\n', '').partition(':')
         # NVCC separates its target and colon with a space, unlike the host compiler.
         need(target.rstrip() == str(obj) and sep and graph.strip(), 'invalid native dependencies')
