@@ -1,0 +1,132 @@
+--- a/src/kernels/cuda/iq_kernels.cu
++++ b/src/kernels/cuda/iq_kernels.cu
+@@ -6589,19 +6589,91 @@
+     }
+ }
+ 
++// Private SM86 probe: keep the stock load and scale, but give each half of
++// the 32-value IQ4_XS subblock its own signed DP4A dependency chain.
++__device__ __forceinline__ int fused_ptx_dot(const Split<23>::W& w, const block_q8_1* x) {
++    int lo = 0, hi = 0;
++#pragma unroll
++    for (int j = 0; j < 4; ++j) {
++        const int u0 = get_int_b4(x->qs, j);
++        const int u1 = get_int_b4(x->qs, j + 4);
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 860
++        asm("dp4a.s32.s32 %0, %1, %2, %0;" : "+r"(lo) : "r"(w.v[j].x), "r"(u0));
++        asm("dp4a.s32.s32 %0, %1, %2, %0;" : "+r"(hi) : "r"(w.v[j].y), "r"(u1));
++#else
++        lo = ggml_cuda_dp4a(w.v[j].x, u0, lo);
++        hi = ggml_cuda_dp4a(w.v[j].y, u1, hi);
++#endif
++    }
++    return lo + hi;
++}
++
++__device__ __forceinline__ float fused_ptx_apply(const Split<23>::W& w, const block_q8_1* x, int iqs) {
++    x += iqs / 4;
++    // |sumi| <= 32 * 128 * 128 * 32 = 2^24, so integer regrouping is exact.
++    const int sumi = fused_ptx_dot(w, x) * (w.ls - 32);
++    const float d = w.dw * __low2float(x->ds);
++    return d * sumi;
++}
++
++#if !defined(__HIPCC__)
++static thread_local bool g_fused_ptx = false;
++
++extern "C" void native_expert_fused_ptx_set(int alternate) {
++    g_fused_ptx = alternate != 0;
++}
++
++static __global__ void fused_ptx_witness(const block_iq4_xs* w, const block_q8_1* x, int* out, int n) {
++    const int i = blockIdx.x * blockDim.x + threadIdx.x;
++    if (i >= n) return;
++    const int b = i & 7, iqs = b * 4;
++    const auto decoded = Split<23>::load(w, i, iqs);
++    const auto* xb = x + 8 * i;
++    const int dot = fused_ptx_dot(decoded, xb + b);
++    out[3 * i] = dot;
++    out[3 * i + 1] = dot * (decoded.ls - 32);
++    out[3 * i + 2] = __float_as_int(fused_ptx_apply(decoded, xb, iqs));
++}
++
++extern "C" void native_expert_fused_ptx_witness(const void* w, const void* x, int* out, int n, void* stream) {
++    fused_ptx_witness<<<(n + 127) / 128, 128, 0, (cudaStream_t) stream>>>(
++        (const block_iq4_xs*) w, (const block_q8_1*) x, out, n);
++}
++
++// A full read-only check of all timed rows, including their guards, outside the CUDA event interval.
++static __global__ void fused_ptx_compare(const uint32_t* a, const uint32_t* b, size_t words,
++                                        const uint32_t* c, const uint32_t* d, size_t out_words, int* different) {
++    const size_t start = blockIdx.x * blockDim.x + threadIdx.x;
++    const size_t step = gridDim.x * blockDim.x;
++    uint32_t bits = 0;
++    for (size_t i = start; i < words; i += step) bits |= a[i] ^ b[i];
++    for (size_t i = start; i < out_words; i += step) bits |= c[i] ^ d[i];
++    if (__syncthreads_or(bits != 0) && threadIdx.x == 0) atomicOr(different, 1);
++}
++
++extern "C" void native_expert_fused_ptx_compare(const void* a, const void* b, size_t bytes,
++                                                const void* c, const void* d, size_t out_bytes,
++                                                int* different, void* stream) {
++    fused_ptx_compare<<<256, 256, 0, (cudaStream_t) stream>>>(
++        (const uint32_t*) a, (const uint32_t*) b, bytes / 4,
++        (const uint32_t*) c, (const uint32_t*) d, out_bytes / 4, different);
++}
++#endif
++
+ // ---- 8: mode 7's gate/up with SwiGLU and the q8_1 quantization in the epilogue.  A block takes h rows
+ // [r0, r0 + 32): gate rows r0.. and up rows r0.. (64 weight rows, the same per-(row, entry) sums as mode 7), so
+ // one 32-lane warp per entry holds exactly one q8_1 block of h and runs quantize_q8_1_kernel's own code on it -
+ // bitwise the separate kernels' hq, two launches fewer per call.
+ // Hoists Split<TG>::load outside the per-entry loop (j = 0..NTC-1) so multi-token verify hits decode weights ONCE
+ // instead of NTC times, and supports all Unsloth K-quants, Q8_0, IQ*, Q2_0, and NVFP4 with exact tail scales.
+-template<int TG>
++template<int TAG>
+ __global__ void __launch_bounds__(256) native_gu_fused_kernel(const unsigned long long* __restrict__ grp_ptr,
+                                                               const int32_t* __restrict__ grp_start,
+                                                               const int32_t* __restrict__ n_groups,
+                                                               const int32_t* __restrict__ ent_tok,
+                                                               const block_q8_1* __restrict__ xq, NativeExpertLayout L,
+                                                               block_q8_1* __restrict__ hq) {
++    constexpr int TG = TAG == -23 ? 23 : TAG;
+     using F = Fmt<TG>;
+     constexpr bool kHasGrid = (TG == 16 || TG == 17 || TG == 18 || TG == 21 || TG == 22);
+     // TG == 18 (IQ3_XXS): 256 grid + 256 sign masks = 512 u32s; TG == 21 (IQ3_S): 512 grid + 512 sign masks = 1024 u32s!
+@@ -6696,8 +6768,13 @@
+ #pragma unroll
+                             for (int j = 0; j < NTC; ++j) {
+                                 const block_q8_1* xk = sx + (size_t) j * xb + kbx * (F::qk / 32);
+-                                s0[j] += Split<TG>::apply(rw0, xk, iqs);
+-                                s1[j] += Split<TG>::apply(rw1, xk, iqs);
++                                if constexpr (TAG == -23) {
++                                    s0[j] += fused_ptx_apply(rw0, xk, iqs);
++                                    s1[j] += fused_ptx_apply(rw1, xk, iqs);
++                                } else {
++                                    s0[j] += Split<TG>::apply(rw0, xk, iqs);
++                                    s1[j] += Split<TG>::apply(rw1, xk, iqs);
++                                }
+                             }
+                         } else {
+ #pragma unroll
+@@ -7230,7 +7307,19 @@
+             case 18: native_gu_fused_kernel<18><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
+             case 20: native_gu_fused_kernel<20><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
+             case 21: native_gu_fused_kernel<21><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
+-            case 23: native_gu_fused_kernel<23><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
++            case 23:
++#if !defined(__HIPCC__)
++                if (g_fused_ptx && grid_groups == 0 && cap_groups == cap_entries && L.d_type == 12 &&
++                    L.n_embd == 2048 && L.n_ff == 512 && !L.tail_off && !L.d_signs &&
++                    L.gu_row == 1088 && L.d_row == 288 && L.up_off == 512 * 1088 &&
++                    L.down_off == 2 * L.up_off && L.bytes == L.down_off + 2048 * 288 &&
++                    (g_exp_phase == 0 || g_exp_phase == 1)) {
++                    native_gu_fused_kernel<-23><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
++                    break;
++                }
++#endif
++                native_gu_fused_kernel<23><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
++                break;
+             case 29: native_gu_fused_kernel<29><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
+             case 40: native_gu_fused_kernel<40><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
+             case 42: native_gu_fused_kernel<42><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;

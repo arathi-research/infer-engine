@@ -29,7 +29,8 @@ ROOT = h.R.parents[1]
 MODULES = {'avx-prefetch': 'avx', 'cuda-down': 'device', 'effort': 'effort', 'mixed-prefix': 'prefix',
            'cpu-overlap': 'overlap', 'duo': 'width', 'quad': 'width', policy.STUDY: 'mtp',
            **dict.fromkeys(policy.POLICY_CAPS, 'policy'), policy.CAPTURE: 'capture', policy.MINIMUM: 'policy',
-           policy.FRONTIER: 'frontier', policy.ARITHMETIC: 'arithmetic', policy.TRACE: 'trace'}
+           policy.FRONTIER: 'frontier', policy.ARITHMETIC: 'arithmetic', policy.TRACE: 'trace',
+           policy.FUSED: 'matrix'}
 
 
 def _git(*args):
@@ -88,6 +89,9 @@ def revalidate(plan):
     if plan['track'] == policy.TRACE:
         import deep256_campaign_trace as trace
         trace.verify(plan)
+    elif MODULES.get(plan['track']) == 'matrix':
+        import deep256_campaign_matrix as matrix
+        matrix.verify(plan)
 
 
 def freeze(run, issue, track, directory, handler, *, after_paging=None, history=()):
@@ -128,7 +132,7 @@ def freeze(run, issue, track, directory, handler, *, after_paging=None, history=
          (trial['exe'] == cfg['exe'] or track == policy.TRACE and trial == handler.trial(cfg, run)),
          'non-control trial base')
     files = inputs(cfg, trial, run)
-    if track in (policy.ARITHMETIC, policy.TRACE):
+    if track in (policy.ARITHMETIC, *policy.MATRIX_CAPS):
         for path in handler.native_inputs(run):
             files[str(path)] = _bind(path)
     binary = files[cfg['exe']]['sha']

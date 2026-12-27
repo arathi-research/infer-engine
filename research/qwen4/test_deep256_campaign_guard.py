@@ -479,6 +479,41 @@ class Private(unittest.TestCase):
                 ledger.reserve(49, g.TRACE, 'a'*64)
             self.assertFalse(ledger.path.with_suffix('.json').exists())
 
+    def test_fused_probe_accepts_a_released_trace_once_but_not_its_old_parent(self):
+        stop, prior, parent = self.arithmetic_return()
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.TRACE, parent)
+            ledger.reserve(49, g.TRACE, '5'*64)
+            self.clock.return_value += 88
+            ledger.finish(True, 'completed')
+            sha = hashlib.sha256(ledger.path.read_bytes()).hexdigest()
+        with self.assertRaises(RuntimeError), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.FUSED, parent)
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            history = g.policy_ledger(ledger, g.FUSED, sha)
+            self.assertEqual(history[-2:], (g.ARITHMETIC, g.TRACE))
+            self.assertAlmostEqual(ledger.used, 1061.34)
+            ledger.reserve(52, g.FUSED, '6'*64)
+        with self.assertRaisesRegex(RuntimeError, 'unresolved'), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.FUSED, sha)
+
+    def test_pre_admission_skip_cannot_be_filled_after_a_later_reservation(self):
+        stop, prior, parent = self.arithmetic_return()
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            history = g.policy_ledger(ledger, g.FUSED, parent)
+            self.assertEqual(history[-1], g.ARITHMETIC)
+            ledger.reserve(52, g.FUSED, '6'*64)
+            self.clock.return_value += 36
+            ledger.finish(True, 'rejected')
+        with self.assertRaisesRegex(RuntimeError, 'later policy'), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.TRACE, parent)
+
     def test_missing_trace_journal_never_returns_spent_time(self):
         stop, prior, parent = self.arithmetic_return()
         with self.lock(after_paging=stop) as ledger:

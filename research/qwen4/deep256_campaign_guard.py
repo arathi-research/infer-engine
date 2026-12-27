@@ -22,7 +22,8 @@ MINIMUM = 'minimum-one'
 FRONTIER = 'forced-frontier'
 ARITHMETIC = 'expert-arithmetic'
 TRACE = 'adaptive-trace'
-MATRIX_CAPS = {TRACE: 480}
+FUSED = 'fused-ptx'
+MATRIX_CAPS = {TRACE: 480, FUSED: 420}
 CHAIN_CAPS = {**POLICY_CAPS, CAPTURE: 480, MINIMUM: 780, FRONTIER: 480, ARITHMETIC: 420, **MATRIX_CAPS}
 
 
