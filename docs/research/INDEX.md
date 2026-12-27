@@ -68,6 +68,7 @@
 | [Public 50 · Chronological admission replay](epochs/public-50.md) | Every selected gain was already ≥2.0. No transfer or CPU-work reduction; no serving screen |
 | [Public 51 · CPU word dots and physical shapes](epochs/public-51.md) | Five native parity arms matched. A connection interrupted the pool bracket at 44/51, so no CPU speed claim. Shape census complete |
 | [Public 52 · Signed DP4A in the resident expert path](epochs/public-52.md) | Bitwise parity, but shorter dot chains took 0.12% longer on the resident mix. Retain stock |
+| [Public 53 · Dense INT8 routing and numerical differences](epochs/public-53.md) | Exact integer fragments, different FP outputs. Final verification lost the switch lock; timing blocked, original model confirmed independently |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
