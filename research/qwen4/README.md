@@ -151,6 +151,20 @@ Only routes are held fixed, not future residency. A transfer is counted once
 on admission; the first later visible use credits the original admitting
 request. The working-set and landing counters are not elapsed time.
 
+### Native Q4_K down projection · public 51
+
+Use `python3 -B deep256_matrix_shapes.py "$RUN" "$CAPTURE"` on a fresh
+private issue-51 directory and the authenticated public-37 capture.
+The two 128-group schedules preserve within-group order. GPU groups are
+eligible only where rounding active rows reproduces the observed full cap.
+These are host-planned shapes, not a reconstruction of current model traffic.
+
+`python3 -B deep256_vnni_study.py build "$RUN"` creates private stock,
+VEX VPDPWSSD and dispatch-counter binaries. Use `experiment` only with
+the operator's idle lane; it does not stop or change the service. `replay`
+checks the receipts and recomputes the gate. Pool intervals cover all expert
+work; single-core down-only measurements diagnose, not replace, that result.
+
 ### Native replay · epoch 31
 
 From `research/qwen4`, run the portable tests (also in CI; the synthetic I/O test uses C++20 `g++` and `libcrypto.so.3`):
