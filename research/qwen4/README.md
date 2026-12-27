@@ -139,6 +139,18 @@ After stock has returned, `python3 -B run_deep256_decision_replay.py campaign
 raw routes, maps, private binaries and run files local. Residency readback and
 stream flushing make this a correctness witness, not a latency measurement.
 
+### Chronological admission replay · public 50
+
+`python3 -B deep256_adaptive_study.py "$RUN" "$TRACE" --journal-sha256
+"$JOURNAL" --evidence-sha256 "$EVIDENCE"` takes a fresh private issue-50
+directory and the [released device witness](../../docs/research/epochs/public-49.md).
+The replay uses the same host compiler and standard library for native tie
+ordering. It fails on the first disagreement, including a different prelaunch
+slot, route flag, snapshot, ordered pick, landing age or request count.
+Only routes are held fixed, not future residency. A transfer is counted once
+on admission; the first later visible use credits the original admitting
+request. The working-set and landing counters are not elapsed time.
+
 ### Native replay · epoch 31
 
 From `research/qwen4`, run the portable tests (also in CI; the synthetic I/O test uses C++20 `g++` and `libcrypto.so.3`):
