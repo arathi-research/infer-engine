@@ -135,6 +135,22 @@ def _lines(log, rows):
     return [' '.join(line.split()) for line in log.splitlines()]
 
 
+def decode_counts(line):
+    """Check both native denominators before using any request-level count."""
+    match = _HITS.fullmatch(line)
+    need(match is not None, 'malformed decode cache evidence')
+    pct, hit, look, off, off_pct, routed = match.groups()
+    hit, look = int(hit), int(look)
+    off = int(off) if off is not None else 0
+    need(look > 0 and hit <= look and _percentage(pct, hit, look), 'inconsistent cache counts')
+    if off:
+        need(int(routed) == look + off and _percentage(off_pct, off, look + off),
+             'inconsistent PCIe counts')
+    else:
+        need(off_pct is None, 'invalid PCIe counts')
+    return hit, look, off
+
+
 def _counters(lines, rows, *, gpu_misses, routes_per_row, writer_counters=None, count_offloaded_writers=False):
     totals = dict(hits=0, lookups=0, misses=0, writers_with_misses=0, pool_misses=0, offloaded=0)
     if count_offloaded_writers:
@@ -167,17 +183,8 @@ def _counters(lines, rows, *, gpu_misses, routes_per_row, writer_counters=None, 
                  'request count mismatch')
             hit_seen = False
         elif line.startswith('strata serve: decode expert cache hit rate'):
-            match = _HITS.fullmatch(line)
-            need(position >= 0 and not hit_seen and match is not None, 'malformed or duplicate decode cache evidence')
-            pct, hit, look, off, off_pct, routed = match.groups()
-            hit, look = int(hit), int(look)
-            off = int(off) if off is not None else 0
-            need(look > 0 and hit <= look and _percentage(pct, hit, look), 'inconsistent cache counts')
-            if off:
-                need(int(routed) == look + off and _percentage(off_pct, off, look + off),
-                     'inconsistent PCIe counts')
-            else:
-                need(off_pct is None, 'invalid PCIe counts')
+            need(position >= 0 and not hit_seen, 'orphan or duplicate decode cache evidence')
+            hit, look, off = decode_counts(line)
             need(gpu_misses or off == 0, 'PCIe entries contradict stock policy')
             if 0 < position < last:
                 if routes_per_row is not None:

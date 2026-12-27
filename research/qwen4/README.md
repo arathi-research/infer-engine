@@ -62,6 +62,8 @@ and the number of writers affected. The fixed share is an argument, not an
 observed transfer. A complete window must reproduce the registered score
 from its four panels and match the saved decision (`score_sha256`). A
 rejected window can report counts for the released workers only, not a score.
+If the last worker stopped on its first response, `rejected_warmup` reports
+that request separately. It is not a writer panel or proof of the reply text.
 
 For a route capture, `campaign` also
 authenticates the private native dump and the return to stock serving. It

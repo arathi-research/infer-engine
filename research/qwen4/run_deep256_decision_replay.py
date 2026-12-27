@@ -44,7 +44,7 @@ def _absent(path):
     need(not path.is_symlink() and not path.exists(), 'unexpected decision or private residue')
 
 
-def _snapshot(folder, probe):
+def _snapshot(folder, probe, *, allow_warm_stop=False):
     """Digest exactly the bytes interpreted below, in the published rejected-window format."""
     guard.owned(folder, mode=0o700, directory=True)
     for name in ('private.json', 'spec.tmp'):
@@ -52,6 +52,13 @@ def _snapshot(folder, probe):
     if not probe:
         _absent(folder / 'schedule.json')
     files = (*ARM_FILES, 'engine.log', 'resources.jsonl')
+    if allow_warm_stop and not (folder / 'panel.json').exists():
+        # A failed warm-up exits before the panel, final attestation and result.
+        # All three must be absent; authenticate every surviving receipt.
+        absent = ('panel.json', 'end.json', 'result.json')
+        for name in absent:
+            _absent(folder / name)
+        files = tuple(name for name in files if name not in absent)
     if probe:
         files += ('schedule.json',)
     if folder.name == capture.ARM:
@@ -119,7 +126,10 @@ def _archive(run, evidence, journal):
         # A failed exposure gate ends the run immediately, even after A1.
         required = 1
     need(found == set(order[:len(found)]) and len(found) >= required, 'incomplete policy pair')
-    arms = {label: _snapshot(work / label, label in policy.PROBES) for label in order[:len(found)]}
+    labels = order[:len(found)]
+    arms = {label: _snapshot(work / label, label in policy.PROBES,
+                            allow_warm_stop=fixed and finish['outcome'] == 'rejected' and label == labels[-1])
+            for label in labels}
     receipts = [hashes for hashes, _ in arms.values()]
     need(guard.digest([start, finish, paging, receipts]) == evidence, 'different window evidence')
     return plan, arms, finish, paging
@@ -156,13 +166,17 @@ def _manifest(bindings):
 
 
 def _worker(plan, label, data, hashes, baseline):
-    effective, result, saved = (data[key] for key in ('effective.json', 'result.json', 'panel.json'))
-    release = data['release.jsonl']
-    need(traces.drained(release) and release[0]['owner'] == data['owner.json'] and
-         result['safety'] == data['safety.json'] and not result['safety']['error'], 'unreleased arm')
-    need(effective == data['end.json'] and effective['cmd'] == plan['spec']['command'] and
-         effective['sha256'] == plan['binary'] and effective['env'] == baseline | plan['spec']['env'][label],
-         'worker policy mismatch')
+    effective, release, safety = data['effective.json'], data['release.jsonl'], data['safety.json']
+    need(traces.drained(release) and release[0]['owner'] == data['owner.json'] and not safety['error'],
+         'unreleased arm')
+    need(effective['cmd'] == plan['spec']['command'] and effective['sha256'] == plan['binary'] and
+         effective['env'] == baseline | plan['spec']['env'][label], 'worker policy mismatch')
+    if 'panel.json' not in data:
+        need(safety['gpu_free_min_mib'] >= 1536 and safety['mem_available_min'] >= 8 << 30 and
+             safety['peak_cgroup_bytes'] > 0, 'unverified stopped worker')
+        return None
+    result, saved = data['result.json'], data['panel.json']
+    need(effective == data['end.json'] and result['safety'] == safety, 'final worker evidence changed')
     need(result['panel'] == guard.digest(saved) and result['cases'] == hashes['cases.jsonl'],
          'unbound panel or request journal')
     rows = saved['probe'] if label in policy.PROBES else [saved['warm'], *saved['cases'], saved['tool']]
@@ -171,6 +185,33 @@ def _worker(plan, label, data, hashes, baseline):
          [{k: v for k, v in r.items() if k != 'at'} for r in records] == rows,
          'different or out-of-order request journal')
     return rows
+
+
+def _rejected_warm(label, data, binding):
+    """Count the single rejected auxiliary request, never reconstruct text or a writer."""
+    records = data['cases.jsonl']
+    need(len(records) == 1, 'not a warm-up-only stop')
+    event = records[0]
+    need(set(event) == {'event', 'name', 'finish', 'at', 'prompt_tokens', 'completion_tokens', 'cached_tokens'} and
+         event['event'] == 'invalid_output' and event['name'] == binding['name'] == 'warm' and
+         event['finish'] == 'stop' and all(type(event[k]) is int for k in
+         ('prompt_tokens', 'completion_tokens', 'cached_tokens')), 'missing rejected warm-up')
+    log = data['engine.log']
+    lines = [' '.join(line.split()) for line in log.splitlines()]
+    placement._fixed_profile(lines)
+    summaries = list(exposure._summaries(log))
+    counters = [(i, s) for i, s in enumerate(lines) if s.startswith('strata serve: decode expert cache hit rate')]
+    need(len(summaries) == len(counters) == 1 and
+         any(exposure._PROMPT.fullmatch(s) for s in lines[:counters[0][0]]), 'unmatched warm-up evidence')
+    (n, cached, fresh, out, accepted, offered), _ = summaries[0]
+    need(n == fresh == event['prompt_tokens'] == binding['n'] and cached == event['cached_tokens'] == 0 and
+         0 < out == event['completion_tokens'] <= binding['cap'] and accepted <= offered and accepted < out,
+         'wrong warm-up counts')
+    hits, lookups, offloaded = placement.decode_counts(counters[0][1])
+    total = lookups + offloaded
+    need(total == (out + offered - accepted) * routes.LAYERS * routes.TOP_K, 'wrong warm-up fanout')
+    return dict(arm=label, generated=out, offered=offered, accepted=accepted, routes=total, hits=hits,
+                nonresident=total-hits, pool=lookups-hits, offloaded=offloaded)
 
 
 def _probe(rows, bindings, log):
@@ -222,6 +263,9 @@ def replay_campaign(run, evidence, journal):
     panels, schedules, probes, observations = {}, [], [], {}
     for label, (hashes, data) in arms.items():
         rows = _worker(plan, label, data, hashes, baseline)
+        if rows is None:
+            result['rejected_warmup'] = _rejected_warm(label, data, bindings[0])
+            continue
         if recorded:
             _handback(run, plan, finish, paging, data['capture.json'])
             cases = _cases(rows, bindings)

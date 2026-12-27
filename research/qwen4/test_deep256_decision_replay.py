@@ -116,7 +116,7 @@ class DecisionReplay(unittest.TestCase):
         path.chmod(0o600)
         self.cli(*args, '--sha256', digest, status=1)
 
-    def _archive(self, *, recording=False, fixed=False, outcome='rejected'):
+    def _archive(self, *, recording=False, fixed=False, warm_stop=False, outcome='rejected'):
         fixture, roster = recipes.Plan(), pairs.PairsTest()
         fixture.setUp()
         roster.setUp()
@@ -209,6 +209,16 @@ class DecisionReplay(unittest.TestCase):
                      'resources.jsonl': [dict(sample=1)], 'cases.jsonl': [dict(r, at=i) for i, r in enumerate(rows)]}
             if recording:
                 files['capture.json'] = receipt
+            if warm_stop and label == 'B1':
+                files.pop('panel.json')
+                files.pop('end.json')
+                files['safety.json'].update(gpu_free_min_mib=1900, mem_available_min=40 << 30, peak_cgroup_bytes=26 << 30)
+                files['cases.jsonl'] = [dict(event='invalid_output', name='warm', finish='stop', at=1,
+                                             prompt_tokens=28, completion_tokens=2, cached_tokens=0)]
+                first = next(i for i, s in enumerate(lines) if 'decode expert cache hit rate:' in s)
+                files['engine.log'] = ('\n'.join(lines[:first+1])+'\n').encode()
+                receipts.append({k: _put(arm/k, v) for k, v in files.items()})
+                continue
             hashes = {k: _put(arm/k, v) for k, v in files.items()}
             result = dict(panel=guard.digest(saved), cases=hashes['cases.jsonl'], safety=files['safety.json'])
             hashes['result.json'] = _put(arm/'result.json', result)
@@ -249,6 +259,36 @@ class DecisionReplay(unittest.TestCase):
         self.assertNotIn('score_sha256', result)
         _put(run/'decision.json', dict(deployment=False))
         self.cli(*args, status=1)
+
+    def test_stopped_warmup_is_not_a_writer_and_must_not_have_a_result(self):
+        run, receipt, journal = self._archive(fixed=True, warm_stop=True)
+        args = ('campaign', str(run), '--evidence-sha256', receipt, '--journal-sha256', journal)
+        result = json.loads(self.cli(*args))
+        self.assertEqual(list(result['panels']), ['A1'])
+        self.assertNotIn('score_sha256', result)
+        self.assertEqual(result['rejected_warmup'], dict(arm='B1', generated=2, offered=3, accepted=0,
+                         routes=1600, hits=1440, nonresident=160, pool=144, offloaded=16))
+        arm = run/'comparison'/'B1'
+        _put(arm/'result.json', dict(passed=False))
+        self.cli(*args, status=1)
+        (arm/'result.json').unlink()
+        (arm/'worker.jsonl').write_bytes(b'{"phase":"other"}\n')
+        self.cli(*args, status=1)
+
+    def test_stopped_warmup_rejects_extra_requests_bad_fanout_and_mismatched_metadata(self):
+        run, _, _ = self._archive(fixed=True, warm_stop=True)
+        arm = run/'comparison'/'B1'
+        data = replay._snapshot(arm, False, allow_warm_stop=True)[1]
+        binding = json.loads((run/'plan.json').read_bytes())['cases'][0]
+        record, = data['cases.jsonl']
+        for records in ([record, record], [dict(record, name='writer')], [dict(record, completion_tokens=3)],
+                        [dict(record, event='ungraded_sibling')], [dict(record, cached_tokens=False)]):
+            with self.assertRaises(Invalid):
+                replay._rejected_warm('B1', {**data, 'cases.jsonl': records}, binding)
+        log = data['engine.log']
+        for text in (log+log.splitlines()[-1]+'\n', log.replace('0 of 3', '0 of 4')):
+            with self.assertRaises(Invalid):
+                replay._rejected_warm('B1', {**data, 'engine.log': text}, binding)
 
     def test_completed_capture_replays_the_same_writer_range_but_never_measures(self):
         run, receipt, journal = self._archive(recording=True, outcome='completed')
