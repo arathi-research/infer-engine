@@ -23,7 +23,8 @@ DIAGNOSTIC = (0, 1, 2, 3, 4, 5, 6, 23, 16)
 
 
 def prepare(stock, run, track):
-    need(track in guard.POLICY_CAPS, 'unregistered policy')
+    fixed = track == guard.MINIMUM
+    need(fixed or track in guard.POLICY_CAPS, 'unregistered policy')
     draft = track == 'draft-costs'
     baseline = mtp._Worker(stock, 'S')
     args = stock['args']
@@ -33,8 +34,18 @@ def prepare(stock, run, track):
     order = MEASURED + PROBES if draft else MEASURED
     setting = {'STRATA_SPEC_FIXED': '1'} if draft else {'STRATA_VERIFY_DEVICE_HITS': '0'}
     settings = {}
+    if fixed:
+        # Force the same integer share on both sides. A probe could otherwise
+        # refine its fraction based on the very pool work that B removes.
+        need(args.count('--resident-experts') == args.count('--expert-profile') == 1 and
+             args.count('--prefill') == 1 and args[args.index('--prefill')+1] == 'auto',
+             'wrong resident cache or prefill recipe')
+        trial = dict(stock, args=[*args, '--pcie-frac', '0.15'])
+        setting = {'STRATA_PCIE_MIN1': '1'}
     for label in order:
         env = setting.copy() if label.startswith('B') else {}
+        if fixed:
+            env['STRATA_VERIFY_DEVICE_HITS'] = '0'
         if label in PROBES:
             env['STRATA_SPEC_TRACE'] = str(run/'comparison'/label/'spec.tmp')
         settings[label] = env
@@ -43,12 +54,15 @@ def prepare(stock, run, track):
     phases = [30 + (30 if label in PROBES else panel_s) + 15 for label in order]
     checks = [c.checks(task) for task in c.tasks()]
     reserve = max(checks)*c.CHECK_SECONDS
-    return dict(order=list(order), profile='SOLO', env=settings, command=baseline.command,
+    spec = dict(order=list(order), profile='SOLO', env=settings, command=baseline.command,
                 diagnostic=list(DIAGNOSTIC) if draft else [], primary='verified/h', checks=checks, check_s=c.CHECK_SECONDS,
                 cache_prompt=False, strata_checkpoint=False, retries=0,
                 deadlines_s=dict(warm=WARM_S, writer=WRITER_S, tool=TOOL_S),
                 minimum_s=20+sum(phases)+reserve, arm_s=min(phases)+reserve,
                 remaining_s=[sum(phases[i:])+reserve for i in range(len(order))])
+    if fixed:
+        spec.update(trial=trial, command=mtp.Profile.SOLO.argv(trial))
+    return spec
 
 
 def _probe(chat, budget, emit, slots, abort, *, fixtures, manifest):
@@ -70,7 +84,7 @@ def _probe(chat, budget, emit, slots, abort, *, fixtures, manifest):
 def _worker(win, label, measure, validate):
     folder = win.work/label
     plan = win.plan
-    cfg = dict(plan['cfg'], extra_env=plan['spec']['env'][label])
+    cfg = dict(plan['trial'], extra_env=plan['spec']['env'][label])
     trace = folder/'spec.tmp'
     try:
         panel = win.arm(label, cfg, measure, validate)
@@ -88,7 +102,12 @@ def _worker(win, label, measure, validate):
     return panel
 
 
-def audit(folder, panel, *, gpu_misses=False):
+def fixed_evidence(text, rows, log_sha256):
+    return dict(drafts=exposure.audit('S', text, rows), placement=placement.observe_fixed(text, rows),
+                log_sha256=log_sha256)
+
+
+def audit(folder, panel, *, gpu_misses=False, fixed=False):
     log = folder/'engine.log'
     guard.owned(log, mode=0o600)
     data = log.read_bytes()
@@ -97,8 +116,11 @@ def audit(folder, panel, *, gpu_misses=False):
         profile = placement._profile([' '.join(line.split()) for line in text.splitlines()], gpu_misses)
         return dict(placement=profile, schedule=json.loads((folder/'schedule.json').read_bytes()))
     rows = [panel['warm'], *panel['cases'], panel['tool']]
+    digest = hashlib.sha256(data).hexdigest()
+    if fixed:
+        return fixed_evidence(text, rows, digest)
     return dict(drafts=exposure.audit('S', text, rows), placement=placement.audit(text, rows, gpu_misses=gpu_misses),
-                log_sha256=hashlib.sha256(data).hexdigest())
+                log_sha256=digest)
 
 
 def _drift(left, right):
@@ -118,20 +140,51 @@ def _unchanged(arms):
     return True
 
 
+def check_minimum(label, evidence):
+    """Stop at the first unexposed arm, before paying for the next worker."""
+    need(label in MEASURED and tuple(evidence) == MEASURED[:MEASURED.index(label)+1],
+         'invalid measured prefix')
+    slots = evidence['A1']['placement']['expert_slots']
+    for name, arm in evidence.items():
+        p, d = arm['placement'], arm['drafts']
+        need(all(type(p[k]) is int and p[k] >= 0 for k in
+                 ('expert_slots', 'experts', 'hits', 'lookups', 'misses', 'pool_misses', 'offloaded',
+                  'writers_with_misses', 'writers_offloaded')), 'invalid writer counters')
+        need(0 < p['expert_slots'] == slots < p['experts'] == 10240 and
+             (p['pool_workers'], p['prefill_max'], p['prefill_nt']) == (13, 3072, 8),
+             'expert capacity or defaults changed')
+        need(p['lookups'] >= 22 and p['pool_misses'] == p['lookups'] - p['hits'] and
+             p['misses'] == p['pool_misses'] + p['offloaded'] and
+             0 < p['writers_with_misses'] <= min(22, p['misses']) and
+             p['writers_offloaded'] <= min(p['writers_with_misses'], p['offloaded']),
+             'inconsistent writer counters')
+        need(d['offers_by_writer'] == 22 and d['suffix_offers_by_writer'] > 0 and
+             d['non_suffix_offers_by_writer'] > 0, 'missing writer draft source')
+        if name.startswith('A'):
+            need(p['offloaded'] == 0, 'unexpected control offload')
+        else:
+            need(20 * p['offloaded'] >= p['misses'] and p['writers_offloaded'] >= 6,
+                 'insufficient minimum-one writer offload')
+
+
 def evaluate(track, panels, manifest, evidence):
-    need(track in guard.POLICY_CAPS, 'unregistered policy')
+    fixed = track == guard.MINIMUM
+    need(fixed or track in guard.POLICY_CAPS, 'unregistered policy')
     draft = track == 'draft-costs'
     expected = MEASURED + PROBES if draft else MEASURED
     need(tuple(panels) == MEASURED and set(evidence) == set(expected), 'incomplete policy bracket')
-    profiles = {tuple(e['placement'][k] for k in ('expert_slots', 'experts', 'prefill_max', 'prefill_nt'))
-                for e in evidence.values()}
-    need(len(profiles) == 1, 'expert capacity or prompt share changed')
+    if fixed:
+        check_minimum(MEASURED[-1], evidence)
+    else:
+        profiles = {tuple(e['placement'][k] for k in ('expert_slots', 'experts', 'prefill_max', 'prefill_nt'))
+                    for e in evidence.values()}
+        need(len(profiles) == 1, 'expert capacity or prompt share changed')
+        for label in MEASURED:
+            placement_data = evidence[label]['placement']
+            need(placement_data['misses'] > 0 and
+                 (placement_data['offloaded'] > 0) == (not draft and label.startswith('B')),
+                 'missing or unexpected writer offload')
     schedule = costs.compare(*(evidence[key]['schedule'] for key in PROBES)) if draft else None
-    for label in MEASURED:
-        placement_data = evidence[label]['placement']
-        need(placement_data['misses'] > 0 and
-             (placement_data['offloaded'] > 0) == (not draft and label.startswith('B')),
-             'missing or unexpected writer offload')
     cases = {}
     checks = set()
     for label, panel in panels.items():
@@ -167,7 +220,9 @@ def execute(window, fixtures, validate):
     def bracket(win):
         plan = win.plan
         spec = plan['spec']
+        fixed = plan['track'] == guard.MINIMUM
         need(spec == dict(prepare(plan['cfg'], win.run, plan['track']), parent=spec['parent']) and
+             plan['trial'] == spec.get('trial', plan['cfg']) and plan['argv'] == spec['command'] and
              c.manifest(fixtures) == plan['cases'], 'policy plan drift')
         panels, evidence, owners = {}, {}, set()
         for label, bound in zip(spec['order'], spec['remaining_s'], strict=True):
@@ -179,7 +234,9 @@ def execute(window, fixtures, validate):
             guard.require(owner and owner not in owners, 'reused worker generation')
             owners.add(owner)
             hybrid = plan['track'] == 'expert-placement' and label.startswith('B')
-            evidence[label] = audit(folder, panel, gpu_misses=hybrid)
+            evidence[label] = audit(folder, panel, gpu_misses=hybrid, fixed=fixed)
+            if fixed:
+                check_minimum(label, evidence)
             if label in MEASURED:
                 panels[label] = panel
         return evaluate(plan['track'], panels, plan['cases'], evidence)

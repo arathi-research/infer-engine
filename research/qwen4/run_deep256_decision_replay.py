@@ -14,6 +14,7 @@ import deep256_campaign_guard as guard
 import deep256_campaign_pairs as pairs
 import deep256_campaign_placement as placement
 import deep256_campaign_policy as policy
+from deep256_campaign_profile import Profile
 from deep256_campaign_remainder import ARM_FILES
 import deep256_panel as panel
 from deep256_panel import Invalid, need
@@ -77,7 +78,7 @@ def _archive(run, evidence, journal):
     directory = Path(plan['campaign'])
     guard.private(directory, run.parent)
     need(track in guard.CHAIN_CAPS and plan['run'] == str(run), 'wrong policy run')
-    recorded = track == guard.CAPTURE
+    recorded, fixed = track == guard.CAPTURE, track == guard.MINIMUM
     raw = _read(directory / (track + '.jsonl'))
     need(hashlib.sha256(raw).hexdigest() == journal, 'different campaign journal')
     start, finish = _rows(raw)
@@ -85,17 +86,18 @@ def _archive(run, evidence, journal):
          start['track'] == finish['track'] == track and start['issue'] == finish['issue'] == issue and
          start['boot'] == finish['boot'] and start['plan'] == guard.digest(plan) and
          finish['prev'] == guard.digest(start) and finish['restored'] is True and
-         (finish['outcome'] == 'rejected' or recorded and finish['outcome'] == 'completed'),
+         (finish['outcome'] == 'rejected' or (recorded or fixed) and finish['outcome'] == 'completed'),
          'unbound or unfinished policy archive')
     # freeze() adds the last released journal to the portable recipe. Bind
     # that actual file and the hash chain without opening a new ledger.
     parent = {'draft-costs': guard.STUDY, 'expert-placement': 'draft-costs',
-              guard.CAPTURE: 'expert-placement'}[track]
+              guard.CAPTURE: 'expert-placement', guard.MINIMUM: guard.CAPTURE}[track]
     previous = _read(directory / (parent + '.jsonl'))
     _, handback = _rows(previous)
     need(handback['event'] == 'finish' and handback['track'] == parent and handback['restored'] is True and
          start['prev'] == guard.digest(handback) and start['boot'] == handback['boot'] and
-         start['at'] >= handback['at'], 'different campaign predecessor')
+         start['at'] >= handback['at'] and (not fixed or handback['outcome'] == 'completed'),
+         'different campaign predecessor')
     if finish['outcome'] == 'rejected':
         _absent(run / 'decision.json')
     work = run / 'comparison'
@@ -104,21 +106,23 @@ def _archive(run, evidence, journal):
     handler = capture if recorded else policy
     expected = handler.prepare(plan['cfg'], run, track)
     expected['parent'] = hashlib.sha256(previous).hexdigest()
-    need(plan['profile'] == 'SOLO' and plan['seed'] == 173 and plan['trial'] == plan['cfg'] and
-         plan['argv'] == plan['stock_argv'] == expected['command'] and plan['spec'] == expected,
+    need(plan['profile'] == 'SOLO' and plan['seed'] == 173 and plan['trial'] == expected.get('trial', plan['cfg']) and
+         plan['stock_argv'] == Profile.SOLO.argv(plan['cfg']) and
+         plan['argv'] == expected['command'] and plan['spec'] == expected,
          'policy settings or predecessor changed')
     order = plan['spec']['order']
     found = {path.name for path in work.iterdir() if path.is_dir()}
     # The placement trial stopped after B1. Never invent absent arms. Scheduling
     # requires both entire diagnostic traces, after the four measured arms.
     required = 2 if track == 'expert-placement' else len(order)
+    if fixed and finish['outcome'] == 'rejected':
+        # A failed exposure gate ends the run immediately, even after A1.
+        required = 1
     need(found == set(order[:len(found)]) and len(found) >= required, 'incomplete policy pair')
     arms = {label: _snapshot(work / label, label in policy.PROBES) for label in order[:len(found)]}
     receipts = [hashes for hashes, _ in arms.values()]
     need(guard.digest([start, finish, paging, receipts]) == evidence, 'different window evidence')
-    if recorded:
-        _handback(run, plan, finish, paging, arms[capture.ARM][1]['capture.json'])
-    return plan, arms, finish['outcome']
+    return plan, arms, finish, paging
 
 
 def _handback(run, plan, finish, paging, receipt):
@@ -132,12 +136,13 @@ def _handback(run, plan, finish, paging, receipt):
          restored['boot'] == old['boot'] == finish['boot'] and restored['unit'] == old['unit'] and
          restored['group'] == old['group'] and
          restored['invocation'] != old['invocation'] and not paging['violations'] and paging['swap_out_pages'] == 0,
-         'unverified capture handback')
+         'unverified policy handback')
     if finish['outcome'] == 'completed':
         decision = panel._json(_read(run / 'decision.json'))
         need(not paging['warning'] and decision['deployment'] is False and decision['plan'] == guard.digest(plan)
-             and decision['result'] == receipt and finish['elapsed'] <= decision['charged_s'] <= guard.TOTAL
-             and decision['remaining_s'] == guard.TOTAL - decision['charged_s'], 'unbound capture decision')
+             and guard.digest(decision['result']) == guard.digest(receipt)
+             and finish['elapsed'] <= decision['charged_s'] <= guard.TOTAL
+             and decision['remaining_s'] == guard.TOTAL - decision['charged_s'], 'unbound policy decision')
 
 
 def _manifest(bindings):
@@ -187,28 +192,23 @@ def _cases(rows, bindings):
             enumerate(zip(rows[1:-1], bindings[1:23], strict=True))]
 
 
-def _writers(rows, bindings, log, hybrid):
-    cases = _cases(rows, bindings)
-    exposure.audit('S', log, rows)
-    fanout = routes.LAYERS * routes.TOP_K
-    observed = placement.observe(log, rows, gpu_misses=hybrid, routes_per_row=fanout)
+def _counts(cases, observed):
     total = observed['lookups'] + observed['offloaded']
     return dict(writers=len(cases), verified=sum(c['verified'] for c in cases),
-                generated=sum(c['generated'] for c in cases), verification_rows=total // fanout,
+                generated=sum(c['generated'] for c in cases), verification_rows=total // (routes.LAYERS * routes.TOP_K),
                 routes=total, hits=observed['hits'], nonresident=observed['misses'],
-                pool=observed['pool_misses'], offloaded=observed['offloaded'],
-                logged_fractions=observed['fractions'])
+                pool=observed['pool_misses'], offloaded=observed['offloaded'])
 
 
 def replay_campaign(run, evidence, journal):
     """Authenticate a closed campaign; output counts only, never a new verdict."""
-    plan, arms, outcome = _archive(run, evidence, journal)
+    plan, arms, finish, paging = _archive(run, evidence, journal)
     bindings = plan['cases']
     _manifest(bindings)
-    recorded = plan['track'] == guard.CAPTURE
+    recorded, fixed = plan['track'] == guard.CAPTURE, plan['track'] == guard.MINIMUM
     first = plan['spec']['order'][0]
     baseline = arms[first][1]['effective.json']['env']
-    if recorded:
+    if recorded or fixed:
         baseline = dict(STRATA_ROUTE_TAIL_SKIP='0', STRATA_OFFLINE='1', STRATA_START_RETRIES='0',
                         STRATA_NO_PRESET='1', STRATA_KEEP_LEFTOVERS='1', CUDA_DEVICE_ORDER='PCI_BUS_ID',
                         CUDA_VISIBLE_DEVICES='0')
@@ -217,12 +217,13 @@ def replay_campaign(run, evidence, journal):
          'confounded control policy')
     need(len({a['owner.json']['invocation'] for _, a in arms.values()}) == len(arms), 'reused worker')
     result = dict(kind=plan['track'], issue=plan['issue'], plan_sha256=guard.digest(plan),
-                  journal_sha256=journal, evidence_sha256=evidence, original_outcome=outcome,
+                  journal_sha256=journal, evidence_sha256=evidence, original_outcome=finish['outcome'],
                   layer_routes_available=recorded)
-    panels, schedules, probes = {}, [], []
+    panels, schedules, probes, observations = {}, [], [], {}
     for label, (hashes, data) in arms.items():
         rows = _worker(plan, label, data, hashes, baseline)
         if recorded:
+            _handback(run, plan, finish, paging, data['capture.json'])
             cases = _cases(rows, bindings)
             result['verified'] = sum(c['verified'] for c in cases)
             result['capture'] = capture.reduce(run/'comparison'/label, data['panel.json'], data['capture.json'],
@@ -231,9 +232,24 @@ def replay_campaign(run, evidence, journal):
         if label in policy.PROBES:
             schedules.append(data['schedule.json'])
             probes.append(_probe(rows, bindings, data['engine.log']))
+        elif fixed:
+            observations[label] = policy.fixed_evidence(data['engine.log'], rows, hashes['engine.log'])
+            observed = observations[label]['placement']
+            panels[label] = dict(_counts(_cases(rows, bindings), observed),
+                                 writers_offloaded=observed['writers_offloaded'])
         else:
             hybrid = plan['track'] == 'expert-placement' and label.startswith('B')
-            panels[label] = _writers(rows, bindings, data['engine.log'], hybrid)
+            exposure.audit('S', data['engine.log'], rows)
+            observed = placement.observe(data['engine.log'], rows, gpu_misses=hybrid,
+                                         routes_per_row=routes.LAYERS * routes.TOP_K)
+            panels[label] = dict(_counts(_cases(rows, bindings), observed), logged_fractions=observed['fractions'])
+    if fixed:
+        score = None
+        if finish['outcome'] == 'completed':
+            saved = {label: data['panel.json'] for label, (_, data) in arms.items()}
+            score = policy.evaluate(guard.MINIMUM, saved, bindings, observations)
+            result['score_sha256'] = guard.digest(score)
+        _handback(run, plan, finish, paging, score)
     result['panels'] = panels
     if probes:
         result['drafts'] = drafts.replay(*schedules, receipts=probes)

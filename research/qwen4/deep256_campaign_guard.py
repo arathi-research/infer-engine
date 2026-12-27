@@ -18,7 +18,8 @@ STUDY = 'mtp-stability'
 STUDY_CAP = 900
 POLICY_CAPS = {'draft-costs': 900, 'expert-placement': 780}
 CAPTURE = 'route-capture'
-CHAIN_CAPS = {**POLICY_CAPS, CAPTURE: 480}
+MINIMUM = 'minimum-one'
+CHAIN_CAPS = {**POLICY_CAPS, CAPTURE: 480, MINIMUM: 780}
 
 
 def limit(track):
@@ -218,6 +219,7 @@ def _single_window(ledger, track):
         require(rows and rows[0] == json.loads(witness.read_bytes()) and rows[0]['event'] == 'reserve',
                 'changed single-window reservation')
         ledger._replay(rows)
+        return rows[-1]['outcome']
 
 
 def policy_ledger(ledger, track, parent):
@@ -229,12 +231,16 @@ def policy_ledger(ledger, track, parent):
         if name == track:
             if track == CAPTURE:
                 require(history == [STUDY, *POLICY_CAPS], 'capture requires both policy handbacks')
+            if track == MINIMUM:
+                require(history == [STUDY, *POLICY_CAPS, CAPTURE], 'minimum-one requires the full capture chain')
             require(hashlib.sha256(ledger.path.read_bytes()).hexdigest() == parent,
                     'changed policy predecessor')
             _single_window(ledger, name)
         elif any(os.path.lexists(ledger.path.with_name(name+ext)) for ext in ('.json', '.jsonl')):
             require(ledger.path.stem != track, 'later policy already reserved')
-            _single_window(ledger, name)
+            outcome = _single_window(ledger, name)
+            if name == CAPTURE:
+                require(outcome == 'completed', 'minimum-one requires a completed capture')
             history.append(name)
     return tuple(history)
 
