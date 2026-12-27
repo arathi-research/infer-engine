@@ -71,6 +71,7 @@
 | [Public 53 · Dense INT8 routing and numerical differences](epochs/public-53.md) | Exact integer fragments, different FP outputs. Final verification lost the switch lock; timing blocked, original model confirmed independently |
 | [Public 59 · Packed projection census](epochs/public-59.md) | 190 in-place Q8_0 matrices; 818 of 1,091 physical coding groups are T6. Installed kernel inventory, not timing |
 | [Public 60 · Eight-lane activation staging](epochs/public-60.md) | Fewer modeled sector requests, but 54 vs 45 registers and a lower CTA bound for two widths. Retain stock |
+| [Public 61 · Two-block AVX-VNNI](epochs/public-61.md) | P-core rotating time per row fell 17.62% vs stock, but warm time rose 4.21% vs generic. No blanket dispatch change |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
