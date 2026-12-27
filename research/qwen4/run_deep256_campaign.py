@@ -28,7 +28,8 @@ ROOT = h.R.parents[1]
 # not a historical epoch number or a user-supplied Python import path.
 MODULES = {'avx-prefetch': 'avx', 'cuda-down': 'device', 'effort': 'effort', 'mixed-prefix': 'prefix',
            'cpu-overlap': 'overlap', 'duo': 'width', 'quad': 'width', policy.STUDY: 'mtp',
-           **dict.fromkeys(policy.POLICY_CAPS, 'policy'), policy.CAPTURE: 'capture', policy.MINIMUM: 'policy'}
+           **dict.fromkeys(policy.POLICY_CAPS, 'policy'), policy.CAPTURE: 'capture', policy.MINIMUM: 'policy',
+           policy.FRONTIER: 'frontier'}
 
 
 def _git(*args):
@@ -110,6 +111,8 @@ def freeze(run, issue, track, directory, handler, *, after_paging=None, history=
         need(after_paging and history, 'policy study needs the verified chain')
         spec = handler.prepare(cfg, run, track)
         spec['parent'] = guard.sha(directory/(history[-1]+'.jsonl'))
+        if track == policy.FRONTIER:
+            handler.tokens(fixtures, cases[0])
     elif track == policy.STUDY:
         need(after_paging, 'stability needs the reviewed handoff')
         spec = handler.prepare(cfg)
