@@ -73,6 +73,7 @@
 | [Public 60 · Eight-lane activation staging](epochs/public-60.md) | Fewer modeled sector requests, but 54 vs 45 registers and a lower CTA bound for two widths. Retain stock |
 | [Public 61 · Two-block AVX-VNNI](epochs/public-61.md) | P-core rotating time per row fell 17.62% vs stock, but warm time rose 4.21% vs generic. No blanket dispatch change |
 | [Public 62 · Stock-order signed K16 MMA](epochs/public-62.md) | Portable FP32 parity and spill-free signed IMMA. Only 32 warps on the common 512-row shape; no device timing |
+| [Public 67 · Recent-use singleton dispatch](epochs/public-67.md) | P-core time per row fell 16.35% and 15.09% vs stock. Only 3/384 recent matches; pool testing needed before integration |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
