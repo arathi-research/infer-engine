@@ -13,12 +13,12 @@ from test_deep256_campaign_down import full_frame, phase0, timing_rows, ndjson
 
 
 class Protocol(unittest.TestCase):
-    def receive(self, data, marker, limit):
+    def receive(self, data, marker, limit, *, text_rows=None):
         with tempfile.TemporaryFile() as f:
             f.write(data)
             f.seek(0)
             return device._receive(SimpleNamespace(stdout=f), marker, limit,
-                                   SimpleNamespace(budget=lambda: 1), device.now()+5)
+                                   SimpleNamespace(budget=lambda: 1), device.now()+5, text_rows=text_rows)
 
     def test_only_exact_checkpoint_admits_cuda(self):
         for data in (b'G', b'RR', b'\nR'):
@@ -37,6 +37,13 @@ class Protocol(unittest.TestCase):
         with self.assertRaises(EOFError):
             self.receive(timing.split(b'\n', 1)[1]+b'D', b'D', device.down.PHASE2_MAX_BYTES)
         self.assertEqual(self.receive(timing+b'D', b'D', device.down.PHASE2_MAX_BYTES), timing)
+
+    def test_cpu_cuda_cells_must_have_exact_framing_before_acknowledgement(self):
+        payload = b'{}\n' * 32
+        self.assertEqual(self.receive(payload+b'D', b'D', 65536, text_rows=32), payload)
+        for frame in (payload[:-3]+b'D', payload+b'{}\nD', payload[:-1]+b'D', payload+b'D!'):
+            with self.assertRaises(EOFError):
+                self.receive(frame, b'D', 65536, text_rows=32)
 
     def test_cuda_errors_are_not_parity_rejections(self):
         parity = b'cuda-down: parity: phase 2 is not bitwise equal\n'

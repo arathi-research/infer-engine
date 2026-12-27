@@ -126,7 +126,7 @@ def _restored(evidence, boot):
 
 
 class _Host:
-    def __init__(self, row, boot, elapsed):
+    def __init__(self, row, boot, elapsed, *, clean=False):
         self.base, self.last = base, last = row['baseline'], row['last']
         require(row['policy_id'] == paging.POLICY_ID and row['policy_digest'] == paging.POLICY_DIGEST and
                 row['max_gap_ns'] == GAP and paging.valid(base) and paging.valid(last) and
@@ -139,12 +139,19 @@ class _Host:
         span = last['end_ns'] - self.end
         # CLOCK_BOOTTIME ledger and monotonic observer have different origins;
         # their durations should agree within the permitted sampling gap.
-        require(all(type(n) is int and n > 0 for n in (size, samples, worst, warnings)) and
+        require(all(type(n) is int and n > 0 for n in (size, samples, worst)) and
+                type(warnings) is int and warnings >= 0 and
                 0 < worst < GAP and worst <= span <= samples * worst and
                 abs(span / paging.SECOND - elapsed) < GAP / paging.SECOND,
                 'host observer sampling gap')
         peak, interval = row['peak_window_bytes'], row['peak_interval_bytes']
         total = self.total * size
+        if clean:
+            require(row['warning'] is False and last['oom_kill'] == base['oom_kill'] and
+                    last['pswpout'] == base['pswpout'] and
+                    all(type(n) is int and n == 0 for n in (self.total, row['swap_in_pages'], row['swap_out_pages'],
+                                                            warnings, peak, interval)), 'paging during native probe')
+            return
         # Conservatively bound the entire tail, not just one rolling window.
         require(last['pswpout'] == base['pswpout'] and last['oom_kill'] == base['oom_kill'] and
                 type(row['swap_out_pages']) is type(row['swap_in_pages']) is int and

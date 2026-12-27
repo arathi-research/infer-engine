@@ -89,7 +89,8 @@ def _archive(run, evidence, journal):
     guard.private(run, run.parent, issue)
     directory = Path(plan['campaign'])
     guard.private(directory, run.parent)
-    need(track in guard.CHAIN_CAPS and plan['run'] == str(run), 'wrong policy run')
+    need(track in (*guard.POLICY_CAPS, guard.CAPTURE, guard.MINIMUM, guard.FRONTIER) and
+         plan['run'] == str(run), 'wrong policy run')
     recorded, fixed = track == guard.CAPTURE, track == guard.MINIMUM
     forced = track == guard.FRONTIER
     raw = _read(directory / (track + '.jsonl'))

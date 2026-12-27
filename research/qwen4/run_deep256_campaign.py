@@ -29,7 +29,7 @@ ROOT = h.R.parents[1]
 MODULES = {'avx-prefetch': 'avx', 'cuda-down': 'device', 'effort': 'effort', 'mixed-prefix': 'prefix',
            'cpu-overlap': 'overlap', 'duo': 'width', 'quad': 'width', policy.STUDY: 'mtp',
            **dict.fromkeys(policy.POLICY_CAPS, 'policy'), policy.CAPTURE: 'capture', policy.MINIMUM: 'policy',
-           policy.FRONTIER: 'frontier'}
+           policy.FRONTIER: 'frontier', policy.ARITHMETIC: 'arithmetic'}
 
 
 def _git(*args):
@@ -123,6 +123,9 @@ def freeze(run, issue, track, directory, handler, *, after_paging=None, history=
     trial = spec.get('trial', cfg)
     need(trial['exe'] == cfg['exe'] and not cfg['extra_env'] and not trial['extra_env'], 'non-control trial base')
     files = inputs(cfg, trial, run)
+    if track == policy.ARITHMETIC:
+        for path in handler.native_inputs(run):
+            files[str(path)] = _bind(path)
     binary = files[cfg['exe']]['sha']
     need(files[runner.arg(cfg, 'native')]['sha'] == '2d1d1cd54a2020ada6740f8b629ab2a82348f710751d67750ba477958e6fe7f7'
          and files[runner.arg(cfg, 'ple-gguf')]['sha'] == '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4',

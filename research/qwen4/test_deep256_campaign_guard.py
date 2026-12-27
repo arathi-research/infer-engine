@@ -418,6 +418,33 @@ class Private(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'repeated'):
                 ledger.reserve(42, g.FRONTIER, 'c'*64)
 
+    def test_no_listener_arithmetic_inherits_the_forced_charge_once(self):
+        stop, prior, parent = self.capture_return('completed')
+        for no, name, outcome in ((39, g.MINIMUM, 'rejected'), (41, g.FRONTIER, 'completed')):
+            with self.assertRaisesRegex(RuntimeError, 'forced handback'), self.lock(after_paging=stop) as ledger:
+                g.stability_ledger(ledger, prior)
+                g.policy_ledger(ledger, g.ARITHMETIC, parent)
+            with self.lock(after_paging=stop) as ledger:
+                g.stability_ledger(ledger, prior)
+                g.policy_ledger(ledger, name, parent)
+                ledger.reserve(no, name, 'a'*64)
+                self.clock.return_value += 91
+                ledger.finish(True, outcome)
+                parent = hashlib.sha256(ledger.path.read_bytes()).hexdigest()
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            self.assertEqual(g.policy_ledger(ledger, g.ARITHMETIC, parent)[-1], g.FRONTIER)
+            self.assertAlmostEqual(ledger.used, 882.34)
+            self.assertEqual(ledger.reserve(42, g.ARITHMETIC, 'b'*64)['seconds'], 420)
+            self.clock.return_value += 51
+            ledger.finish(True, 'completed')
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.ARITHMETIC, parent)
+            self.assertAlmostEqual(ledger.used, 933.34)
+            with self.assertRaisesRegex(RuntimeError, 'repeated'):
+                ledger.reserve(43, g.ARITHMETIC, 'b'*64)
+
     def test_policy_never_outlives_the_original_lease_or_replaces_a_missing_study(self):
         stop, prior = self.reviewed_roster()
         with self.lock(after_paging=stop) as ledger:

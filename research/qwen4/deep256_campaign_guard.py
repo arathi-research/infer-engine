@@ -20,7 +20,8 @@ POLICY_CAPS = {'draft-costs': 900, 'expert-placement': 780}
 CAPTURE = 'route-capture'
 MINIMUM = 'minimum-one'
 FRONTIER = 'forced-frontier'
-CHAIN_CAPS = {**POLICY_CAPS, CAPTURE: 480, MINIMUM: 780, FRONTIER: 480}
+ARITHMETIC = 'expert-arithmetic'
+CHAIN_CAPS = {**POLICY_CAPS, CAPTURE: 480, MINIMUM: 780, FRONTIER: 480, ARITHMETIC: 420}
 
 
 def limit(track):
@@ -236,6 +237,8 @@ def policy_ledger(ledger, track, parent):
                 require(history == [STUDY, *POLICY_CAPS, CAPTURE], 'minimum-one requires the full capture chain')
             if track == FRONTIER:
                 require(history == [STUDY, *POLICY_CAPS, CAPTURE, MINIMUM], 'missing minimum-one handback')
+            if track == ARITHMETIC:
+                require(history == [STUDY, *POLICY_CAPS, CAPTURE, MINIMUM, FRONTIER], 'missing forced handback')
             require(hashlib.sha256(ledger.path.read_bytes()).hexdigest() == parent,
                     'changed policy predecessor')
             _single_window(ledger, name)

@@ -37,7 +37,7 @@ jobs:
           test_deep256_campaign_handoff
           test_deep256_campaign_remainder
           test_deep256_campaign_avx
-          test_deep256_campaign_down
+          test_deep256_campaign_down test_deep256_campaign_arithmetic
           test_deep256_campaign_effort
           test_deep256_campaign_route test_deep256_campaign_stability test_deep256_campaign_routing
           test_deep256_campaign_exposure test_deep256_campaign_pairs test_deep256_campaign_mtp
