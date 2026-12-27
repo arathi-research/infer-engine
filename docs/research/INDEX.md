@@ -64,6 +64,7 @@
 | [Public 42 · Native expert arithmetic](epochs/public-42.md) | Input quantization already differs. All 32 cases stable within path; CPU vs CUDA final relative L1 1.7944%. Moving work is a numerical change |
 | [Public 43 · Fixed-capacity residency](epochs/public-43.md) | Blocked before fitting: writer 1 dispatch 1,177 missed despite a resident startup rank. No transferable static control |
 | [Public 46 · Native residency screen](epochs/public-46.md) | 1,329 pairs appeared both resident and absent. All 22 writers changed within request. No static bound or GPU screen; keep stock |
+| [Public 49 · Device-planned adaptive placement](epochs/public-49.md) | 1,105 verified launches and 1,261 applied replacements; 24 exact request cuts. Chronology only, no timing claim |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
