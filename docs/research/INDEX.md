@@ -62,7 +62,7 @@
 | [Public 39 · Minimum-one placement](epochs/public-39.md) | GPU read 68 of 276 misses on B1’s warm-up, but the reply failed the exact check. No candidate writers, no speed comparison. Keep stock |
 | [Public 41 · Forced frontier](epochs/public-41.md) | Stable within both policies. Minimum-one changed scores at prompt position 1 and flipped the stop choice at 28. Retain stock |
 | [Public 42 · Native expert arithmetic](epochs/public-42.md) | Input quantization already differs. All 32 cases stable within path; CPU vs CUDA final relative L1 1.7944%. Moving work is a numerical change |
-| [Public 43 · Fixed-capacity residency](epochs/public-43.md) | Learn on 16 writers, test six transfers and warm-up without changing the model or the slot count |
+| [Public 43 · Fixed-capacity residency](epochs/public-43.md) | Blocked before fitting: writer 1 dispatch 1,177 missed despite a resident startup rank. No transferable static control |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
