@@ -66,6 +66,7 @@
 | [Public 46 · Native residency screen](epochs/public-46.md) | 1,329 pairs appeared both resident and absent. All 22 writers changed within request. No static bound or GPU screen; keep stock |
 | [Public 49 · Device-planned adaptive placement](epochs/public-49.md) | 1,105 verified launches and 1,261 applied replacements; 24 exact request cuts. Chronology only, no timing claim |
 | [Public 50 · Chronological admission replay](epochs/public-50.md) | Every selected gain was already ≥2.0. No transfer or CPU-work reduction; no serving screen |
+| [Public 51 · CPU word dots and physical shapes](epochs/public-51.md) | Five native parity arms matched. A connection interrupted the pool bracket at 44/51, so no CPU speed claim. Shape census complete |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
