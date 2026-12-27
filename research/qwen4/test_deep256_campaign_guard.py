@@ -445,6 +445,53 @@ class Private(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'repeated'):
                 ledger.reserve(43, g.ARITHMETIC, 'b'*64)
 
+    def arithmetic_return(self, outcome='completed'):
+        stop, prior, parent = self.capture_return('completed')
+        for no, name, result in ((39, g.MINIMUM, 'rejected'), (41, g.FRONTIER, 'completed'),
+                                 (42, g.ARITHMETIC, outcome)):
+            with self.assertRaisesRegex(RuntimeError, 'arithmetic handback'), self.lock(after_paging=stop) as ledger:
+                g.stability_ledger(ledger, prior)
+                g.policy_ledger(ledger, g.TRACE, parent)
+            with self.lock(after_paging=stop) as ledger:
+                g.stability_ledger(ledger, prior)
+                g.policy_ledger(ledger, name, parent)
+                ledger.reserve(no, name, 'a'*64)
+                self.clock.return_value += 91
+                ledger.finish(True, result)
+                parent = hashlib.sha256(ledger.path.read_bytes()).hexdigest()
+        return stop, prior, parent
+
+    def test_rejected_arithmetic_cannot_start_trace(self):
+        stop, prior, parent = self.arithmetic_return('rejected')
+        with self.assertRaisesRegex(RuntimeError, 'completed arithmetic'), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.TRACE, parent)
+
+    def test_trace_binds_full_cost_even_before_issuing_the_witness(self):
+        stop, prior, parent = self.arithmetic_return()
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            history = g.policy_ledger(ledger, g.TRACE, parent)
+            self.assertEqual(history, (g.STUDY, *g.POLICY_CAPS, g.CAPTURE, g.MINIMUM, g.FRONTIER, g.ARITHMETIC))
+            self.assertAlmostEqual(ledger.used, 973.34)
+            self.clock.return_value = ledger.start + g.LIFETIME - 479
+            with self.assertRaisesRegex(RuntimeError, 'exhausted'):
+                ledger.reserve(49, g.TRACE, 'a'*64)
+            self.assertFalse(ledger.path.with_suffix('.json').exists())
+
+    def test_missing_trace_journal_never_returns_spent_time(self):
+        stop, prior, parent = self.arithmetic_return()
+        with self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.TRACE, parent)
+            ledger.reserve(49, g.TRACE, 'a'*64)
+            self.clock.return_value += 91
+            ledger.finish(True, 'completed')
+            ledger.path.unlink()
+        with self.assertRaises(FileNotFoundError), self.lock(after_paging=stop) as ledger:
+            g.stability_ledger(ledger, prior)
+            g.policy_ledger(ledger, g.TRACE, parent)
+
     def test_policy_never_outlives_the_original_lease_or_replaces_a_missing_study(self):
         stop, prior = self.reviewed_roster()
         with self.lock(after_paging=stop) as ledger:

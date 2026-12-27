@@ -9,7 +9,7 @@ import subprocess
 import threading
 
 import deep256_agent_qwen as qwen
-from deep256_campaign_guard import RESERVE, Lane, clock, digest, limit
+from deep256_campaign_guard import RESERVE, TRACE, Lane, clock, digest, limit
 from deep256_campaign_profile import Profile
 import deep256_host as h
 from deep256_host import guard, need, now, save
@@ -291,11 +291,15 @@ class Window:
     def arm(self, label, cfg, measure, validate):
         self.budget(self.plan['arm_s'])
         validate()
+        binary = self.plan['binary']
+        if self.plan['track'] == TRACE:
+            import deep256_campaign_trace as trace
+            binary = trace.arm_digest(self.plan, label, cfg)
         self.lane.transition('arm', self.profile.model)
         arm = self.work/label
         arm.mkdir()
         save(arm/'config.json', cfg)
-        with h.private_trial(arm, cfg, self.plan['binary'], campaign=self) as (mon, key, startup):
+        with h.private_trial(arm, cfg, binary, campaign=self) as (mon, key, startup):
             def chat(body, *, check=None, deadline=None):
                 if threading.current_thread() is not threading.main_thread():
                     need(check is None, 'main-thread stream guard used from worker')

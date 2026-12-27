@@ -185,12 +185,13 @@ def _tool(stream, size, observed, windows, total_width):
     raise Invalid('tool route tail exceeds buffering' if valid_prefix else 'malformed tool route tail')
 
 
-def split(stream, rows, offsets, log):
+def split(stream, rows, offsets, log, *, flushed=False):
     """Return the writer byte range and 22 unmodified replay reports.
 
     Request counts determine the only possible cuts; OS byte observations
     independently bound them. The tool must witness a complete first window
     after the last writer, even if its own final window was not flushed.
+    With native flush witnesses, require exact cuts and return all 24 reports.
     """
     need(stream.tell() == 0, 'route stream must start at zero')
     need(isinstance(rows, list) and len(rows) == _WRITERS + 2, 'invalid route receipt count')
@@ -203,22 +204,30 @@ def split(stream, rows, offsets, log):
     need(header is not None and _HEADER.fullmatch(header[0]) is not None and
          next(headers, None) is None, 'missing or malformed route startup header')
     shapes = [_shape(row) for row in rows]
+    def cut(index):
+        pos = _cut(stream, offsets[index])
+        need(not flushed or pos == offsets[index], 'unflushed native boundary')
+        return pos
+
     stream.seek(0, 2)
-    size = _cut(stream, offsets[-1])
+    size = cut(-1)
     stream.seek(0)
 
     _region(stream, len(_STARTUP), _STARTUP)
-    _cut(stream, offsets[0])
+    cut(0)
     prompt = _warm_prompt(rows[0])
     _region(stream, len(prompt), prompt)
     reports = []
-    for i, (windows, total_width) in enumerate(shapes[:-1]):
+    for i, (windows, total_width) in enumerate(shapes if flushed else shapes[:-1]):
         report = _region(stream, windows, (1,))
         need(sum(int(w) * n for w, n in report['widths'].items()) == total_width, 'request route width mismatch')
-        boundary = _cut(stream, offsets[i + 1])
+        boundary = cut(i + 1)
         if i == 0:
             start = boundary
-        else:
+        if i == _WRITERS:
+            end = boundary
+        if i or flushed:
             reports.append(report)
-    _tool(stream, size, offsets[-1], *shapes[-1])
-    return start, boundary, reports
+    if not flushed:
+        _tool(stream, size, offsets[-1], *shapes[-1])
+    return start, end, reports
