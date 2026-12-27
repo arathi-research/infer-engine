@@ -15,6 +15,7 @@ import deep256_campaign_guard as guard
 import deep256_campaign_pairs as pairs
 import deep256_campaign_placement as placement
 import deep256_campaign_policy as policy
+import deep256_campaign_trace as trace
 from deep256_campaign_profile import Profile
 from deep256_campaign_remainder import ARM_FILES
 import deep256_panel as panel
@@ -64,6 +65,8 @@ def _snapshot(folder, probe, *, allow_warm_stop=False, forced=False):
         files += ('schedule.json',)
     if folder.name == capture.ARM:
         files += ('capture.json',)
+    if folder.name == trace.ARM:
+        files += ('trace.json', 'config.json')
     if forced:
         for name in frontier.FILES.values():
             _absent(folder / name)
@@ -89,9 +92,9 @@ def _archive(run, evidence, journal):
     guard.private(run, run.parent, issue)
     directory = Path(plan['campaign'])
     guard.private(directory, run.parent)
-    need(track in (*guard.POLICY_CAPS, guard.CAPTURE, guard.MINIMUM, guard.FRONTIER) and
+    need(track in (*guard.POLICY_CAPS, guard.CAPTURE, guard.MINIMUM, guard.FRONTIER, guard.TRACE) and
          plan['run'] == str(run), 'wrong policy run')
-    recorded, fixed = track == guard.CAPTURE, track == guard.MINIMUM
+    recorded, fixed = track in (guard.CAPTURE, guard.TRACE), track == guard.MINIMUM
     forced = track == guard.FRONTIER
     raw = _read(directory / (track + '.jsonl'))
     need(hashlib.sha256(raw).hexdigest() == journal, 'different campaign journal')
@@ -105,7 +108,8 @@ def _archive(run, evidence, journal):
     # freeze() adds the last released journal to the portable recipe. Bind
     # that actual file and the hash chain without opening a new ledger.
     parent = {'draft-costs': guard.STUDY, 'expert-placement': 'draft-costs',
-              guard.CAPTURE: 'expert-placement', guard.MINIMUM: guard.CAPTURE, guard.FRONTIER: guard.MINIMUM}[track]
+              guard.CAPTURE: 'expert-placement', guard.MINIMUM: guard.CAPTURE, guard.FRONTIER: guard.MINIMUM,
+              guard.TRACE: guard.ARITHMETIC}[track]
     previous = _read(directory / (parent + '.jsonl'))
     _, handback = _rows(previous)
     need(handback['event'] == 'finish' and handback['track'] == parent and handback['restored'] is True and
@@ -120,8 +124,16 @@ def _archive(run, evidence, journal):
     if forced:
         need(handback['outcome'] == 'rejected', 'wrong minimum-one predecessor')
         _absent(work / frontier.FORCE)
-    handler = frontier if forced else capture if recorded else policy
-    expected = handler.prepare(plan['cfg'], run, track)
+    if track == guard.TRACE:
+        need(handback['outcome'] == finish['outcome'] == 'completed' and
+             start == panel._json(_read(directory/(track+'.json'))) and
+             start['seconds'] == plan['seconds'] == guard.limit(track) and
+             0 < finish['elapsed'] == finish['at'] - start['at'] <= plan['seconds'], 'wrong trace handback')
+        trace.verify(plan)
+        expected = trace.recipe(plan['cfg'], run)
+    else:
+        handler = frontier if forced else capture if recorded else policy
+        expected = handler.prepare(plan['cfg'], run, track)
     expected['parent'] = hashlib.sha256(previous).hexdigest()
     need(plan['profile'] == 'SOLO' and plan['seed'] == 173 and plan['trial'] == expected.get('trial', plan['cfg']) and
          plan['stock_argv'] == Profile.SOLO.argv(plan['cfg']) and
@@ -179,7 +191,10 @@ def _worker(plan, label, data, hashes, baseline):
     effective, release, safety = data['effective.json'], data['release.jsonl'], data['safety.json']
     need(traces.drained(release) and release[0]['owner'] == data['owner.json'] and not safety['error'],
          'unreleased arm')
-    need(effective['cmd'] == plan['spec']['command'] and effective['sha256'] == plan['binary'] and
+    binary = plan['binary']
+    if plan['track'] == guard.TRACE:
+        binary = trace.arm_digest(plan, label, data['config.json'])
+    need(effective['cmd'] == plan['spec']['command'] and effective['sha256'] == binary and
          effective['env'] == baseline | plan['spec']['env'][label], 'worker policy mismatch')
     if 'panel.json' not in data:
         need(safety['gpu_free_min_mib'] >= 1536 and safety['mem_available_min'] >= 8 << 30 and
@@ -259,7 +274,7 @@ def replay_campaign(run, evidence, journal):
     plan, arms, finish, paging = _archive(run, evidence, journal)
     bindings = plan['cases']
     _manifest(bindings)
-    recorded, fixed = plan['track'] == guard.CAPTURE, plan['track'] == guard.MINIMUM
+    recorded, fixed = plan['track'] in (guard.CAPTURE, guard.TRACE), plan['track'] == guard.MINIMUM
     forced = plan['track'] == guard.FRONTIER
     first = plan['spec']['order'][0]
     baseline = arms[first][1]['effective.json']['env']
@@ -285,11 +300,13 @@ def replay_campaign(run, evidence, journal):
                                                  data['frontier.json'])
             continue
         if recorded:
-            _handback(run, plan, finish, paging, data['capture.json'])
+            handler = trace if plan['track'] == guard.TRACE else capture
+            receipt = data[label+'.json']
+            _handback(run, plan, finish, paging, receipt)
             cases = _cases(rows, bindings)
             result['verified'] = sum(c['verified'] for c in cases)
-            result['capture'] = capture.reduce(run/'comparison'/label, data['panel.json'], data['capture.json'],
-                                               rows, data['engine.log'])
+            result[label] = handler.reduce(run/'comparison'/label, data['panel.json'], receipt,
+                                           rows, data['engine.log'])
             return result
         if label in policy.PROBES:
             schedules.append(data['schedule.json'])

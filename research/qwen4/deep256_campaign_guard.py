@@ -21,7 +21,9 @@ CAPTURE = 'route-capture'
 MINIMUM = 'minimum-one'
 FRONTIER = 'forced-frontier'
 ARITHMETIC = 'expert-arithmetic'
-CHAIN_CAPS = {**POLICY_CAPS, CAPTURE: 480, MINIMUM: 780, FRONTIER: 480, ARITHMETIC: 420}
+TRACE = 'adaptive-trace'
+MATRIX_CAPS = {TRACE: 480}
+CHAIN_CAPS = {**POLICY_CAPS, CAPTURE: 480, MINIMUM: 780, FRONTIER: 480, ARITHMETIC: 420, **MATRIX_CAPS}
 
 
 def limit(track):
@@ -218,7 +220,7 @@ def _single_window(ledger, track):
         owned(witness, mode=0o400)
         owned(path, mode=0o600)
         rows = [json.loads(line) for line in path.read_bytes().splitlines()]
-        require(rows and rows[0] == json.loads(witness.read_bytes()) and rows[0]['event'] == 'reserve',
+        require(0 < len(rows) <= 2 and rows[0] == json.loads(witness.read_bytes()) and rows[0]['event'] == 'reserve',
                 'changed single-window reservation')
         ledger._replay(rows)
         return rows[-1]['outcome']
@@ -239,6 +241,9 @@ def policy_ledger(ledger, track, parent):
                 require(history == [STUDY, *POLICY_CAPS, CAPTURE, MINIMUM], 'missing minimum-one handback')
             if track == ARITHMETIC:
                 require(history == [STUDY, *POLICY_CAPS, CAPTURE, MINIMUM, FRONTIER], 'missing forced handback')
+            if track in MATRIX_CAPS:
+                prefix = [STUDY, *POLICY_CAPS, CAPTURE, MINIMUM, FRONTIER, ARITHMETIC]
+                require(history[:len(prefix)] == prefix, 'incomplete arithmetic handback chain')
             require(hashlib.sha256(ledger.path.read_bytes()).hexdigest() == parent,
                     'changed policy predecessor')
             _single_window(ledger, name)
@@ -249,6 +254,8 @@ def policy_ledger(ledger, track, parent):
                 require(outcome == 'completed', 'minimum-one requires a completed capture')
             if name == MINIMUM:
                 require(outcome == 'rejected', 'expected a rejected minimum-one comparison')
+            if name == ARITHMETIC:
+                require(outcome == 'completed', 'matrix work requires completed arithmetic')
             history.append(name)
     return tuple(history)
 

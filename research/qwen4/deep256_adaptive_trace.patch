@@ -1,0 +1,330 @@
+--- generate.cpp
++++ generate.cpp
+@@ -1,4 +1,5 @@
+ #include "strata/core/logit_bias.hpp"
++#include "deep256_adaptive_trace.hpp"
+ // src/program/generate.cpp - P2.S6: `strata generate`.
+ //
+ // THE DRIVER, and the first program in this project that answers a question.  Everything below it is a
+@@ -2364,8 +2365,10 @@
+ /// STRATA_ADAPT_CHECKRES=1: before a verify window, the device's residency table read back into `back` and
+ /// compared with the host's (the pool's plan); the mismatched entries, the first ones reported.
+ int64_t res_check(const int32_t* d_res, const std::vector<int32_t>& host_res, std::vector<int32_t>& back,
+-                  int64_t n_expert, int64_t window) {
+-    if (cudaMemcpy(back.data(), d_res, host_res.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) != cudaSuccess) {
++                  int64_t n_expert, int64_t window, bool* copied = nullptr) {
++    const bool ok = cudaMemcpy(back.data(), d_res, host_res.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) == cudaSuccess;
++    if (copied != nullptr) *copied = ok;
++    if (!ok) {
+         std::fprintf(stderr, "strata: res check: the read-back failed: %s\n", cudaGetErrorString(cudaGetLastError()));
+         return 0;
+     }
+@@ -12426,6 +12429,8 @@
+         return false;
+     };
+     if (o.serve) {
++        namespace witness = deep256_adaptive_trace;
++        witness::Trace trace_log(std::getenv("STRATA_ROUTE_DUMP"));
+         if (o.spec < 2 || o.prefill_chunk <= 0 ||
+             (graph_hits && (thits.d_res == nullptr || host_res.empty()))) {
+             std::fprintf(stderr, "strata serve: needs --spec T and --prefill CHUNK (and a fillable "
+@@ -15246,7 +15251,8 @@
+         int pending_age = 0;   // the windows the pending swaps have waited (adapt_lag)
+         std::vector<void*> pin_live;   // the swaps' locked arena pages (pin_blob), unlocked once they have landed
+         cudaEvent_t adapt_ev = nullptr;
+-        cudaEventCreateWithFlags(&adapt_ev, cudaEventDisableTiming);
++        trace_log.require(cudaEventCreateWithFlags(&adapt_ev, cudaEventDisableTiming) == cudaSuccess, "create_event");
++        witness::Round trace_round;
+         // 0.1.43 STRATA_ADAPT_OVERLAP=1 (adapt_overlap above): the single-GPU, plain-RAM-arena decode loop only
+         strata::core::AdaptGate agate;
+         bool aflipped = false;   // the pending swaps are in the tables and their copies may still be landing
+@@ -15331,7 +15337,9 @@
+             }
+             return r;
+         };
+-        auto apply_pending = [&](bool wait) {
++        auto apply_pending = [&](bool wait, bool forced = true) {
++            trace_log.require(wait, "nonblocking_apply");
++            if (forced) trace_log.record("DRAIN");
+             if (peer.valid()) peer.apply_pending(wait);
+             if (pending.empty()) {
+                 // a round where only the peer swapped: its copies have landed (or, without the wait, are still in
+@@ -15342,8 +15350,10 @@
+                 }
+                 return;
+             }
+-            if (wait) cudaEventSynchronize(adapt_ev);
+-            else if (cudaEventQuery(adapt_ev) != cudaSuccess) return;
++            const auto trace_count = pending.size();
++            const int trace_age = pending_age;
++            trace_log.require(trace_age >= 0 && (forced ? trace_age < adapt_lag() : trace_age == adapt_lag()), "apply_age");
++            trace_log.require(cudaEventSynchronize(adapt_ev) == cudaSuccess, "wait_event");
+             for (auto& st : stages)
+                 if (st->adapt_live) {
+                     if (wait) cudaEventSynchronize(st->adapt_ev);
+@@ -15351,7 +15361,10 @@
+                 }
+             for (auto& st : stages) st->adapt_live = false;
+             unpin_blobs(pin_live);
+-            src.commit_exchanges();   // the resident RAM mode: the evicted experts take their places in RAM
++            const auto committed = src.commit_exchanges();   // the resident RAM mode: the evicted experts take their places in RAM
++            trace_log.require(committed == trace_round.exchanged && trace_round.committed([&](int pair) {
++                return src.has_resident(pair / witness::experts, pair % witness::experts);
++            }), "ram_commit");
+             for (const auto& [i, slot] : pending) {
+                 host_res[(size_t) i] = slot;
+                 srcp->release((int64_t) i / g.n_expert, (int64_t) i % g.n_expert);   // in VRAM now: RAM not needed
+@@ -15365,10 +15378,10 @@
+             pending_age = 0;
+             agate.active.store(false, std::memory_order_release);   // 0.1.43: the copies have landed (STRATA_ADAPT_OVERLAP)
+             aflipped = false;
+-            if (res_upload() == cudaSuccess) {   // the whole table: the hook has nothing left
+-                drive.d.res_dirty = false;
+-                drive.d.res_dirty_idx.clear();
+-            }
++            trace_log.require(res_upload() == cudaSuccess, "landing_upload");
++            drive.d.res_dirty = false;
++            drive.d.res_dirty_idx.clear();
++            trace_log.record("APPLY", int(forced), trace_age, trace_count);
+         };
+         // Where the tier does not wait for its copies (STRATA_ADAPT_NOWAIT=1, STRATA_ADAPT_LAG > 1), its evictions reach
+         // the device's tables before the next window: adapt() marks them non-resident at once, apply_pending uploads
+@@ -15406,6 +15419,11 @@
+         for (auto& st : stages) res_devs.push_back(st->dev);
+         int32_t* res_pairs = (serial_windows && (drive.d.fetch_admit > 0 || drive.d.evict_sync))
+                                  ? res_pairs_alloc(kResPatchCap, res_devs) : nullptr;
++        int64_t trace_calls_before = 0;
++        auto trace_verified = [&](int width) {
++            trace_log.require(drive.d.plan->device_hits_only && drive.d.stale_x == 0, "verifier_mode");
++            trace_log.window(width, drive.calls - trace_calls_before, drive.d.experts, drive.d.offload_entries);
++        };
+         auto res_sync = [&](bool check, std::string& e) -> bool {
+             if (drive.d.res_dirty) {
+                 const int64_t n = res_patch_pairs(drive.d.res_dirty_idx, host_res, res_pairs, kResPatchCap);
+@@ -15431,7 +15449,7 @@
+                 drive.d.res_dirty_idx.clear();
+             }
+             if (!check) return true;
+-            cudaStreamSynchronize(ver.stream());   // the patches landed (the verifier streams do not block the read)
++            trace_log.require(cudaStreamSynchronize(ver.stream()) == cudaSuccess, "readback_sync");
+             for (auto& st : stages) {
+                 const strata::core::OnDevice on(st->dev);
+                 cudaStreamSynchronize(st->ver.stream());
+@@ -15441,7 +15459,10 @@
+                 const strata::core::OnDevice on(st->dev);
+                 bad += res_check(st->d_res, host_res, res_back, g.n_expert, res_windows);
+             }
+-            bad += res_check(d_res, host_res, res_back, g.n_expert, res_windows);
++            bool copied = false;
++            bad += res_check(d_res, host_res, res_back, g.n_expert, res_windows, &copied);
++            trace_calls_before = drive.calls;
++            trace_log.pre(copied, bad, res_back.data());
+             ++res_windows;
+             res_bad += bad;
+             res_bad_windows += bad > 0;
+@@ -15478,6 +15499,7 @@
+         // under --pipeline-windows 2); snapshot + heat + decay run on the request thread before spawning adapt().
+         auto snapshot_usage = [&]() -> std::vector<float> {
+             std::vector<float> snap = drive.d.usage;
++            trace_round.begin(witness::digest([&](int i) { return witness::bits(snap[i]); }));
+             for (size_t i = 0; i < heat.size(); ++i) heat[i] += (double) snap[i];
+             for (float& v : drive.d.usage) v *= o.adapt_decay;
+             return snap;
+@@ -15514,6 +15536,11 @@
+             }
+             std::sort(swaps.begin(), swaps.end(), [](const Swap& a, const Swap& b) { return a.gain > b.gain; });
+             if ((int) swaps.size() > o.adapt_swaps) swaps.resize((size_t) o.adapt_swaps);
++            for (const Swap& s : swaps) {
++                const int in = s.layer * witness::experts + s.in, out = s.layer * witness::experts + s.out;
++                const bool exchange = src.has_resident(s.layer, s.in) && !src.has_resident(s.layer, s.out);
++                if (!trace_round.select(in, out, host_res[out], s.gain, exchange)) return false;
++            }
+             if (aov) {   // 0.1.43: the copies go in layer order and each layer's landing is told to the verify window
+                 std::stable_sort(swaps.begin(), swaps.end(), [](const Swap& a, const Swap& b) { return a.layer < b.layer; });
+                 agate.landed.store(-1, std::memory_order_release);
+@@ -15536,6 +15563,9 @@
+                 return {&xcache, adapt_stream, -1};
+             };
+             if (!resident_stage_swaps(src, host_res, g.n_expert, swaps, home_of)) return false;
++            for (const Swap& s : swaps)
++                if (!trace_round.keep(s.layer * witness::experts + s.in, s.layer * witness::experts + s.out, s.gain))
++                    return false;
+             adapt_nswaps += (int64_t) swaps.size();   // (read after the thread's join)
+             if (pin_blobs_on()) {   // lock the batch's source pages (a file-backed arena on AMD; see pin_blobs)
+                 std::vector<std::pair<uintptr_t, uintptr_t>> spans;
+@@ -15629,7 +15659,7 @@
+                              cudaGetErrorString(cudaGetLastError()));
+                 return false;
+             }
+-            if (!swaps.empty()) cudaEventRecord(adapt_ev, adapt_stream);
++            if (!swaps.empty() && cudaEventRecord(adapt_ev, adapt_stream) != cudaSuccess) return false;
+             // #2188: hand the copies and their landing signals to the GPU now.  WDDM batches a stream's work until a
+             // driver call flushes it, and the verify window only spins on the pinned int (Linux submits at once: no-op)
+             if (aov && agate.hland != nullptr && !swaps.empty()) (void) cudaStreamQuery(adapt_stream);
+@@ -16062,8 +16092,8 @@
+         // tier's swaps have landed AND the asynchronous round in flight is finished - a swap still copying could write a
+         // slot the K/V is lent.  A failed refill is surfaced as ERR at the next tick (a_err).
+         auto adapt_quiesce = [&] {
+-            cudaDeviceSynchronize();
+-            apply_pending(true);
++            trace_log.require(cudaDeviceSynchronize() == cudaSuccess, "quiesce_sync");
++            apply_pending(true, true);
+             if (!adapt_tick(true)) {   // a failed round still has copies in flight: they land before any slot moves
+                 a_err = true;
+                 if (ajob) ajob->wait();
+@@ -16482,6 +16512,44 @@
+ #endif
+         strata::core::kfd_settle::settle_before_ready();   // integrated gfx11 under Linux: until the kernel has stopped moving the registered arena (nothing elsewhere)
+         strata::core::manifest::instance().write("ready");   // STRATA_MANIFEST (a no-op unless it is set)
++        const char* trace_check = std::getenv("STRATA_ADAPT_CHECKRES");
++        const char* ram_adapt = std::getenv("STRATA_RAM_ADAPT");
++        int trace_device = 0;
++        cudaDeviceProp trace_prop{};
++        trace_log.require(cudaGetDevice(&trace_device) == cudaSuccess &&
++                      cudaGetDeviceProperties(&trace_prop, trace_device) == cudaSuccess &&
++                      trace_prop.major == 8 && trace_prop.minor == 6, "device");
++        trace_log.require(native_pack && K == 8 && g.n_layers == witness::layers && g.n_expert == witness::experts &&
++                      live_gpu_slots == witness::slots && host_res.size() == witness::pairs &&
++                      drive.d.usage.size() == witness::pairs, "geometry");
++        trace_log.require(serial_windows && o.batch == 0 && !o.spec_split && n_stages == 1 && !multi_gpu &&
++                      o.pipeline_windows == 0 && !peer.valid() && !remote_caches && !remote_opt &&
++                      drive.d.remote_count == 0 && !prefill_helper_src, "nonserial_mode");
++        trace_log.require(!o.vram_elastic && !kvg.on && !xcache.segmented() && srcp == &src && src.complement_ready() &&
++                      src.exchange_capacity() >= 0 && !fs_swap && (!ram_adapt || std::atoi(ram_adapt) <= 0),
++                      "residency_mode");
++        trace_log.require(!o.adapt_async && !ajob && !a_self && !aov_want && !adapt_nowait() && drive.d.fetch_admit == 0 &&
++                      adapt_lag() == 2 && o.adapt_every == 4 && o.adapt_warm_every == 0 &&
++                      o.adapt_decay == 0.7f && o.adapt_min_gain == 1.5f && o.adapt_swaps == witness::cap, "adaptive_mode");
++        trace_log.require(d_res && drive.d.evict_sync && res_checking && trace_check && std::strcmp(trace_check, "1") == 0 &&
++                      ver.device_hits_active() && drive.d.plan && !ver.pcie_balance_on() && !pcie_auto.on &&
++                      drive.d.pcie_num == 0 && strata::core::tail_skip_rank() == 0, "route_mode");
++        std::array<bool, witness::slots> trace_seen{};
++        int trace_slots = 0;
++        for (const int32_t s : host_res) {
++            if (s == -1) continue;
++            trace_log.require(s >= 0 && s < witness::slots && !trace_seen[s], "initial_slot");
++            trace_seen[s] = true;
++            ++trace_slots;
++        }
++        trace_log.require(trace_slots == live_gpu_slots && (pinned_pair.empty() || pinned_pair.size() == witness::pairs),
++                      "initial_map");
++        trace_log.record("INIT", 1, g.n_layers, g.n_expert, live_gpu_slots, adapt_lag(), o.adapt_every,
++                     witness::bits(o.adapt_decay), witness::bits(o.adapt_min_gain), o.adapt_swaps, src.exchange_capacity());
++        trace_log.array("SLOTS", [&](int i) { return host_res[i]; });
++        trace_log.array("RAM", [&](int i) { return int(src.has_resident(i / witness::experts, i % witness::experts)); });
++        trace_log.array("PIN", [&](int i) { return pinned_pair.empty() ? 0 : int(pinned_pair[i]); });
++        trace_log.array("USAGE", [&](int i) { return witness::bits(drive.d.usage[i]); });
+         // ---- window warm-up (lane DRAFT-COSTS): the first run of a window width builds its graph / pipeline (srv118 CUDA: a capture; Metal: the first execution), so a
+         // width that the policy first picks inside a long request pays it there (M5 Max, IQ3_S: +60 ms on the first five-row lookup round, in the timed code request in 5 of 8 launches
+         // with a table, because the release and the live costs happen to pay it in request 1).  One dummy window per allowed width 1..S, once, before the first request is read; it
+@@ -16508,6 +16576,8 @@
+                     drive.d.experts = 0;
+                     drive.d.failed = false;
+                     wok = ver.run(t, wtok.data(), 0, win_pool_fn, win_pool_user, wout.data(), werr) && !drive.d.failed;
++                    trace_log.require(wok, "startup_verify");
++                    trace_verified(t);
+                     char wb[48];
+                     std::snprintf(wb, sizeof wb, "%s%d:%.0f", wlist.empty() ? "" : " ", t,
+                                   std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+@@ -16531,6 +16601,7 @@
+             }
+         }
+         g_gpu_pause_idle.idle(gpu_pause_now());   // AMD on Linux: the gap before the first request starts here (the start-up's own pauses are not a "between")
++        trace_log.ready();
+         std::printf("READY %lld stop hold holdb\n", (long long) o.max_context);   // "stop": this engine honours STOP; "hold": GEN hold=N:ID; "holdb": the --batch slots end at the hold too (BDONE hold)
+         std::fflush(stdout);
+         std::string line;
+@@ -20580,9 +20651,9 @@
+                     drive.d.experts = 0;
+                     drive.d.failed = false;
+                     if (!ver.run(T, win.data(), q, win_pool_fn, win_pool_user, outw.data(), e) || drive.d.failed) {
+-                        if (drive.d.failed && drive.d.fail) e = drive.d.fail;
+-                        return false;
++                        trace_log.fail("prompt_verify");
+                     }
++                    trace_verified(T);
+                     if (nonfinite_hit(ver, "prompt")) {   // (its commit is not needed: the next request reads from 0)
+                         e = "non-finite logits (#879)";
+                         return false;
+@@ -21543,7 +21614,9 @@
+                 if (pr_on) { pr_prev_end = Clock::now(); pr_have_prev = true; }   // for the next read's lead-in
+                 return true;
+             };
+-            apply_pending(true);
++            trace_log.require(!geni && admit_slot < 0 && read_from == 0 && req_pcie_frac == 0.0, "request_mode");
++            trace_log.request(resume);
++            apply_pending(true, true);
+             const auto drain_t0 = Clock::now();
+             const bool drained_ok = adapt_tick(true);
+             // 149: how long the request waited for the adaptive round still in flight (in the prompt's time)
+@@ -22803,6 +22876,7 @@
+                 int T = 1;
+                 policy.set_context(p);
+                 const bool merged = first_window && merge_T > 0;   // the prompt's last tokens and the first token
++                trace_log.require(!merged && !ajob && !aov, "decode_mode");
+                 bool from_sfx = false;
+                 int sfx_pad = 0;      // a learning stretch's lookup window longer than the proposal: the filler rows (DraftPolicy::Pick::pad)
+                 int sfx_match = 0;
+@@ -22969,7 +23043,7 @@
+                         agate.active.store(true, std::memory_order_release);
+                     }
+                 }
+-                else if (pending.empty() || ++pending_age >= adapt_lag()) apply_pending(true);
++                else if (pending.empty() || ++pending_age >= adapt_lag()) apply_pending(true, false);
+                 // STRATA_RAM_ADAPT=<n> (opt-in, the resident RAM mode on one GPU): the RAM copy is chosen once, at
+                 // start, so an expert it does not hold is read from the file every time the conversation routes to
+                 // it.  With this, before a window and while no adaptive round is in flight, up to n experts the windows
+@@ -23126,9 +23200,10 @@
+                 exit_if_gpu_fatal("");   // (the test hook counts windows here)
+                 if (!ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err) || drive.d.failed) {
+                     exit_if_gpu_fatal(drive.d.failed && drive.d.fail ? drive.d.fail : err);
+-                    std::printf("ERR %s\n", drive.d.failed && drive.d.fail ? drive.d.fail : err.c_str());
+-                    return 1;
++                    trace_log.fail("decode_verify");
+                 }
++                trace_verified(T);
++                trace_log.decode(rounds + 1, T);
+                 if (aflipped) apply_pending(true);   // 0.1.43: every layer's copies were waited for in the window; the bookkeeping now
+                 // Diagnostics (as in generate): STRATA_DUMP_FIRST_LOGITS=<path> writes the logits of each request's first
+                 // window to <path>.<n>, so the prompt paths (a peer card's share, a split) can be compared by KL
+@@ -23149,8 +23224,7 @@
+                 // from it.  One flag read per window; a request that ends by its cap or EOS never sets the flag.
+                 if (stop_skip && stop_req.load() &&
+                     strata::core::serve_skip_stopped_window(true, true, merged, first_window, ver.commit_deferred())) {
+-                    finish = "cancel";
+-                    break;
++                    trace_log.fail("discarded_window");
+                 }
+                 if (fol != nullptr) {   // STRATA_FOLLOW: the forced continuation stands in for the argmax (row i answers continuation index produced_n + i)
+                     bool valid = true;   // (a merged window's prompt rows are the prompt's: every row's inputs are the text)
+@@ -23292,11 +23366,9 @@
+                     const double asw_join = std::chrono::duration<double, std::milli>(Clock::now() - taj0).count();
+                     dt_adapt_join += asw_join;
+                     asw_wait_ms += asw_join;
++                    trace_log.require(adapt_ok, "adaptive_refill");
++                    trace_round.publish(trace_log, rounds, pending, host_res.data());
+                 }
+-                if (!adapt_ok) {
+-                    std::printf("ERR an adaptive refill failed\n");
+-                    return 1;
+-                }
+                 // the session's choice of the adaptive tier (adapt_async_default.hpp): ~64 windows on the blocking tier, then
+                 // ~64 on the asynchronous one if the swaps held the windows up, kept only if the decode got faster
+                 if (!asw_skip && (asw.phase() == strata::core::AdaptAsyncSelf::Phase::Measure || asw.trialing())) {
+@@ -23709,6 +23781,8 @@
+             if (fol != nullptr && fol_rows > 0)
+                 std::fprintf(stderr, "strata follow: %lld rows on the forced text, %lld of their picks were the forced token (%.2f%%)\n",
+                              (long long) fol_rows, (long long) fol_same, 100.0 * (double) fol_same / (double) fol_rows);
++            trace_log.require(!cancelled && !nf_hit && std::strcmp(finish, "cancel") != 0, "aborted_request");
++            trace_log.end(req_hits, req_look, req_offload, pending.size());
+             if (yielded_at >= 0) std::printf("YIELDED %d %lld\n", yielded_slot, (long long) yielded_at);
+             std::printf("DONE %lld %lld %.1f %.1f %s %lld %lld %lld %lld %lld %lld %lld %.1f %lld %lld%s chunk=%lld "
+                         "experts_streamed=%lld\n",
+@@ -24092,6 +24166,7 @@
+                 helper_bytes_before = bytes;
+             }
+         }
++        trace_log.complete();
+         save_profile("exit");   // #477: QUIT, or the server closed stdin
+ #if defined(STRATA_USE_HIP) && defined(__linux__)
+         kfdq_exit::g_stop.store(nullptr);   // the flag goes with this scope

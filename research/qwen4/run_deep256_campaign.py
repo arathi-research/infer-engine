@@ -29,7 +29,7 @@ ROOT = h.R.parents[1]
 MODULES = {'avx-prefetch': 'avx', 'cuda-down': 'device', 'effort': 'effort', 'mixed-prefix': 'prefix',
            'cpu-overlap': 'overlap', 'duo': 'width', 'quad': 'width', policy.STUDY: 'mtp',
            **dict.fromkeys(policy.POLICY_CAPS, 'policy'), policy.CAPTURE: 'capture', policy.MINIMUM: 'policy',
-           policy.FRONTIER: 'frontier', policy.ARITHMETIC: 'arithmetic'}
+           policy.FRONTIER: 'frontier', policy.ARITHMETIC: 'arithmetic', policy.TRACE: 'trace'}
 
 
 def _git(*args):
@@ -85,6 +85,9 @@ def revalidate(plan):
         need(_stamp(Path(path)) == binding['stamp'], 'frozen input drift')
     need(h.rt.picker_authority(h.MODEL) == h.OLD and guard.sha(Path(plan['cfg']['exe'])) == plan['binary'],
          'authority or binary changed')
+    if plan['track'] == policy.TRACE:
+        import deep256_campaign_trace as trace
+        trace.verify(plan)
 
 
 def freeze(run, issue, track, directory, handler, *, after_paging=None, history=()):
@@ -121,9 +124,11 @@ def freeze(run, issue, track, directory, handler, *, after_paging=None, history=
         spec = handler.prepare(run, track, fixtures)
     profile = Profile[spec['profile']]
     trial = spec.get('trial', cfg)
-    need(trial['exe'] == cfg['exe'] and not cfg['extra_env'] and not trial['extra_env'], 'non-control trial base')
+    need(not cfg['extra_env'] and not trial['extra_env'] and
+         (trial['exe'] == cfg['exe'] or track == policy.TRACE and trial == handler.trial(cfg, run)),
+         'non-control trial base')
     files = inputs(cfg, trial, run)
-    if track == policy.ARITHMETIC:
+    if track in (policy.ARITHMETIC, policy.TRACE):
         for path in handler.native_inputs(run):
             files[str(path)] = _bind(path)
     binary = files[cfg['exe']]['sha']

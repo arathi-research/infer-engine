@@ -123,6 +123,22 @@ This verifies the frozen model, selection, program identity,
 device handshake, paging and recovery receipts. The output is arithmetic
 evidence, not a generation, context or performance verdict.
 
+### Adaptive device witness · public 49
+
+`python3 -B deep256_native_build.py "$RUN" --issue 49` reproduces the installed
+object and executable, then links the private diagnostic twice with devices
+hidden. Its pin is for this host and toolchain only. It never replaces the
+installed engine. Only `run_deep256_campaign.py` on `adaptive-trace` may
+start it, following the released `expert-arithmetic` journal, with the same
+operator, grading, paging, lease and recovery checks. A fresh campaign or
+an unrecorded attempt is not a substitute.
+
+After stock has returned, `python3 -B run_deep256_decision_replay.py campaign
+"$RUN" --journal-sha256 "$JOURNAL" --evidence-sha256 "$EVIDENCE"` verifies the
+24 closed request boundaries and reduces the device-planned capture. Keep all
+raw routes, maps, private binaries and run files local. Residency readback and
+stream flushing make this a correctness witness, not a latency measurement.
+
 ### Native replay · epoch 31
 
 From `research/qwen4`, run the portable tests (also in CI; the synthetic I/O test uses C++20 `g++` and `libcrypto.so.3`):

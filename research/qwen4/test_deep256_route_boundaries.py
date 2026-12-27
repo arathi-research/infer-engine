@@ -87,6 +87,22 @@ class RouteBoundariesTest(unittest.TestCase):
         for cut in (1, 70, 650, 2000):
             self.assertEqual(_split(rows, [*chunks[:-1], chunks[-1][:-cut]])[:2], (start, end))
 
+    def test_flushed_witness_requires_every_exact_cut_including_the_terminal_split(self):
+        rows, chunks = _panel(tool=(1, 12))
+        offsets = _offsets(chunks)
+        raw = b''.join(chunks)
+        start, end, reports = split(BytesIO(raw), rows, offsets, _HEADER, flushed=True)
+        self.assertEqual((start, end), (offsets[1], offsets[23]))
+        self.assertEqual(reports[0]['widths'], {'1': 1, '4': 1})
+        self.assertEqual(reports[23]['layer_windows'], 120)
+        for i in (0, 1, 9, 23, 24):
+            stale = offsets.copy()
+            stale[i] -= 1
+            with self.assertRaises(Invalid):
+                split(BytesIO(raw), rows, stale, _HEADER, flushed=True)
+        with self.assertRaises(Invalid):
+            split(BytesIO(raw[:-1]), rows, [*offsets[:-1], len(raw)-1], _HEADER, flushed=True)
+
     def test_equal_adjacent_byte_sizes_do_not_merge_or_reorder(self):
         rows, chunks = _panel(writers=[(1,)] * 22)
         exact = _offsets(chunks)
