@@ -65,6 +65,16 @@ generation change disqualifies the run. Do not retry or use partial samples.
 decision without running the probe. Times describe one dot function per
 row, not pooled expert throughput or a model response.
 
+### Packed Q8 Tensor Core mapping · public 62
+
+Run `python3 -B -m unittest test_deep256_k16_study` with a C++20 compiler for
+the portable fragment and reduction checks. On the pinned host with devices
+hidden, `python3 -B deep256_k16_study.py "$RUN62" "$RUN59"` additionally
+compiles the signed K16 kernel and inspects its SM86 SASS against the packed
+census. The one-warp tile uses the stock lane-zero XOR order, not a single
+K32 accumulator. The host model checks this order; it cannot establish CUDA
+parity or throughput. There is no device launcher in this study.
+
 ### Offline decision replay
 
 Run from this directory. No model, running worker, GPU, host configuration or
