@@ -53,6 +53,18 @@ the actual scalar load and vector store widths, and all eight possible word
 alignments. Sector requests and bank service rounds are **per CTA model
 counts**, not device measurements. No installed header or binary is modified.
 
+### One-row AVX-VNNI comparison · public 61
+
+With devices hidden, use `python3 -B deep256_single_study.py build "$RUN61"`
+for a fresh private build. `measure "$RUN61" --sha256 "$BUILD_HASH"` is a
+**one-shot** on the approved idle host, after the draft checks pass. No other
+builds or timed work may run alongside it. The shared switch lock does not
+reserve the public endpoint. A client, pressure, paging, thermal event or
+generation change disqualifies the run. Do not retry or use partial samples.
+`replay "$RUN61" --sha256 "$DECISION_HASH"` recomputes the complete bracket
+decision without running the probe. Times describe one dot function per
+row, not pooled expert throughput or a model response.
+
 ### Offline decision replay
 
 Run from this directory. No model, running worker, GPU, host configuration or
