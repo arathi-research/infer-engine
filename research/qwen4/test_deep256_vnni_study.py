@@ -9,10 +9,11 @@ class Instructions(unittest.TestCase):
             return f'000f <{study.SYMBOL}{name}(int)>:\n' + ''.join(
                 f' 12:\tc4 82 02 12\t{op} ymm0,ymm1,ymm7\n' for op in ('vpmaddubsw', 'vfmadd132ps', insn))
         baseline = body('opt', 'vpmaddwd')+body('x4_avx2', 'vpmaddwd')
-        alternate = body('vnni', 'vpdpwssd')+body('x4_vnni', 'vpdpwssd')
+        alternate = body('vnni', 'vpdpwssd')+body('x4_vnni', '{vex} vpdpwssd')
         self.assertEqual(study.disassembly(baseline+alternate, candidate=True)['x4_vnni']['dpwssd'], 1)
         for malformed in (baseline, baseline+alternate.replace('vpdpwssd', 'vpdpwssds', 1),
                           baseline+alternate.replace('c4 82', '62 82'),
+                          baseline+alternate.replace('c4 82 02 12\t{vex}', '62 82 02 12\t{evex}'),
                           baseline.replace('vpmaddwd', 'vpdpwssd')+alternate):
             with self.assertRaises(Invalid):
                 study.disassembly(malformed, candidate=True)

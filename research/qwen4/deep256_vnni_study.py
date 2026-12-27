@@ -40,7 +40,8 @@ def disassembly(text, *, candidate):
             if current in symbols:
                 need(current not in counts, 'duplicate dot symbol')
                 counts[current] = dict(dpwssd=0, maddubs=0, fma=0)
-        elif current in symbols and (m := re.match(r'^\s*[0-9a-f]+:\s+([0-9a-f]{2})\s+.*?\t(\w+)\s*(.*)', line)):
+        elif current in symbols and (m := re.match(
+                r'^\s*[0-9a-f]+:\s+([0-9a-f]{2})\s+.*?\t(?:\{(?:evex|vex)\}\s+)?(\w+)\s*(.*)', line)):
             prefix, op, operands = m.groups()
             need(prefix != '62' and 'zmm' not in operands, 'unexpected EVEX dot path')
             if op.startswith('vpdp'):
