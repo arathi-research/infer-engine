@@ -193,7 +193,10 @@ padding and all passes. T is the number of input columns, not agent slots.
 Capture the default router separately from the forced MMVQ/TC brackets.
 Read the exact bit counts alongside the numeric error: a faster dense
 projection need not be bit-identical, and cannot qualify a grouped expert
-replacement. Use the same `replay` command and the public 53 digests.
+replacement. For the interrupted public 53 receipt, use `audit-stop`
+instead of `replay` with the published journal and evidence hashes. This
+checks the device outputs and drains but never returns speed, writes a
+decision or authorizes another run. A restart is not a verified handback.
 
 ### Native replay · epoch 31
 

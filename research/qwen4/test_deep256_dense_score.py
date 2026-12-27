@@ -82,6 +82,17 @@ class Dense(unittest.TestCase):
             with self.assertRaises(Invalid):
                 evaluate(f)
 
+    def test_arithmetic_diagnostics_cannot_turn_partial_timings_into_a_speed_claim(self):
+        f = fixture()
+        f['timings']['t6'].pop()
+        raw = (json.dumps(f)+'\n').encode()
+        diagnostic, _ = s.diagnostics(raw, kernels())
+        self.assertTrue(diagnostic['parity'])
+        self.assertFalse(diagnostic['screen'])
+        self.assertTrue({'times', 'timings', 'faster_widths'}.isdisjoint(diagnostic))
+        with self.assertRaises(Invalid):
+            s.reduce(raw, kernels())
+
     def test_rejection_with_timing_is_invalid(self):
         f = fixture()
         f.update(parity=False, reason='floating-bound')

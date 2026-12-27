@@ -40,12 +40,13 @@ def _floating(row, width):
     need((row['tc_vs_control']['max_abs'] == 0) == (bits == zeros), 'unexplained bit differences')
 
 
-def reduce(raw, kernels):
+def diagnostics(raw, kernels):
+    """Validate device arithmetic and launch geometry independently of timing eligibility."""
     dense.verify(kernels)
     row, metadata = score.frame(raw)
     need(row['schema'] == 1, 'unknown MMA evidence')
     if not row['parity']:
-        return score.rejected(row, metadata)
+        return score.rejected(row, metadata), None
     shape = row['shape']
     size = 96*1024*8*136
     need(type(shape['l2_bytes']) is int and 0 < shape['l2_bytes'] < size and row['reason'] is None and
@@ -66,8 +67,16 @@ def reduce(raw, kernels):
         need(down._exact(row['dispatch'][key], dict(control=a, tc=b, default=b if t >= 9 else a)),
              'wrong dense router or padded grid')
         _floating(fp[key], t)
-    times = {key: score.bracket(row['timings'][key], width_index=i) for i, key in enumerate(names)}
-    return dict(metadata, screen=False, parity=True, timed=True, integer=row['integer'], shape=shape,
-                floating=fp, times=times, bitwise_equal=not any(fp[key]['bit_differences'] for key in names),
-                faster_widths=[t for t in sorted(WIDTHS) if times[f't{t}']['faster']],
-                default_tc=sorted(t for t in WIDTHS if t >= 9))
+    result = dict(metadata, screen=False, parity=True, integer=row['integer'], shape=shape,
+                  floating=fp, bitwise_equal=not any(fp[key]['bit_differences'] for key in names),
+                  default_tc=sorted(t for t in WIDTHS if t >= 9))
+    return result, row['timings']
+
+
+def reduce(raw, kernels):
+    result, samples = diagnostics(raw, kernels)
+    if samples is None:
+        return result
+    times = {key: score.bracket(rows, width_index=i) for i, (key, rows) in enumerate(samples.items())}
+    return dict(result, timed=True, times=times,
+                faster_widths=[t for t in sorted(WIDTHS) if times[f't{t}']['faster']])

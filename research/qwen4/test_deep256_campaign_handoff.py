@@ -276,6 +276,17 @@ class Handoff(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'accepted timing'):
             self.verify()
 
+    def test_recorded_restart_is_not_a_verified_handback(self):
+        (self.work/'verified.json').unlink()
+        evidence = handoff._Evidence(self.run)
+        before, after = handoff._restart(evidence, self.boot)
+        self.assertNotEqual(before['invocation'], after['invocation'])
+        with self.assertRaises(FileNotFoundError):
+            handoff._restored(evidence, self.boot)
+        self.save('verified.json', dict(owner=before, idle=True, restarted=True))
+        with self.assertRaisesRegex(RuntimeError, 'stock restoration not verified'):
+            handoff._restored(evidence, self.boot)
+
     def test_previous_stock_generation_and_mismatched_reservation_fail(self):
         before = self.load('before.json')
         self.save('restored.json', before)
