@@ -44,6 +44,15 @@ the loader summary, and disassembles the installed SM86 archive member. The
 separate logical and physical histograms exclude warm-up and the terminal tool.
 They describe verifier groups, **not** per-kernel execution counts or time.
 
+### Cooperative T6 staging · public 60
+
+`python3 -B deep256_stage_study.py "$RUN60" "$RUN59"` compiles an isolated
+SM86 candidate with devices hidden and checks the installed object before and
+after it. The comparison uses the [packed census](deep256_packed_census.py),
+the actual scalar load and vector store widths, and all eight possible word
+alignments. Sector requests and bank service rounds are **per CTA model
+counts**, not device measurements. No installed header or binary is modified.
+
 ### Offline decision replay
 
 Run from this directory. No model, running worker, GPU, host configuration or
