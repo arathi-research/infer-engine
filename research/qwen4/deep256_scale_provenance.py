@@ -1,4 +1,4 @@
-"""Read-only #80 prerequisite for the separate #84 scale ticket."""
+"""Authenticate the stopped #80 probe and the completed #84 projection handback."""
 import hashlib
 from pathlib import Path
 import re
@@ -17,12 +17,14 @@ STOPPED = '056bc29d17225529423eac359e4a856eafc53b3c9eb25d3e87c585feff30fc18'
 OPERATIONAL = 'eb3be671940502d2b1ad148bf7c5a3699c8300f49ac931ccfa54eb867d1fe635'
 PARITY_SHA256 = '02b1d0b201295313c1056cc70f16b03a2c38e3bc977bb4dfd46f2e26c0b61887'
 EVENTS_SHA256 = '563092a849439cde6b61f5e7fb024134da933d388f60db460e7f4ba33346e4f9'
+COMPLETED = '46ca8bf82e422cfba243ae026f3ab5fb3c01e334abb702874600ea3a97e2eec6'
+EVIDENCE = '26479acacc48cfed8611f189906beb98f5d1f5cb4739e4f32ca6368b5744792f'
 
 
 def _pinned(path, sha, mode=0o400):
     guard.owned(path, mode=mode)
     raw = path.read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == sha, 'different published #80 input')
+    require(hashlib.sha256(raw).hexdigest() == sha, 'different published projection input')
     return raw
 
 
@@ -89,3 +91,21 @@ def prior(root: Path) -> tuple[dict, set[Path]]:
                          evidence.sealed('comparison/before.json'),
                          evidence.sealed('comparison/router-after.json'))
     return owner, {ticket, operational, journal, parity, events, run/'plan.json'}
+
+
+def completed(root, *, full=False):
+    """Replay before admission; recheck the sealed predecessor at each arm."""
+    ticket = root/'public-84-scale-bench.ticket'
+    prior = down._json(_pinned(ticket, 'e33e1fc9a1fe89df810d07ff8a389f0011317e4080c059f4f5e679998af5c080'))
+    run = Path(prior['run'])
+    guard.private(run, root, 84)
+    journal, verified = run/'scale-bench.jsonl', run/'comparison/verified.json'
+    _pinned(journal, COMPLETED, 0o600)
+    receipt = down._json(_pinned(verified, '8ddd38f6874e202bef42d65c723688375c7b8dfeb28e2c879c802d9345e26a35'))
+    owner = handoff._owner(receipt['owner'], prior['boot'])
+    if full:
+        from deep256_campaign_scale import replay
+        result = replay(run, COMPLETED)
+        require(result['evidence_sha256'] == EVIDENCE and result['result']['selection'] == 'stock'
+                and result['deployment'] is False, 'unverified #84 decision')
+    return owner, {ticket, journal, verified, run/'plan.json', run/'decision.json'}

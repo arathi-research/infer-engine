@@ -171,29 +171,38 @@ the portable tests alone, use `python3 -B -m unittest test_deep256_scale_study`.
 The sealed #75 comparison binary is parity-only. A successful process exit
 is not sufficient; the owner checks the complete single-line device proof.
 
-### Traffic-isolated T6 whole-graph comparison · public 84
+### Single-kernel Q8 projections and transfer bandwidth · public 87
 
-`python3 -B deep256_campaign_scale.py build "$RUN84" "$RUN75"` links the
-reviewed #80 event driver object with the sealed split objects and installed
-packed control, without accessing the GPU. Use a fresh private destination.
-The full executable must match `deep256_scale_bench.sha256` before the build
-can be sealed. The original campaign
-is terminal: `DEEP256_CAMPAIGN_DIR` identifies read-only evidence, never a
-budget or a restart target.
+From this directory, `python3 -B deep256_campaign_scale.py build "$RUN87"
+"$RUN75" "$RUN59"` builds a private, device-hidden SM86 probe in a fresh
+destination. It links the unchanged installed stock kernel, checks the
+archived census and oracle and inspects the two candidate images. Admission
+requires the exact executable in `deep256_q8_stream.sha256`, the full #84
+replay and the same healthy stock generation. A fresh compile need not be
+byte-identical. Never substitute a different build for an approved probe.
 
-Only an authorized operator on the recovered boot may use `freeze "$RUN84"
---build-sha256 "$BUILD_SHA" --owner-sha256 "$OWNER_SHA"` with the registered
-build and the exact stock worker recovered after #80. The stopped journal,
-frames and separate operational return are read-only inputs. This creates
-**one** new ticket. Announce a bounded outage and ensure the host is idle.
-The public listener stays closed during the probes, and the two polling
-collectors pause with timed recovery. The pause must cover the entire
-reservation and both collectors must restart before accepting any timing.
-`execute "$RUN84" --plan-sha256 "$PLAN_SHA"` consumes the window; never
-resume an interruption. Only exact #75 device parity permits the second
-no-listener unit. It repeats parity on every allocation before timing the
-full stock graph and each producer **plus join**. The switch lease covers
-the return to the original profile. To rescore after a verified handback:
+Only the authorized operator on the registered idle host may use `freeze
+"$RUN87" --build-sha256 "$BUILD_SHA" --owner-sha256 "$OWNER_SHA"` and then
+`execute "$RUN87" --plan-sha256 "$PLAN_SHA"` with this driver. Announce the
+outage first. The listener closes during the probes, the two polling
+collectors pause with timed recovery, and both must restart. The switch
+lease covers the verified return to the original profile. **One ticket;
+never resume or retry an interruption.** `DEEP256_CAMPAIGN_DIR` identifies
+read-only evidence, not a budget or a restart target.
+
+The second process repeats parity on every allocation before timing. It
+compares one-node graphs on eight rotating N512 matrices and one N8192
+matrix. Reusing the first N512 matrix is diagnostic only. The 64 MiB
+device copies count both reads and writes. Projection rates count logical
+packed weight bytes; neither measures actual DRAM traffic. Use
+`python3 -B -m unittest test_deep256_stream_study test_deep256_bandwidth`
+to check protocol and selection boundaries without accessing a GPU.
+
+### Replaying completed T6 comparisons · public 84 and 87
+
+Use the published journal and evidence hashes for the corresponding run.
+The #84 split-K16 comparison is read-only. Substitute `$RUN87` for the
+single-kernel comparison.
 
 ```bash
 python3 -B deep256_campaign_scale.py replay "$RUN84" \

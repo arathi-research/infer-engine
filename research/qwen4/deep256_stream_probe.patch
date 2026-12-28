@@ -1,0 +1,334 @@
+--- deep256_scale_probe.cu
++++ deep256_stream_probe.cu
+@@ -1,4 +1,5 @@
+ #include "deep256_scale_oracle.hpp"
++#include "deep256_bandwidth.cuh"
+ #include "strata/kernels/native_mmvq.hpp"
+ 
+ #include <cuda_runtime.h>
+@@ -15,7 +16,8 @@
+ #include <string_view>
+ #include <utility>
+ 
+-extern "C" __global__ void deep256_q8_aligned(const int8_t*, const __half*, const uint8_t*, float*, int);
++extern "C" __global__ void deep256_q8_cta128(const int8_t*, const __half*, const uint8_t*, float*, int);
++extern "C" __global__ void deep256_q8_cta256(const int8_t*, const __half*, const uint8_t*, float*, int);
+ extern char** environ;
+ 
+ namespace {
+@@ -25,11 +27,13 @@
+ constexpr unsigned STOCK_SHARED = T * (K + BLOCKS * sizeof(float));
+ static_assert(STOCK_SHARED == 13824 && sizeof(__half) == 2);
+ 
+-enum Arm : size_t { STOCK, SPLIT, ALIGNED, ARMS };
+-constexpr std::array<const char*, ARMS> NAMES{"stock", "split", "aligned"};
++enum Arm : size_t { STOCK, CTA128, CTA256, ARMS };
++constexpr std::array<const char*, ARMS> NAMES{"stock", "cta128", "cta256"};
+ constexpr size_t WARMUPS = 32, LAUNCHES = 128, TRIPLETS = 12;
+ constexpr std::array<size_t, SHAPES.size()> COPIES{8, 1};
+-constexpr std::array<std::pair<Arm, Arm>, 3> PAIRS{{{STOCK, SPLIT}, {STOCK, ALIGNED}, {SPLIT, ALIGNED}}};
++constexpr std::array<std::pair<Arm, Arm>, 3> PAIRS{{{STOCK, CTA128}, {STOCK, CTA256}, {CTA256, CTA128}}};
++// Use the very same N512 graphs for the residency diagnostic, changing only rotation.
++constexpr std::array<size_t, 3> SHAPE_INDEX{0, 1, 0}, ROTATION{8, 1, 1};
+ static_assert(WARMUPS % COPIES.front() == 0 && LAUNCHES % COPIES.front() == 0 && COPIES.back() == 1);
+ 
+ void need(bool pass, const char* message) {
+@@ -107,57 +111,36 @@
+            node.block.x == bx && node.block.y == 1 && node.block.z == 1 && node.shared == shared;
+ }
+ void inspect(Graph& graph, Arm arm, unsigned n) {
+-    // Do not execute an unverified capture. Resolve the chain via dependency
+-    // edges, not the order returned by cudaGraphGetNodes.
+     ck(cudaGraphGetNodes(graph.handle, nullptr, &graph.node_count), "count graph nodes");
+-    if (graph.node_count != (arm == STOCK ? 1u : 2u)) return;
+-    std::array<cudaGraphNode_t, 2> nodes{}, parent{};
+-    size_t count = graph.node_count;
+-    ck(cudaGraphGetNodes(graph.handle, nodes.data(), &count), "read graph nodes");
+-    for (size_t i = 0; i < count; ++i) {
+-        size_t deps = 0;
+-        ck(cudaGraphNodeGetDependencies(nodes[i], nullptr, &deps), "count graph dependencies");
+-        if (deps > 1) return;
+-        if (deps == 1) ck(cudaGraphNodeGetDependencies(nodes[i], &parent[i], &deps), "read graph dependency");
+-    }
+-    if (parent[0] && count == 2) {
+-        std::swap(nodes[0], nodes[1]);
+-        std::swap(parent[0], parent[1]);
+-    }
+-    if (parent[0] || (count == 2 && parent[1] != nodes[0])) return;
++    if (graph.node_count != 1) return;
++    cudaGraphNode_t node{};
++    size_t count = 1;
++    ck(cudaGraphGetNodes(graph.handle, &node, &count), "read single node");
++    cudaGraphNodeType type;
++    ck(cudaGraphNodeGetType(node, &type), "read graph node type");
++    if (type != cudaGraphNodeTypeKernel || count != 1) return;
++    cudaKernelNodeParams params{};
++    ck(cudaGraphKernelNodeGetParams(node, &params), "read graph launch parameters");
++    const char* symbol = nullptr;
++    ck(cudaFuncGetName(&symbol, params.func), "read graph launch symbol");
++    const std::string_view name = symbol ? symbol : "";
++    const bool match = arm == STOCK ? name.find("q8sm606kernelILi6ELi32EE") != name.npos
++                                    : name == (arm == CTA128 ? "deep256_q8_cta128" : "deep256_q8_cta256");
++    if (!match || name.size() > 512 || name.find_first_not_of(
++            "_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != name.npos) return;
++    graph.nodes.push_back({std::string(name), params.gridDim, params.blockDim, params.sharedMemBytes});
+     graph.linear = true;
+-    for (size_t i = 0; i < count; ++i) {
+-        cudaGraphNodeType type;
+-        ck(cudaGraphNodeGetType(nodes[i], &type), "read graph node type");
+-        if (type != cudaGraphNodeTypeKernel) return;
+-        cudaKernelNodeParams params{};
+-        ck(cudaGraphKernelNodeGetParams(nodes[i], &params), "read graph launch parameters");
+-        const char* symbol = nullptr;
+-        ck(cudaFuncGetName(&symbol, params.func), "read graph launch symbol");
+-        const std::string_view name = symbol ? symbol : "";
+-        if (name.empty() || name.size() > 512 ||
+-            name.find_first_not_of("_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != name.npos)
+-            return;
+-        graph.nodes.push_back({std::string(name), params.gridDim, params.blockDim, params.sharedMemBytes});
+-    }
+-    const auto& first = graph.nodes[0];
+-    if (arm == STOCK) {
+-        graph.matches = first.symbol.find("q8sm606kernelILi6ELi32EE") != std::string::npos &&
+-                        geometry(first, std::min(n / 8, SMS * BLOCKS_PER_SM), 1, 256, STOCK_SHARED);
+-    } else {
+-        const auto& join = graph.nodes[1];
+-        graph.matches = first.symbol == (arm == SPLIT ? "deep256_q8_partial" : "deep256_q8_aligned") &&
+-                        geometry(first, n / 16, SPLITS, 128, 0) && join.symbol == "deep256_q8_join" &&
+-                        geometry(join, T * n / 128, 1, 128, 0);
+-    }
++    const unsigned threads = arm == CTA128 ? 128 : 256;
++    graph.matches = geometry(graph.nodes[0], std::min(n / (threads / 32), SMS * BLOCKS_PER_SM),
++                             1, threads, STOCK_SHARED);
+     if (graph.matches) ck(cudaGraphInstantiateWithFlags(&graph.exec, graph.handle, 0), "instantiate verified graph");
+ }
+ 
+ struct Counts {
+-    size_t output_mismatches{}, partial_mismatches{}, stock_mismatches{}, split_partial_mismatches{};
++    size_t output_mismatches{}, stock_mismatches{};
+     size_t guard_failures{}, input_failures{};
+     bool exact() const {
+-        return !(output_mismatches || partial_mismatches || stock_mismatches || split_partial_mismatches);
++        return !(output_mismatches || stock_mismatches);
+     }
+     bool intact() const { return !(guard_failures || input_failures); }
+ };
+@@ -173,7 +156,7 @@
+ struct Trial {
+     const HostFixture& host;
+     const Stream& stream;
+-    Buffer weights, x, output, partial;
++    Buffer weights, x, output;
+     Registration registration;
+     std::array<Graph, ARMS> graphs;
+     std::array<Counts, ARMS> counts{};
+@@ -182,7 +165,6 @@
+     Trial(const HostFixture& host_fixture, const Stream& probe_stream) : host(host_fixture), stream(probe_stream),
+         weights(host.inputs.weights.size()), x(host.inputs.activations.size()),
+         output(host.oracle.output.size() * sizeof(float) + 2 * GUARD),
+-        partial(host.oracle.partial.size() * sizeof(float) + 2 * GUARD),
+         registration(weights.active(), host.inputs.n) {
+         const auto& fixture = host.inputs;
+         weights.upload(fixture.weights, stream.handle);
+@@ -194,21 +176,20 @@
+         Graph& graph = graphs[arm];
+         const auto* qs = reinterpret_cast<const int8_t*>(weights.active());
+         const auto* d = reinterpret_cast<const __half*>(weights.active() + fixture.quant_bytes());
+-        auto* p = reinterpret_cast<float*>(partial.active());
+         auto* y = reinterpret_cast<float*>(output.active());
+         const int n = fixture.n;
+         ck(cudaStreamBeginCapture(stream.handle, cudaStreamCaptureModeThreadLocal), "begin launch capture");
+         if (arm == STOCK) {
+             k::native_q8_0_mmvq(qs, x.active(), y, K, n, T, stream.handle);
+         } else {
+-            const dim3 grid(unsigned(n / 16), SPLITS, 1);
+-            if (arm == SPLIT) {
+-                deep256_q8_partial<<<grid, 128, 0, stream.handle>>>(qs, d, x.active(), p, n);
++            constexpr unsigned cap = SMS * BLOCKS_PER_SM;
++            if (arm == CTA128) {
++                deep256_q8_cta128<<<std::min(unsigned(n / 4), cap), 128, STOCK_SHARED, stream.handle>>>(
++                    qs, d, x.active(), y, n);
+             } else {
+-                deep256_q8_aligned<<<grid, 128, 0, stream.handle>>>(qs, d, x.active(), p, n);
++                deep256_q8_cta256<<<std::min(unsigned(n / 8), cap), 256, STOCK_SHARED, stream.handle>>>(
++                    qs, d, x.active(), y, n);
+             }
+-            ck(cudaGetLastError(), "capture split producer");
+-            deep256_q8_join<<<T * n / 128, 128, 0, stream.handle>>>(p, y, n);
+         }
+         ck(cudaGetLastError(), "capture arm launch");
+         ck(cudaStreamEndCapture(stream.handle, &graph.handle), "end launch capture");
+@@ -231,23 +212,16 @@
+         std::vector<uint8_t> readback(std::max(weights.bytes, x.bytes));
+         for (uint8_t poison : POISONS) {
+             Frame stock_y(oracle.output.size(), poison), candidate_y(oracle.output.size(), poison);
+-            Frame split_p(oracle.partial.size(), poison), other_p(oracle.partial.size(), poison);
+             for (size_t arm = 0; arm < ARMS; ++arm) {
+                 output.poison(poison, stream.handle);
+-                partial.poison(poison, stream.handle);
+                 ck(cudaGraphLaunch(graphs[arm].exec, stream.handle), "launch verified comparison graph");
+                 stream.sync();
+                 auto& y = arm == STOCK ? stock_y : candidate_y;
+-                auto& p = arm == SPLIT ? split_p : other_p;
+                 output.read(y.words.data());
+-                partial.read(p.words.data());
+                 auto& c = counts[arm];
+                 c.output_mismatches += mismatches(y.data(), oracle.output.data(), y.cells);
+-                c.partial_mismatches += arm == STOCK ? p.changed() :
+-                    mismatches(p.data(), oracle.partial.data(), p.cells);
+                 if (arm != STOCK) c.stock_mismatches += mismatches(y.data(), stock_y.data(), y.cells);
+-                if (arm == ALIGNED) c.split_partial_mismatches += mismatches(p.data(), split_p.data(), p.cells);
+-                c.guard_failures += size_t(!y.guards()) + size_t(!p.guards());
++                c.guard_failures += size_t(!y.guards());
+                 weights.read(readback.data());
+                 c.input_failures += !std::equal(fixture.weights.begin(), fixture.weights.end(), readback.begin());
+                 x.read(readback.data());
+@@ -276,7 +250,6 @@
+ using Shapes = std::array<std::unique_ptr<Shape>, SHAPES.size()>;
+ 
+ const char* check_primary(const Stream& stream, bool events, Shapes& shapes) {
+-    // Preserve the original ordering and partial witnesses on rejection.
+     for (size_t i = 0; i < SHAPES.size(); ++i) {
+         shapes[i] = std::make_unique<Shape>(SHAPES[i], events ? COPIES[i] : 1, stream);
+         if (!shapes[i]->trials[0]->capture_all()) return "launch-graph";
+@@ -311,10 +284,10 @@
+     Event& operator=(const Event&) = delete;
+ };
+ 
+-void launch_rotating(const Stream& stream, const Shape& shape, Arm arm, size_t launches) {
+-    const size_t rounds = launches / shape.copies;
++void launch_rotating(const Stream& stream, const Shape& shape, Arm arm, size_t launches, size_t copies) {
++    const size_t rounds = launches / copies;
+     for (size_t r = 0; r < rounds; ++r) {
+-        for (size_t i = 0; i < shape.copies; ++i) {
++        for (size_t i = 0; i < copies; ++i) {
+             ck(cudaGraphLaunch(shape.trials[i]->graphs[arm].exec, stream.handle), "launch timed graph");
+         }
+     }
+@@ -327,27 +300,34 @@
+ };
+ struct Timing {
+     Event start, stop;
+-    std::array<std::array<Sample, TRIPLETS * PAIRS.size()>, SHAPES.size()> samples;
++    std::array<std::array<Sample, TRIPLETS * PAIRS.size()>, ROTATION.size()> samples;
++    std::string before, after;
+ 
+     Timing(const Stream& stream, const Shapes& shapes) {
+-        for (size_t s = 0; s < shapes.size(); ++s) {
+-            const auto& shape = *shapes[s];
+-            for (size_t arm = 0; arm < ARMS; ++arm) launch_rotating(stream, shape, Arm(arm), WARMUPS);
++        before = q8band::measure(stream.handle);
++        for (size_t s = 0; s < ROTATION.size(); ++s) {
++            const Shape& shape = *shapes[SHAPE_INDEX[s]];
++            const size_t copies = ROTATION[s];
++            need(copies && copies <= shape.copies && WARMUPS % copies == 0 && LAUNCHES % copies == 0,
++                 "unsupported rotation");
++            for (size_t arm = 0; arm < ARMS; ++arm) launch_rotating(stream, shape, Arm(arm), WARMUPS, copies);
+             stream.sync();
+             size_t row = 0;
+             for (size_t j = 0; j < TRIPLETS; ++j) {
+                 for (size_t i = 0; i < PAIRS.size(); ++i) {
+                     const auto [a, b] = PAIRS[(j + i) % PAIRS.size()];
+                     samples[s][row++] = {
+-                        j, a, b, sample(stream, shape, a), sample(stream, shape, b), sample(stream, shape, a)};
++                        j, a, b, sample(stream, shape, a, copies), sample(stream, shape, b, copies),
++                        sample(stream, shape, a, copies)};
+                 }
+             }
+         }
+-    }
+-
+-    double sample(const Stream& stream, const Shape& shape, Arm arm) const {
++        after = q8band::measure(stream.handle);
++    }
++
++    double sample(const Stream& stream, const Shape& shape, Arm arm, size_t copies) const {
+         ck(cudaEventRecord(start.handle, stream.handle), "record timing start");
+-        launch_rotating(stream, shape, arm, LAUNCHES);
++        launch_rotating(stream, shape, arm, LAUNCHES, copies);
+         ck(cudaEventRecord(stop.handle, stream.handle), "record timing stop");
+         ck(cudaEventSynchronize(stop.handle), "synchronize timing sample");
+         float ms = 0;
+@@ -360,7 +340,12 @@
+ void json_dims(std::ostream& out, dim3 d) { out << '[' << d.x << ',' << d.y << ',' << d.z << ']'; }
+ void json_trial(std::ostream& out, const Trial& t) {
+     out << '{';
+-    json_shape(out, t.host.inputs, t.host.digest, t.host.oracle);
++    Digest y;
++    y.words(t.host.oracle.output);
++    out << "\"n\":" << t.host.inputs.n << ",\"output_cells\":" << t.host.oracle.output.size() << ",\"input_digest\":";
++    hex(out, t.host.digest);
++    out << ",\"output_digest\":";
++    hex(out, y);
+     out << ",\"repeats\":" << t.repeats << ",\"dispatch\":{";
+     for (size_t arm = 0; arm < ARMS; ++arm) {
+         const auto& g = t.graphs[arm];
+@@ -380,8 +365,7 @@
+     for (size_t arm = 0; arm < ARMS; ++arm) {
+         const auto& c = t.counts[arm];
+         out << (arm ? ",\"" : "\"") << NAMES[arm] << "\":{\"output_mismatches\":" << c.output_mismatches
+-            << ",\"partial_mismatches\":" << c.partial_mismatches << ",\"stock_mismatches\":" << c.stock_mismatches
+-            << ",\"split_partial_mismatches\":" << c.split_partial_mismatches
++            << ",\"stock_mismatches\":" << c.stock_mismatches
+             << ",\"guard_failures\":" << c.guard_failures << ",\"input_failures\":" << c.input_failures << '}';
+     }
+     out << "}}";
+@@ -405,11 +389,12 @@
+ void json_timing(std::ostream& out, const Shapes& shapes, const Timing& timing) {
+     out << "{\"warmups\":" << WARMUPS << ",\"launches\":" << LAUNCHES << ",\"triplets\":" << TRIPLETS
+         << ",\"shapes\":[" << std::setprecision(std::numeric_limits<double>::max_digits10);
+-    for (size_t s = 0; s < shapes.size(); ++s) {
+-        const auto& shape = *shapes[s];
+-        out << (s ? ",{" : "{") << "\"n\":" << shape.host.inputs.n << ",\"copies\":" << shape.copies
+-            << ",\"weights_bytes\":" << shape.copies * shape.host.inputs.weight_bytes() << ",\"checks\":[";
+-        for (size_t i = 1; i < shape.copies; ++i) {
++    for (size_t s = 0; s < ROTATION.size(); ++s) {
++        const auto& shape = *shapes[SHAPE_INDEX[s]];
++        const size_t copies = ROTATION[s];
++        out << (s ? ",{" : "{") << "\"n\":" << shape.host.inputs.n << ",\"copies\":" << copies
++            << ",\"weights_bytes\":" << copies * shape.host.inputs.weight_bytes() << ",\"checks\":[";
++        for (size_t i = 1; i < copies; ++i) {
+             if (i > 1) out << ',';
+             json_trial(out, *shape.trials[i]);
+         }
+@@ -433,8 +418,10 @@
+     json_parity(out, dev, reason, shapes);
+     if (events) {
+         out << ",\"timing\":";
+-        if (timing) json_timing(out, shapes, *timing);
+-        else out << "null";
++        if (timing) {
++            json_timing(out, shapes, *timing);
++            out << ",\"bandwidth\":{\"before\":" << timing->before << ",\"after\":" << timing->after << '}';
++        } else out << "null";
+         out << '}';
+     }
+     out << '\n';
+@@ -452,7 +439,7 @@
+     try {
+         const std::string_view mode = argc == 2 ? argv[1] : "";
+         const bool events = mode == "--events";
+-        need(events || mode == "--parity", "usage: deep256_scale_probe --parity|--events");
++        need(events || mode == "--parity", "usage: q8-stream-probe --parity|--events");
+         need(std::fegetround() == FE_TONEAREST, "round-to-nearest required");
+         for (char** e = environ; *e; ++e) need(std::strncmp(*e, "STRATA_", 7) != 0, "unexpected Strata override");
+         need(env_eq("CUDA_VISIBLE_DEVICES", "0") && env_eq("CUDA_DEVICE_ORDER", "PCI_BUS_ID") &&
+@@ -474,12 +461,17 @@
+             const char* reason = nullptr;
+             const char* rotation_reason = nullptr;
+             std::optional<Timing> timing;
+-            if (dev.major != 8 || dev.minor != 6 || dev.multiProcessorCount != int(SMS)) {
++            if (dev.major != 8 || dev.minor != 6 || dev.multiProcessorCount != int(SMS) ||
++                dev.l2CacheSize != (6 << 20)) {
+                 reason = "device-mismatch";
+             } else if (k::native_q8_1_bytes(K, T) != X_BYTES || !k::native_q8_0_inplace_enabled()) {
+                 reason = "stock-block-layout";
+             } else {
++                ck(cudaFuncSetAttribute(deep256_q8_cta128, cudaFuncAttributePreferredSharedMemoryCarveout, 100),
++                   "set CTA128 shared memory preference");
++                ck(cudaFuncSetAttribute(deep256_q8_cta256, cudaFuncAttributePreferredSharedMemoryCarveout, 100),
++                   "set CTA256 shared memory preference");
+                 stream.emplace();
+                 reason = check_primary(*stream, events, shapes);
+                 if (events && !reason) {
+                     rotation_reason = check_rotation(*stream, shapes);

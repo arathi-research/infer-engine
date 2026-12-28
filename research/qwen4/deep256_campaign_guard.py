@@ -26,13 +26,15 @@ FUSED = 'fused-ptx'
 DENSE = 'dense-mma'
 MATRIX_CAPS = {TRACE: 480, FUSED: 420, DENSE: 420}
 CHAIN_CAPS = {**POLICY_CAPS, CAPTURE: 480, MINIMUM: 780, FRONTIER: 480, ARITHMETIC: 420, **MATRIX_CAPS}
-# A separate one-shot ticket, never available on the original campaign.
+# Separate one-shot tickets, never available on the original campaign.
 SCALE = 'scale-bench'
+STREAM = 'q8-stream'
+PROJECTIONS = (SCALE, STREAM)
 SCALE_CAP = 420
 
 
 def limit(track):
-    if track == SCALE:
+    if track in PROJECTIONS:
         return SCALE_CAP
     if track in CHAIN_CAPS:
         return CHAIN_CAPS[track]
@@ -122,7 +124,7 @@ class Ledger:
     def _append(self, event, at, **fields):
         row = dict(event=event, at=at, boot=self.boot, prev=self.prev, **fields)
         # An unsafe finish must remain durable even though it prohibits replay.
-        first = event == 'reserve' and (row['track'] in (STUDY, SCALE) or row['track'] in CHAIN_CAPS)
+        first = event == 'reserve' and (row['track'] in (STUDY, *PROJECTIONS) or row['track'] in CHAIN_CAPS)
         if event == 'reserve':
             self._apply(row)
         if first:
