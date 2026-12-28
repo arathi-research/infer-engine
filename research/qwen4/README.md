@@ -174,9 +174,10 @@ is not sufficient; the owner checks the complete single-line device proof.
 ### Traffic-isolated T6 whole-graph comparison · public 84
 
 `python3 -B deep256_campaign_scale.py build "$RUN84" "$RUN75"` links the
-event probe with the sealed split objects and installed packed control,
-without accessing the GPU. Use a fresh private destination. Check the
-linked identity against `deep256_scale_bench.sha256`. The original campaign
+reviewed #80 event driver object with the sealed split objects and installed
+packed control, without accessing the GPU. Use a fresh private destination.
+The full executable must match `deep256_scale_bench.sha256` before the build
+can be sealed. The original campaign
 is terminal: `DEEP256_CAMPAIGN_DIR` identifies read-only evidence, never a
 budget or a restart target.
 
@@ -186,8 +187,8 @@ build and the exact stock worker recovered after #80. The stopped journal,
 frames and separate operational return are read-only inputs. This creates
 **one** new ticket. Announce a bounded outage and ensure the host is idle.
 The public listener stays closed during the probes, and the two polling
-collectors pause with timed recovery. Their return must cover the entire
-reservation before any timing is accepted.
+collectors pause with timed recovery. The pause must cover the entire
+reservation and both collectors must restart before accepting any timing.
 `execute "$RUN84" --plan-sha256 "$PLAN_SHA"` consumes the window; never
 resume an interruption. Only exact #75 device parity permits the second
 no-listener unit. It repeats parity on every allocation before timing the

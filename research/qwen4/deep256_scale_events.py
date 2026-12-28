@@ -7,6 +7,7 @@ import deep256_campaign_guard as guard
 import deep256_matrix_score as matrix
 from deep256_native_build import Build
 from deep256_panel import need
+import deep256_scale_provenance as provenance
 import deep256_scale_study as scale
 import deep256_sm86 as sm86
 
@@ -14,6 +15,7 @@ ISSUE = 84
 TRACK = guard.SCALE
 CONTROL = 'd0dc1bb8ecc96ae990c5d8233688086b58ec6239603922a0215ff196507fdb51'
 PARITY = 'ff04139f3627c434ea1e8a4e81027bcb818345cf89281802ef3441e63923ffba'
+EVENT_BUILD = '1a31b8752b75ce255c782d50ae802c1890e216222e8fcc2dd0ae79a6b8af02e4'
 PIN = Path(__file__).with_name('deep256_scale_bench.sha256')
 PAIRS = (('stock', 'split'), ('stock', 'aligned'), ('split', 'aligned'))
 ORDER = ['parity', 'events']
@@ -35,6 +37,22 @@ def _reference(path):
     return ref
 
 
+def _event_object(owner):
+    # A new nvcc compilation need not reproduce the original driver object.
+    # Link the reviewed one directly; it is an input, not a new output.
+    _, run = provenance.original(owner.stage.parent.parent)
+    path, probe = run/TRACK/'build.json', run/TRACK/'probe.o'
+    guard.owned(path, mode=0o400)
+    guard.owned(probe, mode=0o400)
+    need(owner.bind(path) == EVENT_BUILD, 'different event build')
+    manifest = down._json(path.read_bytes())
+    source, = (v for k, v in manifest['inputs'].items() if Path(k).name == scale.PROBE.name)
+    need(owner.bind(scale.PROBE) == source['sha256'] and
+         owner.bind(probe) == manifest['outputs'][str(probe)]['sha256'] and
+         owner.nvcc == manifest['installed_cuda_compile'], 'different event driver or toolchain')
+    return probe
+
+
 def build(run, reference):
     owner = Build(run, TRACK, ISSUE)
     guard.private(reference, run.parent, 75)
@@ -52,13 +70,15 @@ def build(run, reference):
         owner.bind(Path(module).resolve())
     _, link = sm86.origin(owner)
     expected = ref['result']['linked']
-    binary, probe, linked = scale._link(owner, link, control, aligned, expected)
-    need(linked == expected, 'SM86 resources differ from parity probe')
+    probe = _event_object(owner)
+    binary, linked = scale._link(owner, link, probe, control, aligned, expected)
+    digest = down._digest(binary)
+    need(linked == expected and digest == PIN.read_text().strip(), 'unapproved T6 event executable')
     for key in ('deep256_q8_split.hpp', 'deep256_q8_k16.hpp', 'deep256_scale_oracle.hpp'):
         previous, = (info for p, info in ref['inputs'].items() if Path(p).name == key)
         need(owner.bind(scale.HERE/key) == previous['sha256'], 'reference header drift')
-    owner.seal([probe, binary], reference=str(path), linked=linked)
-    return dict(build_sha256=down._digest(owner.stage/'build.json'), probe_sha256=down._digest(binary),
+    owner.seal([binary], reference=str(path), linked=linked)
+    return dict(build_sha256=down._digest(owner.stage/'build.json'), probe_sha256=digest,
                 parity_sha256=PARITY, linked=linked)
 
 

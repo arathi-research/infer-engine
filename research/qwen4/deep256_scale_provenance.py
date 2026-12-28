@@ -64,13 +64,17 @@ def _operational(receipt, terminal, before, router):
     return owner
 
 
+def original(root):
+    ticket = root/'public-80-scale-bench.ticket'
+    guard.owned(ticket, mode=0o400)
+    return ticket, _original_run(root, down._json(ticket.read_bytes()))
+
+
 def prior(root: Path) -> tuple[dict, set[Path]]:
     """Authenticate the spent attempt and return its later owner, not a timing decision."""
     from deep256_campaign_scale import audit_stop
 
-    ticket = root/'public-80-scale-bench.ticket'
-    guard.owned(ticket, mode=0o400)
-    run = _original_run(root, down._json(ticket.read_bytes()))
+    ticket, run = original(root)
     _stopped(audit_stop(run, JOURNAL))
 
     operational = run/'operational-return.json'
