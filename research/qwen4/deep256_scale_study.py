@@ -193,7 +193,7 @@ def study(run, source, previous):
     result = dict(decision, host=evidence, linked=linked, sites=changed['sites']['producer'],
                   census_sha256=staging.CENSUS, split_sha256=SPLIT, image_sha256=image['image'],
                   probe_sha256=down._digest(binary), timed=False, device_parity=False, deployment=False)
-    spec = down.device_spec(stage, binary, owner.runtime, [str(binary), '--parity'], 1 << 20)
+    spec = down.device_spec(stage, owner.runtime, [str(binary), '--parity'], 1 << 20)
     owner.seal([baseline, cu, obj, sass, last, host, proof, binary, probe], candidate=image, result=result,
                parity_probe=spec)
     return dict(result, build_sha256=down._digest(stage/'build.json'))
