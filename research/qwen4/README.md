@@ -130,6 +130,22 @@ rolled. It compares SM86 assembly at TPR8 and TPR32, checks launch constraints
 across the template family and models traffic and resource limits for each
 packed shape. No device is opened. Eligibility is not a timing result.
 
+### Aligned split-K16 scales (public 75)
+
+Run `python3 -B deep256_scale_study.py "$RUN75" "$RUN59" "$RUN69"` from this
+directory with devices hidden and a fresh private destination. The builder
+verifies the stock census and original signed split, substitutes an aligned
+16-bit scale load in the producer, and links both producers with the same
+join and the installed packed control. It runs only the portable host oracle,
+including full K2048, T6, N512 and N8192 shapes and poisoned buffers. To run
+the portable tests alone, use `python3 -B -m unittest test_deep256_scale_study`.
+
+The sealed comparison binary is parity-only. A later owner must independently
+admit a CUDA window, verify the build, authorize each handshake and check
+`device_proof(frame, manifest['result'])` on the single JSON line. Process
+success alone is not parity. Compare the complete producer **and** join in
+any later timing study; this build neither starts a listener nor times CUDA.
+
 ### Offline decision replay
 
 Run from this directory. No model, running worker, GPU, host configuration or

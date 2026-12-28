@@ -33,8 +33,8 @@ def coverage(raw):
     return report
 
 
-def machine(lines, kernels):
-    names = {v: k for k, v in SYMBOLS.items()}
+def machine(lines, kernels, *, symbols=SYMBOLS):
+    names = {v: k for k, v in symbols.items()}
     blocks = {}
     ops = None
     for line in lines:
@@ -47,11 +47,11 @@ def machine(lines, kernels):
                 ops = blocks[role] = Counter()
         elif ops is not None and (match := down._SITE.match(line)):
             ops[match[2]] += 1
-    need(blocks.keys() == kernels.keys() == SYMBOLS.keys(), 'missing split entry')
+    need(blocks.keys() == kernels.keys() == symbols.keys(), 'missing split entry')
     failures = []
     for key, row in kernels.items():
         sites = blocks[key]
-        need(row['symbol'] == SYMBOLS[key] and row['LDG'] and sites['STG.E'], 'wrong split memory path')
+        need(row['symbol'] == symbols[key] and row['LDG'] and sites['STG.E'], 'wrong split memory path')
         if any(row[k] for k in ('STACK', 'LOCAL', 'LDL', 'STL')):
             failures.append(key+':local')
         if any(op.startswith(('ATOM', 'RED.')) for op in sites):
