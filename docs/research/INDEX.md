@@ -82,6 +82,7 @@
 | [Public 79 · Paced native pool and reuse age](epochs/public-79.md) | Only 145 of 335,589 recent rows came from earlier calls. Both alternatives matched stock; an unattributed connection blocked timing |
 | [Public 80 · RTX 3090 split-K16 graphs](epochs/public-80.md) | Both producers matched stock bit for bit at N512 and N8192. A router connection during handback invalidated timing |
 | [Public 83 · Traffic-isolated native pool](epochs/public-83.md) | All 306 brackets completed. Fixed saved about 1.1% against the faster stock control; both alternatives failed the drift and width gates |
+| [Public 84 · Isolated RTX 3090 whole graphs](epochs/public-84.md) | Exact parity, 72 triplets. Alignment saved 10.46% over the original split at N512, but neither split won against stock at either width |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
