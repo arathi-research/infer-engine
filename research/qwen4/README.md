@@ -228,6 +228,35 @@ the receipts and recomputes the decision without making a model request.
 Run `python3 -B -m unittest test_deep256_cta_engine test_deep256_cta_panel`
 for portable dispatch, deadline, control and scoring checks.
 
+### Fixed verifier inputs · public 91
+
+This diagnostic separates the verifier's own predictions from an imposed
+continuation. It uses the first coding task from public 89 and the existing
+reference implementation, not a model answer. A single initial row is
+followed by six-row windows. Each carries an anchor and five proposals.
+Every second window changes the third proposal so that the next step
+revisits rejected positions. The last commit stops at end of turn.
+
+`python3 -B deep256_campaign_verifier.py build "$RUN91"` reproduces the
+installed generator and binary before compiling the same diagnostic
+generator twice. The stock-math link and the CTA256 link each have their
+own required hash. Neither is the public worker. The latter records every
+changed graph launch, not one in 32.
+
+Use the same `freeze`, `execute` and `replay` arguments as public 89 above
+with the verifier driver and its own private directory and fingerprints.
+The nonrenewable 480-second cap includes 180 seconds for recovery. Start
+two stock controls before either candidate, then finish with a stock
+control. A difference stops the comparison. Captures contain raw tokens
+and tensors only until local reduction. The private equality labels can
+identify tokens; never publish them.
+
+Offline replay checks the input tape, actual commit boundaries, unforced
+choices, full FP32 logit and layer fingerprints, and graph dispatch on
+each measured window. The final string is scripted; it cannot establish
+quality or throughput. For CPU-only checks run
+`python3 -B -m unittest test_deep256_verifier_rows test_deep256_campaign_verifier`.
+
 ### Replaying completed T6 comparisons · public 84 and 87
 
 Use the published journal and evidence hashes for the corresponding run.

@@ -68,6 +68,7 @@ jobs:
           test_deep256_scale_events test_deep256_scale_provenance
           test_deep256_stream_study test_deep256_bandwidth
           test_deep256_cta_engine test_deep256_cta_panel
+          test_deep256_verifier_rows test_deep256_campaign_verifier
           test_deep256_static_residency test_deep256_residency_replay test_deep256_profile_screen
           test_deep256_minimum_exposure test_deep256_minimum_score
           test_deep256_forced_taps test_deep256_forced_picks test_deep256_campaign_frontier
