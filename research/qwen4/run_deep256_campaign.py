@@ -95,6 +95,9 @@ def revalidate(plan):
     elif plan['track'] in policy.PROJECTIONS:
         import deep256_campaign_scale as scale
         scale.verify(plan)
+    elif plan['track'] == policy.ENGINE:
+        import deep256_campaign_engine as engine
+        engine.verify(plan)
 
 
 def freeze(run, issue, track, directory, handler, *, after_paging=None, history=()):
@@ -127,15 +130,17 @@ def freeze(run, issue, track, directory, handler, *, after_paging=None, history=
         need(after_paging, 'stability needs the reviewed handoff')
         spec = handler.prepare(cfg)
         spec['parent'] = guard.sha(directory/'remainder.jsonl')
+    elif track == policy.ENGINE:
+        spec = handler.prepare(cfg, run, fixtures)
     else:
         spec = handler.prepare(run, track, fixtures)
     profile = Profile[spec['profile']]
     trial = spec.get('trial', cfg)
     need(not cfg['extra_env'] and not trial['extra_env'] and
-         (trial['exe'] == cfg['exe'] or track == policy.TRACE and trial == handler.trial(cfg, run)),
+         (trial['exe'] == cfg['exe'] or track in (policy.TRACE, policy.ENGINE) and trial == handler.trial(cfg, run)),
          'non-control trial base')
     files = inputs(cfg, trial, run)
-    if track in (policy.ARITHMETIC, *policy.MATRIX_CAPS, *policy.PROJECTIONS):
+    if track in (policy.ARITHMETIC, *policy.MATRIX_CAPS, *policy.PROJECTIONS, policy.ENGINE):
         for path in handler.native_inputs(run):
             files[str(path)] = _bind(path)
     binary = files[cfg['exe']]['sha']
@@ -151,8 +156,8 @@ def freeze(run, issue, track, directory, handler, *, after_paging=None, history=
                 independent=independent, paging=h.picker_paging.POLICY_DIGEST, command=command,
                 argv=profile.argv(trial), stock_argv=Profile.SOLO.argv(cfg), spec=spec,
                 minimum_s=spec['minimum_s'], arm_s=spec['arm_s'])
-    if track in policy.PROJECTIONS:
-        need(not after_paging and not history and directory == run, 'scale ticket cannot inherit a campaign')
+    if track in (*policy.PROJECTIONS, policy.ENGINE):
+        need(not after_paging and not history and directory == run, 'one-shot ticket cannot inherit a campaign')
         plan['predecessor'] = handler.permit(run)['predecessor']
     if after_paging:
         from deep256_campaign_handoff import predecessor

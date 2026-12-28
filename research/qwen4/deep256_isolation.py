@@ -26,8 +26,14 @@ def paused(h):
              and unit['MainPID'] == '0' and not unit['ControlGroup'], 'polling collector not stopped')
 
 
+def _fallback(track):
+    # The four-worker comparison has a 13-minute total cap, including
+    # restoration. The shorter projection and CPU tickets keep their cap.
+    return 15 if track == guard.ENGINE else 9
+
+
 @contextmanager
-def suspend(h, run, work):
+def suspend(h, run, work, *, track=None):
     """Stop only the two known scrapers. Arm recovery before stopping either one."""
     timer = 'deep256-resume-'+secrets.token_hex(10)+'.timer'
     armed = restoring = False
@@ -38,7 +44,7 @@ def suspend(h, run, work):
             h.rt.local_idle(h.MODEL)
             before = _running(h)
             h.rt.command(['/usr/bin/systemd-run', '--user', '--quiet', '--collect', '--unit='+timer.removesuffix('.timer'),
-                          '--on-active=9min', '--timer-property=AccuracySec=1s',
+                          f'--on-active={_fallback(track)}min', '--timer-property=AccuracySec=1s',
                           '/usr/bin/systemctl', '--user', 'start', *POLLERS], timeout=15)
             armed = True
             unit = h.rt.unit_info(timer)
@@ -64,10 +70,10 @@ def suspend(h, run, work):
     h.save(work/'pollers.json', dict(before=before, after=after, start=start, end=end))
 
 
-def verify_pollers(evidence, prefix, start, end):
+def verify_pollers(evidence, prefix, start, end, *, track=None):
     proof = evidence.sealed(prefix+'pollers.json')
     need(guard._time(proof['start']) and guard._time(proof['end']) and proof['start'] <= start < end <= proof['end']
-         and proof['end']-proof['start'] < 540, 'uncovered benchmark interval')
+         and proof['end']-proof['start'] < 60*_fallback(track), 'uncovered benchmark interval')
     for name in POLLERS:
         before, after = (handoff._owner(proof[k][name]) for k in ('before', 'after'))
         need(before['unit'] == after['unit'] == name and before['group'] == after['group'] and

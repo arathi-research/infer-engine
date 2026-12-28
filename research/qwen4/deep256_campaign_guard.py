@@ -31,9 +31,13 @@ SCALE = 'scale-bench'
 STREAM = 'q8-stream'
 PROJECTIONS = (SCALE, STREAM)
 SCALE_CAP = 420
+ENGINE = 'cta-engine'
+ENGINE_CAP = 780
 
 
 def limit(track):
+    if track == ENGINE:
+        return ENGINE_CAP
     if track in PROJECTIONS:
         return SCALE_CAP
     if track in CHAIN_CAPS:
@@ -124,7 +128,7 @@ class Ledger:
     def _append(self, event, at, **fields):
         row = dict(event=event, at=at, boot=self.boot, prev=self.prev, **fields)
         # An unsafe finish must remain durable even though it prohibits replay.
-        first = event == 'reserve' and (row['track'] in (STUDY, *PROJECTIONS) or row['track'] in CHAIN_CAPS)
+        first = event == 'reserve' and (row['track'] in (STUDY, ENGINE, *PROJECTIONS) or row['track'] in CHAIN_CAPS)
         if event == 'reserve':
             self._apply(row)
         if first:
