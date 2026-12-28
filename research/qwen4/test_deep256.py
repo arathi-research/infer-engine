@@ -67,6 +67,21 @@ class HandoffTest(unittest.TestCase):
         with patch.object(h,'client_inventory',side_effect=TimeoutError), self.assertRaises(TimeoutError):
             h.drain_clients(h.now()+1)
 
+    def test_router_wait_is_bounded_and_only_for_clean_return(self):
+        client = 'ESTAB 0 0 127.0.0.1:8090 127.0.0.1:30211'
+        with patch.object(h, '_selected_worker', return_value=({}, {})), \
+             patch.object(h, 'client_inventory', return_value=client), \
+             patch.object(h, '_router_owner', return_value={}), patch.object(h.hr, 'assert_switch_lease'), \
+             patch.object(h.time, 'sleep'), patch.object(h, 'now', side_effect=[10, 11]):
+            with self.assertRaisesRegex(h.Blocked, 'foreign client'):
+                h.admit()
+            with self.assertRaisesRegex(h.Blocked, 'did not drain'):
+                h.admit(returning=True)
+        for pending in (client.replace('0 0', '1 0'), client.replace('ESTAB', 'CLOSE-WAIT'), 'ESTAB 0'):
+            with patch.object(h.hr, 'assert_switch_lease'), patch.object(h, '_router_owner', return_value={}), \
+                 self.assertRaisesRegex(h.Blocked, 'foreign client|incomplete client inventory'):
+                h._drain_reconnects(pending)
+
     def test_drift_never_stops_successor(self):
         owner = dict(boot='boot',unit='test',invocation='old',group='/old',inode=10)
         with patch.object(h.hr,'assert_switch_lease'), patch.object(h.rt,'boot_id',return_value='boot'), \

@@ -29,9 +29,9 @@ def operator():
     h.selected(h.status())
 
 
-def stock(plan):
+def stock(plan, *, returning=False):
     h.hr.assert_switch_lease(h.rt, retained=True)
-    row, owner = h.admit()
+    row, owner = h.admit(returning=returning)
     h.attest(row, plan['cfg'], plan['binary'], profile=Profile.SOLO)
     return owner
 
@@ -349,9 +349,9 @@ class Window:
     def verify_return(self):
         """Called inside the host window after the router and idle lane have returned."""
         self.lane.check(idle=True)
-        owner = stock(self.plan)  # Also asserts the retained exclusive switch lease.
         path = self.work/'restored.json'
         restarted = path.exists()
+        owner = stock(self.plan, returning=restarted)  # Retain both exclusive locks.
         if restarted:
             need(owner == guard.load(path) and owner['boot'] == self.owner['boot'] and
                  owner['invocation'] != self.owner['invocation'], 'unverified return')
@@ -366,7 +366,7 @@ class Window:
         with guard.locks(shared_switch=False):
             self.lane.check(idle=True)
             self.owner = stock(self.plan)
-            if 'after_paging' in self.plan:
+            if 'after_paging' in self.plan or 'predecessor' in self.plan:
                 need(self.owner == self.plan['predecessor'], 'stock generation changed between windows')
         self.host = safety.Host(h.pager, h.rt.boot_id)
         need(self.owner['boot'] == self.host.paging.base['boot'] == self.ledger.boot, 'boot changed')

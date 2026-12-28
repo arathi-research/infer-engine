@@ -26,9 +26,14 @@ FUSED = 'fused-ptx'
 DENSE = 'dense-mma'
 MATRIX_CAPS = {TRACE: 480, FUSED: 420, DENSE: 420}
 CHAIN_CAPS = {**POLICY_CAPS, CAPTURE: 480, MINIMUM: 780, FRONTIER: 480, ARITHMETIC: 420, **MATRIX_CAPS}
+# A separate one-shot ticket, never available on the original campaign.
+SCALE = 'scale-bench'
+SCALE_CAP = 420
 
 
 def limit(track):
+    if track == SCALE:
+        return SCALE_CAP
     if track in CHAIN_CAPS:
         return CHAIN_CAPS[track]
     return STUDY_CAP if track == STUDY else CAPS[track]
@@ -70,6 +75,7 @@ def _time(t):
 
 class Ledger:
     caps = CAPS
+    total = TOTAL
 
     def __init__(self, path, boot, rows):
         self.path, self.boot = path, boot
@@ -97,7 +103,7 @@ class Ledger:
             issue, track, plan = row['issue'], row['track'], row['plan']
             require(self.pending is None and type(issue) is int and issue > 0 and track in self.caps and
                     issue not in self.issues and track not in self.tracks and re.fullmatch('[0-9a-f]{64}', plan)
-                    and row['seconds'] == self.caps[track] and self.used + row['seconds'] <= TOTAL
+                    and row['seconds'] == self.caps[track] and self.used + row['seconds'] <= self.total
                     and row['at']+row['seconds'] <= self.start+LIFETIME, 'invalid, repeated or exhausted reservation')
             self.issues.add(issue)
             self.tracks.add(track)
@@ -116,7 +122,7 @@ class Ledger:
     def _append(self, event, at, **fields):
         row = dict(event=event, at=at, boot=self.boot, prev=self.prev, **fields)
         # An unsafe finish must remain durable even though it prohibits replay.
-        first = event == 'reserve' and (row['track'] == STUDY or row['track'] in CHAIN_CAPS)
+        first = event == 'reserve' and (row['track'] in (STUDY, SCALE) or row['track'] in CHAIN_CAPS)
         if event == 'reserve':
             self._apply(row)
         if first:
