@@ -35,7 +35,7 @@ This is the host-specific source tree, **not** a standalone installer. Keep the 
 | Operations | [Serving](docs/ops/serving.md) · [Switching](docs/ops/switching.md) · [Tailscale and OMP](docs/ops/tailscale-omp.md) |
 | Safety | [Resource floors and locks](docs/ops/floors-and-locks.md) · [Qualified presets](docs/qualified/presets.md) |
 | Monitoring | [Local evidence and offline reports](observability/README.md) · [Prometheus and Grafana](observability/monitoring/README.md) |
-| Research | [Epoch workflow](research/README.md#one-issue-and-one-pr-per-epoch) · [Experiment results](docs/research/INDEX.md) · [Offline tests and profiling](research/qwen4/README.md) |
+| Research | [Epoch changelog](docs/research/CHANGELOG.md) · [Epoch workflow](research/README.md#one-issue-and-one-pr-per-epoch) · [Experiment results](docs/research/INDEX.md) · [Offline tests and profiling](research/qwen4/README.md) |
 | Previous hardware | [RTX 2070 notes](docs/legacy/README.md) — not the current installation procedure |
 
 ## Releases

@@ -1,6 +1,6 @@
 # Qwen4 research results
 
-[Harnesses and tests](../../research/qwen4/README.md) · [Storage map](../../research/README.md) · [Qualified presets](../qualified/presets.md)
+[Epoch changelog](CHANGELOG.md) · [Harnesses and tests](../../research/qwen4/README.md) · [Storage map](../../research/README.md) · [Qualified presets](../qualified/presets.md)
 
 **Decision: keep `qwen4-256k` on the adaptive Dec 7 draft.** The combined CUDA changes improve long-context decode, but the adaptive build did not reproduce the original answers. The measurements below are experiments, not advertised picker speeds.
 
