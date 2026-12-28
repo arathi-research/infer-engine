@@ -1,4 +1,4 @@
-"""One traffic-isolated T6 measurement. The stopped #80 ticket is audit-only."""
+"""A single-use packed projection window. Older tickets are read-only."""
 import argparse
 from contextlib import ExitStack
 import fcntl
@@ -14,16 +14,24 @@ import deep256_matrix_shapes as shapes
 from deep256_panel import need
 import deep256_scale_events as events
 import deep256_scale_provenance as provenance
-from deep256_scale_events import ISSUE, ORDER, TRACK
+from deep256_scale_events import ORDER
+import deep256_stream_score as scoring
+import deep256_stream_study as stream
+from deep256_stream_study import ISSUE, TRACK
 
 JOURNALS = {'expert-arithmetic.jsonl': 'd0c28bfe7f0efab69f743196fe50d0f97ca3035b4ac988788376a806df1ab827',
             'dense-mma.jsonl': 'b68414a0c5f470b6a93630c57a7262a42a89e94664975965bafc155c455c7a6e'}
 BANNER = b'strata q8 inplace: eligible dense Q8_0 matrices packed in-place (+0 MiB VRAM)\n'
 
 
+def _study(issue):
+    need(issue in (80, events.ISSUE, ISSUE), 'unregistered projection')
+    return stream if issue == ISSUE else events
+
+
 def ticket(run, *, issue=ISSUE):
     # One per issue, not one per randomly named build directory.
-    return run.parent/f'public-{issue}-{TRACK}.ticket'
+    return run.parent/f'public-{issue}-{_study(issue).TRACK}.ticket'
 
 
 def historical(directory, root, boot):
@@ -40,12 +48,12 @@ def historical(directory, root, boot):
 def permit(run):
     # Only the reader can follow a historic ticket. Creation, execution and
     # reservation all require the current issue independently.
-    issue = 80 if run.name.startswith('public-80-') else ISSUE
+    issue = next((i for i in (80, events.ISSUE) if run.name.startswith(f'public-{i}-')), ISSUE)
     guard.private(run, run.parent, issue)
     path = ticket(run, issue=issue)
     guard.owned(path, mode=0o400)
     receipt = down._json(path.read_bytes())
-    need(receipt['run'] == str(run) and receipt['track'] == TRACK and receipt['issue'] == issue and
+    need(receipt['run'] == str(run) and receipt['track'] == _study(issue).TRACK and receipt['issue'] == issue and
          receipt['seconds'] == guard.SCALE_CAP and receipt['boot'] == receipt['predecessor']['boot'] and
          guard._time(receipt['at']), 'wrong scale ticket')
     historical(Path(receipt['history']), run.parent, receipt['boot'])
@@ -71,50 +79,54 @@ class Ticket(guard.Ledger):
 
 
 def native_inputs(run):
-    m, ref = events.manifests(run)
+    m, ref = stream.manifests(run)
     prior = Path(permit(run)['history'])
-    _, paths = provenance.prior(run.parent)
-    return {ticket(run), events.PIN, *paths, *(prior/name for name in JOURNALS), *map(Path, m['inputs']),
+    _, paths = provenance.completed(run.parent)
+    return {ticket(run), stream.PIN, *paths, *(prior/name for name in JOURNALS), *map(Path, m['inputs']),
             *map(Path, ref['inputs']), *map(Path, ref['outputs'])}
 
 
 def prepare(run, track, fixtures):
     from deep256_campaign_device import UNIT_S
-    need(track == TRACK, 'unexpected scale track')
-    m, ref = events.manifests(run)
+    need(track == TRACK, 'unexpected projection track')
+    m, ref = stream.manifests(run)
     down.verify_build(m)
     down.verify_build(ref)
-    return events.recipe(run, m, ref, UNIT_S)
+    return stream.recipe(run, m, ref, UNIT_S)
 
 
 def verify(plan):
     from deep256_campaign_device import UNIT_S
     run = Path(plan['run'])
     grant = permit(run)
-    m, ref = events.manifests(run)
+    study = _study(grant['issue'])
+    m, ref = study.manifests(run)
     inputs = plan['inputs']
     # Audit may run from a later checkout. Bind the original pin beside the
     # measured module to the exact executable approved by this reader.
-    module_name = Path(events.__file__).name
+    module_name = Path(study.__file__).name
     module, = (p for p in map(Path, m['inputs']) if p.name == module_name)
-    spec = events.recipe(run, m, ref, UNIT_S)
-    if grant['issue'] == ISSUE:
-        owner, paths = provenance.prior(run.parent)
+    spec = study.recipe(run, m, ref, UNIT_S)
+    if grant['issue'] != 80:
+        previous = provenance.completed if study is stream else provenance.prior
+        owner, paths = previous(run.parent)
         need(grant['predecessor'] == owner and all(inputs[str(p)]['sha'] == down._digest(p) for p in paths),
-             'different stopped comparison or operational recovery')
-    need(plan['track'] == TRACK and plan['issue'] == grant['issue'] and plan['campaign'] == str(run) and
+             'different projection predecessor or evidence')
+    permit_path = ticket(run, issue=grant['issue'])
+    need(plan['track'] == study.TRACK and plan['issue'] == grant['issue'] and plan['campaign'] == str(run) and
          'after_paging' not in plan and plan['seconds'] == guard.SCALE_CAP and plan['recovery'] == guard.RESERVE and
          plan['predecessor'] == grant['predecessor'] and plan['cfg'] == plan['trial'] and plan['profile'] == 'SOLO' and
          plan['binary'] == down.PINS['helpfix'] == inputs[plan['cfg']['exe']]['sha'] and
          down._exact(plan['spec'], spec) and plan['minimum_s'] == spec['minimum_s'] and plan['arm_s'] == spec['arm_s'] and
-         grant['build_sha256'] == spec['build_sha256'] == inputs[str(run/TRACK/'build.json')]['sha'] and
-         inputs[str(ticket(run, issue=grant['issue']))]['sha'] == down._digest(ticket(run, issue=grant['issue'])) and
-         inputs[str(module.with_name(events.PIN.name))]['sha'] == down._digest(events.PIN) and
+         grant['build_sha256'] == spec['build_sha256'] == inputs[str(run/study.TRACK/'build.json')]['sha'] and
+         inputs[str(permit_path)]['sha'] == down._digest(permit_path) and
+         inputs[str(module.with_name(study.PIN.name))]['sha'] == down._digest(study.PIN) and
          all(inputs[str(Path(grant['history'])/name)]['sha'] == sha for name, sha in JOURNALS.items()) and
          all(inputs[k]['sha'] == v['sha256'] for obj in (m, ref) for group in ('inputs', 'outputs')
-             for k, v in obj[group].items()) and down._digest(Path(spec['probes']['parity']['probe_argv'][0])) == events.PARITY,
-         'scale ticket, build or launch drift')
-    return ref['result']
+             for k, v in obj[group].items()) and
+         down._digest(Path(spec['probes']['parity']['probe_argv'][0])) == spec['parity_sha256'],
+         'projection ticket, build or launch drift')
+    return dict(host=ref['result']['host'], linked=m['linked']) if study is stream else ref['result']
 
 
 def compare(window, validate, probe, reference):
@@ -124,7 +136,7 @@ def compare(window, validate, probe, reference):
         raw = probe(window, name, validate)
         shapes.write(window.work/(name+'.jsonl'), raw)
         if name == 'parity':
-            events.scale.device_proof(raw, reference)
+            scoring.device_proof(raw, reference)
         need((window.work/name/'device.log').read_bytes() == BANNER, 'unexpected scale probe diagnostics')
         frames.append(raw)
     return frames
@@ -158,7 +170,7 @@ def execute(window, fixtures, validate):
     _coverage(evidence, *evidence.rows(TRACK+'.jsonl'))
     # Never spend the recovery reserve on bootstrap resampling or report a
     # timing before both releases and the independent final paging sample.
-    return events.score(parity, timing, reference)
+    return scoring.score(parity, timing, reference)
 
 
 def _blocked_return(evidence, handoff, boot):
@@ -184,13 +196,14 @@ def _receipt(run, journal, *, stopped):
     boot, issue = grant['boot'], grant['issue']
     evidence = handoff._Evidence(run)
     plan = evidence.sealed('plan.json')
-    start, finish = evidence.rows(TRACK+'.jsonl')
+    track = grant['track']
+    start, finish = evidence.rows(track+'.jsonl')
     elapsed = finish['at']-start['at']
-    need((stopped or issue == ISSUE) and plan['run'] == str(run) and evidence.files[TRACK+'.jsonl'] == journal and
-         start == evidence.sealed(TRACK+'.json') and start == dict(event='reserve', issue=issue, track=TRACK,
+    need(stopped == (issue == 80) and plan['run'] == str(run) and evidence.files[track+'.jsonl'] == journal and
+         start == evidence.sealed(track+'.json') and start == dict(event='reserve', issue=issue, track=track,
             boot=boot, at=start['at'], prev=guard.digest(grant), seconds=guard.SCALE_CAP, plan=guard.digest(plan)) and
          grant['at'] <= start['at'] <= grant['at']+guard.LIFETIME-guard.SCALE_CAP and
-         down._exact(finish, dict(event='finish', issue=issue, track=TRACK, boot=boot, prev=guard.digest(start),
+         down._exact(finish, dict(event='finish', issue=issue, track=track, boot=boot, prev=guard.digest(start),
                         at=finish['at'], elapsed=elapsed, outcome='unsafe' if stopped else 'completed',
                         restored=not stopped)) and 0 < elapsed <= guard.SCALE_CAP, 'invalid or incomplete GPU journal')
     reference = verify(plan)
@@ -217,7 +230,7 @@ def _receipt(run, journal, *, stopped):
     if stopped:
         return dict(events.diagnostics(*frames, reference), outcome='blocked', handback_verified=False,
                     evidence_sha256=guard.digest(evidence.files), journal_sha256=journal, plan_sha256=start['plan'])
-    result = events.score(*frames, reference)
+    result = (scoring if issue == ISSUE else events).score(*frames, reference)
     decision = evidence.sealed('decision.json')
     need(down._exact(decision, dict(plan=start['plan'], deployment=False, result=result,
          charged_s=elapsed, remaining_s=guard.SCALE_CAP-elapsed)), 'different scale result')
@@ -253,7 +266,7 @@ def run_once(args):
                  'unknown or already frozen build')
             row, owner = h.active(h.rt)
             h.attest(row, h.control(), down.PINS['helpfix'], profile=driver.Profile.SOLO)
-            previous, _ = provenance.prior(h.D)
+            previous, _ = provenance.completed(h.D, full=True)
             need(owner == previous and guard.digest(owner) == args.owner_sha256 and boot == owner['boot'],
                  'different stock generation')
             data = dict(at=guard.clock(), boot=boot, issue=ISSUE, track=TRACK, seconds=guard.SCALE_CAP,
@@ -282,6 +295,7 @@ def main():
         sub.add_argument('run', type=Path)
         if name == 'build':
             sub.add_argument('reference', type=Path)
+            sub.add_argument('inventory', type=Path)
         if name == 'freeze':
             sub.add_argument('--build-sha256', required=True)
             sub.add_argument('--owner-sha256', required=True)
@@ -293,7 +307,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     if args.action == 'build':
-        print(json.dumps(events.build(args.run, args.reference), sort_keys=True, allow_nan=False))
+        print(json.dumps(stream.build(args.run, args.reference, args.inventory), sort_keys=True, allow_nan=False))
     elif args.action in ('replay', 'audit-stop'):
         reader = replay if args.action == 'replay' else audit_stop
         result = reader(args.run, args.journal_sha256)

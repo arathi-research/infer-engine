@@ -1,21 +1,17 @@
-"""Build and score the T6 whole-graph comparison. Never load a CUDA context here."""
+"""Replay the split-K16 graphs and validate complete T6 rotations."""
 import hashlib
 from pathlib import Path
 
 import deep256_campaign_down as down
 import deep256_campaign_guard as guard
 import deep256_matrix_score as matrix
-from deep256_native_build import Build
 from deep256_panel import need
-import deep256_scale_provenance as provenance
 import deep256_scale_study as scale
-import deep256_sm86 as sm86
 
 ISSUE = 84
 TRACK = guard.SCALE
 CONTROL = 'd0dc1bb8ecc96ae990c5d8233688086b58ec6239603922a0215ff196507fdb51'
 PARITY = 'ff04139f3627c434ea1e8a4e81027bcb818345cf89281802ef3441e63923ffba'
-EVENT_BUILD = '1a31b8752b75ce255c782d50ae802c1890e216222e8fcc2dd0ae79a6b8af02e4'
 PIN = Path(__file__).with_name('deep256_scale_bench.sha256')
 PAIRS = (('stock', 'split'), ('stock', 'aligned'), ('split', 'aligned'))
 ORDER = ['parity', 'events']
@@ -35,51 +31,6 @@ def _reference(path):
          result['probe_sha256'] == ref['outputs'][str(binary)]['sha256'] == PARITY,
          'unapproved parity executable')
     return ref
-
-
-def _event_object(owner):
-    # A new nvcc compilation need not reproduce the original driver object.
-    # Link the reviewed one directly; it is an input, not a new output.
-    _, run = provenance.original(owner.stage.parent.parent)
-    path, probe = run/TRACK/'build.json', run/TRACK/'probe.o'
-    guard.owned(path, mode=0o400)
-    guard.owned(probe, mode=0o400)
-    need(owner.bind(path) == EVENT_BUILD, 'different event build')
-    manifest = down._json(path.read_bytes())
-    source, = (v for k, v in manifest['inputs'].items() if Path(k).name == scale.PROBE.name)
-    need(owner.bind(scale.PROBE) == source['sha256'] and
-         owner.bind(probe) == manifest['outputs'][str(probe)]['sha256'] and
-         owner.nvcc == manifest['installed_cuda_compile'], 'different event driver or toolchain')
-    return probe
-
-
-def build(run, reference):
-    owner = Build(run, TRACK, ISSUE)
-    guard.private(reference, run.parent, 75)
-    path = reference/scale.TRACK/'build.json'
-    ref = _reference(path)
-    down.verify_build(ref)
-    control, = (Path(p) for p in ref['inputs'] if Path(p).name == 'split.o')
-    aligned = path.parent/'aligned.o'
-    old = path.parent/'q8-scale-probe'
-    need(owner.bind(path) == CONTROL and owner.bind(old) == PARITY and
-         owner.bind(control) == ref['inputs'][str(control)]['sha256'] and
-         owner.bind(aligned) == ref['outputs'][str(aligned)]['sha256'] and
-         owner.nvcc == ref['installed_cuda_compile'], 'different reference objects or compiler')
-    for module in (__file__, scale.__file__, sm86.__file__, matrix.__file__, scale.PROBE):
-        owner.bind(Path(module).resolve())
-    _, link = sm86.origin(owner)
-    expected = ref['result']['linked']
-    probe = _event_object(owner)
-    binary, linked = scale._link(owner, link, probe, control, aligned, expected)
-    digest = down._digest(binary)
-    need(linked == expected and digest == PIN.read_text().strip(), 'unapproved T6 event executable')
-    for key in ('deep256_q8_split.hpp', 'deep256_q8_k16.hpp', 'deep256_scale_oracle.hpp'):
-        previous, = (info for p, info in ref['inputs'].items() if Path(p).name == key)
-        need(owner.bind(scale.HERE/key) == previous['sha256'], 'reference header drift')
-    owner.seal([binary], reference=str(path), linked=linked)
-    return dict(build_sha256=down._digest(owner.stage/'build.json'), probe_sha256=digest,
-                parity_sha256=PARITY, linked=linked)
 
 
 def manifests(run):
@@ -126,23 +77,36 @@ def _validate(parity, raw, reference):
          launches=down.LAUNCHES, triplets=down.TRIPLETS)), 'incomplete timing schedule')
     elapsed = 0.0
     for shape, witness, copies in zip(shapes, proof['shapes'], (8, 1), strict=True):
-        n = witness['n']
-        samples = shape.get('samples') if type(shape) is dict else None
-        need(type(samples) is list and len(samples) == len(PAIRS)*down.TRIPLETS and
-             down._exact(shape, dict(n=n, copies=copies, weights_bytes=n*64*34*copies,
-                         checks=[witness]*(copies-1), samples=samples)), 'incomplete rotation or parity witness')
-        for index, sample in enumerate(samples):
-            j, pos = divmod(index, len(PAIRS))
-            pair = PAIRS[(j+pos) % len(PAIRS)]
-            need(type(sample) is list and len(sample) == 6 and down._exact(sample[:3], [j, *pair]) and
-                 all(down._positive(x) and 1e-6 <= x < 30e6/down.LAUNCHES for x in sample[3:]),
-                 'invalid or reordered T6 timing interval')
-            # This private decoded frame uses milliseconds per interval from here on.
-            for k in (3, 4, 5):
-                sample[k] = sample[k]*down.LAUNCHES/1000
-            elapsed += sample[3]+sample[4]+sample[5]
-        need(elapsed < 30_000, 'event sum exceeds transient lifetime')
+        elapsed += intervals(shape, witness, copies, PAIRS)
+    need(elapsed < 30_000, 'event sum exceeds transient lifetime')
     return shapes, elapsed
+
+
+def intervals(shape, witness, copies, pairs):
+    """Validate a full rotation, converting the private decoded samples to ms per interval."""
+    samples = shape.get('samples') if type(shape) is dict else None
+    n = witness['n']
+    need(type(samples) is list and len(samples) == len(pairs)*down.TRIPLETS and
+         down._exact(shape, dict(n=n, copies=copies, weights_bytes=n*64*34*copies,
+                     checks=[witness]*(copies-1), samples=samples)), 'incomplete rotation or parity witness')
+    elapsed = 0.0
+    for index, sample in enumerate(samples):
+        j, pos = divmod(index, len(pairs))
+        pair = pairs[(j+pos) % len(pairs)]
+        need(type(sample) is list and len(sample) == 6 and down._exact(sample[:3], [j, *pair]) and
+             all(down._positive(x) and 1e-6 <= x < 30e6/down.LAUNCHES for x in sample[3:]),
+             'invalid or reordered T6 timing interval')
+        for k in (3, 4, 5):
+            sample[k] = sample[k]*down.LAUNCHES/1000
+        elapsed += sample[3]+sample[4]+sample[5]
+    return elapsed
+
+
+def contrasts(shape, pairs):
+    groups = {pair: [] for pair in pairs}
+    for j, a, b, left, trial, right in shape['samples']:
+        groups[a, b].append([j, left, trial, right])
+    return {b+'_vs_'+a: matrix.bracket(rows) for (a, b), rows in groups.items()}
 
 
 def diagnostics(parity, raw, reference):
@@ -155,12 +119,7 @@ def diagnostics(parity, raw, reference):
 
 def score(parity, raw, reference):
     shapes, elapsed = _validate(parity, raw, reference)
-    results = {}
-    for shape in shapes:
-        groups = {pair: [] for pair in PAIRS}
-        for j, a, b, left, trial, right in shape['samples']:
-            groups[a, b].append([j, left, trial, right])
-        results[str(shape['n'])] = {b+'_vs_'+a: matrix.bracket(rows) for (a, b), rows in groups.items()}
+    results = {str(shape['n']): contrasts(shape, PAIRS) for shape in shapes}
     passed = {key: v['faster'] and results['8192'][key]['noninferior'] for key, v in results['512'].items()}
     selected = 'split' if passed['split_vs_stock'] else 'stock'
     if passed['aligned_vs_stock'] and (selected == 'stock' or passed['aligned_vs_split']):

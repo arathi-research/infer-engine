@@ -2,7 +2,6 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -93,52 +92,39 @@ class Scoring(unittest.TestCase):
         with self.assertRaises(Invalid):
             events.score(baseline, frame(row), ref)
 
-    def test_bad_parity_or_unexpected_stderr_never_launches_events(self):
-        ref, baseline, row = samples()
-        bad = frame(dict(row['parity'], parity=False, reason='bit-parity'))
-        for raw, log in ((bad, campaign.BANNER), (baseline, campaign.BANNER+b'warning\n')):
-            with TemporaryDirectory() as d:
-                window = SimpleNamespace(work=Path(d), plan={'arm_s': 65}, budget=lambda seconds: None)
-                def probe(win, name, validate):
-                    self.assertEqual(name, 'parity')
-                    (win.work/name).mkdir()
-                    (win.work/name/'device.log').write_bytes(log)
-                    return raw
-                with self.assertRaises(Invalid):
-                    campaign.compare(window, None, probe, ref)
-                self.assertEqual((window.work/'parity.jsonl').read_bytes(), raw)
-                self.assertFalse((window.work/'events.jsonl').exists())
-
 
 class Ticket(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.run = Path(directory.name)
-        self.grant = dict(issue=84, boot='new', at=200, run=str(self.run))
+        self.grant = dict(issue=87, boot='new', at=200, run=str(self.run))
         clock = patch.object(guard, 'clock', return_value=210)
         self.clock = clock.start()
         self.addCleanup(clock.stop)
 
     def test_single_issue_no_old_tracks_no_legacy_launch(self):
         old = guard.Ledger(self.run/'legacy', 'new', [guard.initial('new', 100)])
-        with self.assertRaises(RuntimeError):
-            old.reserve(84, 'scale-bench', 'a'*64)
-        with self.assertRaises(Invalid):
-            campaign.Ticket(self.run, 'new', dict(self.grant, issue=80))
+        for issue, track in ((80, 'scale-bench'), (84, 'scale-bench'), (87, 'q8-stream')):
+            with self.assertRaises(RuntimeError):
+                old.reserve(issue, track, 'a'*64)
+        for previous in (80, 84):
+            with self.assertRaises(Invalid):
+                campaign.Ticket(self.run, 'new', dict(self.grant, issue=previous))
         with self.assertRaises(Invalid):
             campaign.Ticket(self.run, 'old', self.grant)
         ledger = campaign.Ticket(self.run, 'new', self.grant)
-        for issue, track in ((53, 'scale-bench'), (80, 'scale-bench'), (84, 'dense-mma')):
+        for issue, track in ((53, 'scale-bench'), (80, 'scale-bench'), (84, 'scale-bench'),
+                             (84, 'q8-stream'), (87, 'scale-bench'), (87, 'dense-mma')):
             with self.assertRaises(Invalid):
                 ledger.reserve(issue, track, 'a'*64)
-        start = ledger.reserve(84, 'scale-bench', 'a'*64)
+        start = ledger.reserve(87, 'q8-stream', 'a'*64)
         self.assertEqual(start['seconds'], 420)
         self.assertEqual(start['prev'], guard.digest(self.grant))
         self.clock.return_value += 55
         ledger.finish(True, 'completed')
         with self.assertRaises(RuntimeError):
-            ledger.reserve(84, 'scale-bench', 'a'*64)
+            ledger.reserve(87, 'q8-stream', 'a'*64)
         ledger.path.unlink()
         with self.assertRaises(Invalid):
             campaign.Ticket(self.run, 'new', self.grant)
@@ -159,7 +145,7 @@ class Ticket(unittest.TestCase):
 
     def test_ticket_rejects_unsafe_return_and_unfinished_runs(self):
         ledger = campaign.Ticket(self.run, 'new', self.grant)
-        ledger.reserve(84, 'scale-bench', 'b'*64)
+        ledger.reserve(87, 'q8-stream', 'b'*64)
         with self.assertRaises(Invalid):
             campaign.Ticket(self.run, 'new', self.grant)
         self.clock.return_value += 421

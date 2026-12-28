@@ -92,7 +92,7 @@ def revalidate(plan):
     elif MODULES.get(plan['track']) == 'matrix':
         import deep256_campaign_matrix as matrix
         matrix.verify(plan)
-    elif plan['track'] == policy.SCALE:
+    elif plan['track'] in policy.PROJECTIONS:
         import deep256_campaign_scale as scale
         scale.verify(plan)
 
@@ -135,7 +135,7 @@ def freeze(run, issue, track, directory, handler, *, after_paging=None, history=
          (trial['exe'] == cfg['exe'] or track == policy.TRACE and trial == handler.trial(cfg, run)),
          'non-control trial base')
     files = inputs(cfg, trial, run)
-    if track in (policy.ARITHMETIC, *policy.MATRIX_CAPS, policy.SCALE):
+    if track in (policy.ARITHMETIC, *policy.MATRIX_CAPS, *policy.PROJECTIONS):
         for path in handler.native_inputs(run):
             files[str(path)] = _bind(path)
     binary = files[cfg['exe']]['sha']
@@ -151,7 +151,7 @@ def freeze(run, issue, track, directory, handler, *, after_paging=None, history=
                 independent=independent, paging=h.picker_paging.POLICY_DIGEST, command=command,
                 argv=profile.argv(trial), stock_argv=Profile.SOLO.argv(cfg), spec=spec,
                 minimum_s=spec['minimum_s'], arm_s=spec['arm_s'])
-    if track == policy.SCALE:
+    if track in policy.PROJECTIONS:
         need(not after_paging and not history and directory == run, 'scale ticket cannot inherit a campaign')
         plan['predecessor'] = handler.permit(run)['predecessor']
     if after_paging:
