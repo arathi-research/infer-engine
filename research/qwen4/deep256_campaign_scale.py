@@ -1,4 +1,4 @@
-"""Issue 80: a new-boot, single-use T6 measurement. Never reopen the stopped campaign."""
+"""One traffic-isolated T6 measurement. The stopped #80 ticket is audit-only."""
 import argparse
 from contextlib import ExitStack
 import fcntl
@@ -9,9 +9,11 @@ import sys
 
 import deep256_campaign_down as down
 import deep256_campaign_guard as guard
+import deep256_isolation as isolation
 import deep256_matrix_shapes as shapes
 from deep256_panel import need
 import deep256_scale_events as events
+import deep256_scale_provenance as provenance
 from deep256_scale_events import ISSUE, ORDER, TRACK
 
 JOURNALS = {'expert-arithmetic.jsonl': 'd0c28bfe7f0efab69f743196fe50d0f97ca3035b4ac988788376a806df1ab827',
@@ -19,9 +21,9 @@ JOURNALS = {'expert-arithmetic.jsonl': 'd0c28bfe7f0efab69f743196fe50d0f97ca3035b
 BANNER = b'strata q8 inplace: eligible dense Q8_0 matrices packed in-place (+0 MiB VRAM)\n'
 
 
-def ticket(run):
+def ticket(run, *, issue=ISSUE):
     # One per issue, not one per randomly named build directory.
-    return run.parent/f'public-{ISSUE}-{TRACK}.ticket'
+    return run.parent/f'public-{issue}-{TRACK}.ticket'
 
 
 def historical(directory, root, boot):
@@ -36,11 +38,14 @@ def historical(directory, root, boot):
 
 
 def permit(run):
-    guard.private(run, run.parent, ISSUE)
-    path = ticket(run)
+    # Only the reader can follow a historic ticket. Creation, execution and
+    # reservation all require the current issue independently.
+    issue = 80 if run.name.startswith('public-80-') else ISSUE
+    guard.private(run, run.parent, issue)
+    path = ticket(run, issue=issue)
     guard.owned(path, mode=0o400)
     receipt = down._json(path.read_bytes())
-    need(receipt['run'] == str(run) and receipt['track'] == TRACK and receipt['issue'] == ISSUE and
+    need(receipt['run'] == str(run) and receipt['track'] == TRACK and receipt['issue'] == issue and
          receipt['seconds'] == guard.SCALE_CAP and receipt['boot'] == receipt['predecessor']['boot'] and
          guard._time(receipt['at']), 'wrong scale ticket')
     historical(Path(receipt['history']), run.parent, receipt['boot'])
@@ -52,7 +57,8 @@ class Ticket(guard.Ledger):
     total = guard.SCALE_CAP
 
     def __init__(self, run, boot, grant):
-        need(grant['boot'] == boot and grant['run'] == str(run), 'ticket boot or directory changed')
+        need(grant['issue'] == ISSUE and grant['boot'] == boot and grant['run'] == str(run),
+             'ticket issue, boot or directory changed')
         path = run/(TRACK+'.jsonl')
         need(not any(os.path.lexists(p) for p in (path, path.with_suffix('.json'), run/'comparison',
                                                  run/'decision.json')), 'ticket spent or interrupted')
@@ -67,7 +73,8 @@ class Ticket(guard.Ledger):
 def native_inputs(run):
     m, ref = events.manifests(run)
     prior = Path(permit(run)['history'])
-    return {ticket(run), events.PIN, *(prior/name for name in JOURNALS), *map(Path, m['inputs']),
+    _, paths = provenance.prior(run.parent)
+    return {ticket(run), events.PIN, *paths, *(prior/name for name in JOURNALS), *map(Path, m['inputs']),
             *map(Path, ref['inputs']), *map(Path, ref['outputs'])}
 
 
@@ -91,13 +98,17 @@ def verify(plan):
     module_name = Path(events.__file__).name
     module, = (p for p in map(Path, m['inputs']) if p.name == module_name)
     spec = events.recipe(run, m, ref, UNIT_S)
-    need(plan['track'] == TRACK and plan['issue'] == ISSUE and plan['campaign'] == str(run) and
+    if grant['issue'] == ISSUE:
+        owner, paths = provenance.prior(run.parent)
+        need(grant['predecessor'] == owner and all(inputs[str(p)]['sha'] == down._digest(p) for p in paths),
+             'different stopped comparison or operational recovery')
+    need(plan['track'] == TRACK and plan['issue'] == grant['issue'] and plan['campaign'] == str(run) and
          'after_paging' not in plan and plan['seconds'] == guard.SCALE_CAP and plan['recovery'] == guard.RESERVE and
          plan['predecessor'] == grant['predecessor'] and plan['cfg'] == plan['trial'] and plan['profile'] == 'SOLO' and
          plan['binary'] == down.PINS['helpfix'] == inputs[plan['cfg']['exe']]['sha'] and
          down._exact(plan['spec'], spec) and plan['minimum_s'] == spec['minimum_s'] and plan['arm_s'] == spec['arm_s'] and
          grant['build_sha256'] == spec['build_sha256'] == inputs[str(run/TRACK/'build.json')]['sha'] and
-         inputs[str(ticket(run))]['sha'] == down._digest(ticket(run)) and
+         inputs[str(ticket(run, issue=grant['issue']))]['sha'] == down._digest(ticket(run, issue=grant['issue'])) and
          inputs[str(module.with_name(events.PIN.name))]['sha'] == down._digest(events.PIN) and
          all(inputs[str(Path(grant['history'])/name)]['sha'] == sha for name, sha in JOURNALS.items()) and
          all(inputs[k]['sha'] == v['sha256'] for obj in (m, ref) for group in ('inputs', 'outputs')
@@ -119,10 +130,32 @@ def compare(window, validate, probe, reference):
     return frames
 
 
+def _coverage(evidence, start, finish):
+    isolation.verify_pollers(evidence, 'comparison/', start['at'], finish['at'])
+    # The router receipt is wall time, unlike the boot-clock ledger.
+    closed = evidence.sealed('comparison/router-closed.json')
+    need(guard._time(closed['at']), 'missing public listener shutdown')
+
+
 def execute(window, fixtures, validate):
+    import deep256_host as h
+    import deep256_campaign_handoff as handoff
     from deep256_campaign_device import _probe
+
+    def isolated_probe(w, name, check):
+        isolation.paused(h)
+        h._router_closed()
+        frame = _probe(w, name, check)
+        h._router_closed()
+        isolation.paused(h)
+        return frame
+
+    need(window.plan['issue'] == ISSUE, 'historic scale comparison is read-only')
     reference = verify(window.plan)
-    parity, timing = window.execute(lambda w: compare(w, validate, _probe, reference))
+    with isolation.suspend(h, window.run, window.work):
+        parity, timing = window.execute(lambda w: compare(w, validate, isolated_probe, reference))
+    evidence = handoff._Evidence(window.run)
+    _coverage(evidence, *evidence.rows(TRACK+'.jsonl'))
     # Never spend the recovery reserve on bootstrap resampling or report a
     # timing before both releases and the independent final paging sample.
     return events.score(parity, timing, reference)
@@ -148,16 +181,16 @@ def _receipt(run, journal, *, stopped):
     import deep256_campaign_handoff as handoff
 
     grant = permit(run)
-    boot = grant['boot']
+    boot, issue = grant['boot'], grant['issue']
     evidence = handoff._Evidence(run)
     plan = evidence.sealed('plan.json')
     start, finish = evidence.rows(TRACK+'.jsonl')
     elapsed = finish['at']-start['at']
-    need(plan['run'] == str(run) and evidence.files[TRACK+'.jsonl'] == journal and
-         start == evidence.sealed(TRACK+'.json') and start == dict(event='reserve', issue=ISSUE, track=TRACK,
+    need((stopped or issue == ISSUE) and plan['run'] == str(run) and evidence.files[TRACK+'.jsonl'] == journal and
+         start == evidence.sealed(TRACK+'.json') and start == dict(event='reserve', issue=issue, track=TRACK,
             boot=boot, at=start['at'], prev=guard.digest(grant), seconds=guard.SCALE_CAP, plan=guard.digest(plan)) and
          grant['at'] <= start['at'] <= grant['at']+guard.LIFETIME-guard.SCALE_CAP and
-         down._exact(finish, dict(event='finish', issue=ISSUE, track=TRACK, boot=boot, prev=guard.digest(start),
+         down._exact(finish, dict(event='finish', issue=issue, track=TRACK, boot=boot, prev=guard.digest(start),
                         at=finish['at'], elapsed=elapsed, outcome='unsafe' if stopped else 'completed',
                         restored=not stopped)) and 0 < elapsed <= guard.SCALE_CAP, 'invalid or incomplete GPU journal')
     reference = verify(plan)
@@ -166,6 +199,7 @@ def _receipt(run, journal, *, stopped):
         owners = {before['invocation']}
     else:
         before, after = handoff._restored(evidence, boot)
+        _coverage(evidence, start, finish)
         owners = {before['invocation'], after['invocation']}
     need(before == grant['predecessor'], 'unbound GPU handback')
     host = handoff._Host(evidence.sealed('comparison/paging.json'), boot, elapsed, clean=True)
@@ -219,7 +253,9 @@ def run_once(args):
                  'unknown or already frozen build')
             row, owner = h.active(h.rt)
             h.attest(row, h.control(), down.PINS['helpfix'], profile=driver.Profile.SOLO)
-            need(guard.digest(owner) == args.owner_sha256 and boot == owner['boot'], 'different stock generation')
+            previous, _ = provenance.prior(h.D)
+            need(owner == previous and guard.digest(owner) == args.owner_sha256 and boot == owner['boot'],
+                 'different stock generation')
             data = dict(at=guard.clock(), boot=boot, issue=ISSUE, track=TRACK, seconds=guard.SCALE_CAP,
                         run=str(run), history=str(prior), predecessor=owner, build_sha256=args.build_sha256)
             shapes.write(ticket(run), (json.dumps(data, sort_keys=True)+'\n').encode())

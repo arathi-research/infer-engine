@@ -136,13 +136,9 @@ def _reference(owner, run, inventory):
     return obj, old
 
 
-def _link(owner, link, control, candidate, symbols):
-    stage = owner.stage
-    probe = stage/'probe.o'
-    owner.compile(owner.nvcc[:-4], PROBE, probe)
-    probe.chmod(0o400)
-    pos = link.index(str(probe))+1
-    link[pos:pos] = [str(control), str(candidate)]
+def _link(owner, link, probe, control, candidate, symbols):
+    pos = link.index(str(owner.stage/'probe.o'))
+    link[pos:pos+1] = [str(probe), str(control), str(candidate)]
     binary = sm86.link_probe(owner, link)
     # Check the final executable, not just the separately inspected object files.
     raw = owner.call([down._tool('cuobjdump'), '--dump-resource-usage', '-arch', 'sm_86', binary])
@@ -150,7 +146,7 @@ def _link(owner, link, control, candidate, symbols):
     for k, row in actual.items():
         need(all(row[prop] == symbols[k][prop] for prop in ('symbol', 'REG', 'STACK', 'LOCAL', 'SHARED')),
              'linked SM86 entry differs from inspected object')
-    return binary, probe, actual
+    return binary, actual
 
 
 def study(run, source, previous):
@@ -187,7 +183,10 @@ def study(run, source, previous):
         changed = split.machine(itertools.chain(producer, join), candidate, symbols=SYMBOLS)
     decision = compare(before['kernels'], candidate, original, changed)
     symbols = dict(before['kernels'], aligned=candidate['producer'], stock=ref['image']['kernels']['tpr32'])
-    binary, probe, linked = _link(owner, link, control, obj, symbols)
+    probe = owner.stage/'probe.o'
+    owner.compile(owner.nvcc[:-4], PROBE, probe)
+    probe.chmod(0o400)
+    binary, linked = _link(owner, link, probe, control, obj, symbols)
     after, last = sm86.inspect(owner, control, split.SYMBOLS, 'after')
     need(before == after and down._digest(baseline) == down._digest(last), 'split control changed')
     result = dict(decision, host=evidence, linked=linked, sites=changed['sites']['producer'],

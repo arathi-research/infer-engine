@@ -115,7 +115,7 @@ class Ticket(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.run = Path(directory.name)
-        self.grant = dict(boot='new', at=200, run=str(self.run))
+        self.grant = dict(issue=84, boot='new', at=200, run=str(self.run))
         clock = patch.object(guard, 'clock', return_value=210)
         self.clock = clock.start()
         self.addCleanup(clock.stop)
@@ -123,27 +123,43 @@ class Ticket(unittest.TestCase):
     def test_single_issue_no_old_tracks_no_legacy_launch(self):
         old = guard.Ledger(self.run/'legacy', 'new', [guard.initial('new', 100)])
         with self.assertRaises(RuntimeError):
-            old.reserve(80, 'scale-bench', 'a'*64)
+            old.reserve(84, 'scale-bench', 'a'*64)
+        with self.assertRaises(Invalid):
+            campaign.Ticket(self.run, 'new', dict(self.grant, issue=80))
         with self.assertRaises(Invalid):
             campaign.Ticket(self.run, 'old', self.grant)
         ledger = campaign.Ticket(self.run, 'new', self.grant)
-        for issue, track in ((53, 'scale-bench'), (80, 'dense-mma')):
+        for issue, track in ((53, 'scale-bench'), (80, 'scale-bench'), (84, 'dense-mma')):
             with self.assertRaises(Invalid):
                 ledger.reserve(issue, track, 'a'*64)
-        start = ledger.reserve(80, 'scale-bench', 'a'*64)
+        start = ledger.reserve(84, 'scale-bench', 'a'*64)
         self.assertEqual(start['seconds'], 420)
         self.assertEqual(start['prev'], guard.digest(self.grant))
         self.clock.return_value += 55
         ledger.finish(True, 'completed')
         with self.assertRaises(RuntimeError):
-            ledger.reserve(80, 'scale-bench', 'a'*64)
+            ledger.reserve(84, 'scale-bench', 'a'*64)
         ledger.path.unlink()
         with self.assertRaises(Invalid):
             campaign.Ticket(self.run, 'new', self.grant)
 
+    def test_gpu_timing_requires_collectors_to_be_out_for_the_entire_reservation(self):
+        from deep256_campaign_handoff import _Evidence
+        from test_deep256_isolation import collectors
+
+        folder = self.run/'comparison'
+        folder.mkdir()
+        campaign.shapes.write(folder/'router-closed.json', frame(dict(at=123456)))
+        for start, end in ((201, 230), (199, 224)):
+            path = folder/'pollers.json'
+            campaign.shapes.write(path, frame(dict(start=start, end=end, before=collectors(1), after=collectors(3))))
+            with self.assertRaisesRegex(Invalid, 'uncovered benchmark interval'):
+                campaign._coverage(_Evidence(self.run), dict(at=200), dict(at=225))
+            path.unlink()
+
     def test_ticket_rejects_unsafe_return_and_unfinished_runs(self):
         ledger = campaign.Ticket(self.run, 'new', self.grant)
-        ledger.reserve(80, 'scale-bench', 'b'*64)
+        ledger.reserve(84, 'scale-bench', 'b'*64)
         with self.assertRaises(Invalid):
             campaign.Ticket(self.run, 'new', self.grant)
         self.clock.return_value += 421
