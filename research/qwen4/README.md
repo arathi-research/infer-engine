@@ -95,6 +95,16 @@ translation unit, checks the PTX launch directives for all packed Q8 widths,
 then compares the two relevant SM86 kernels with stock and the prior copy.
 A resource bound is not measured occupancy. There is no device launcher.
 
+### Four-way K16 subtrees · public 69
+
+Run `python3 -B -m unittest test_deep256_split_study` with a C++20 compiler
+supporting `_Float16`. With devices hidden, use `python3 -B
+deep256_split_study.py "$RUN69" "$RUN59" "$RUN62"` on the pinned host to
+compare against the sealed census and single-warp baseline. The portable
+proof exercises both incomplete and multi-tile rows. The compiler study
+inspects the producer and deterministic join without launching either.
+Count both passes and the intermediate traffic in any later device study.
+
 ### Offline decision replay
 
 Run from this directory. No model, running worker, GPU, host configuration or
