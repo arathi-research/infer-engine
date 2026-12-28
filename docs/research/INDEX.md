@@ -83,6 +83,7 @@
 | [Public 80 · RTX 3090 split-K16 graphs](epochs/public-80.md) | Both producers matched stock bit for bit at N512 and N8192. A router connection during handback invalidated timing |
 | [Public 83 · Traffic-isolated native pool](epochs/public-83.md) | All 306 brackets completed. Fixed saved about 1.1% against the faster stock control; both alternatives failed the drift and width gates |
 | [Public 84 · Isolated RTX 3090 whole graphs](epochs/public-84.md) | Exact parity, 72 triplets. Alignment saved 10.46% over the original split at N512, but neither split won against stock at either width |
+| [Public 87 · Single-kernel Q8 projections and transfer bandwidth](epochs/public-87.md) | The 256-thread kernel matched stock bit for bit and cut time by 5.77% at rotating N512 and 13.93% at N8192. Advance to an isolated engine test, not deployment |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
