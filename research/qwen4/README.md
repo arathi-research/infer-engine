@@ -171,26 +171,31 @@ the portable tests alone, use `python3 -B -m unittest test_deep256_scale_study`.
 The sealed #75 comparison binary is parity-only. A successful process exit
 is not sufficient; the owner checks the complete single-line device proof.
 
-### T6 whole-graph comparison · public 80
+### Traffic-isolated T6 whole-graph comparison · public 84
 
-`python3 -B deep256_campaign_scale.py build "$RUN80" "$RUN75"` links the
+`python3 -B deep256_campaign_scale.py build "$RUN84" "$RUN75"` links the
 event probe with the sealed split objects and installed packed control,
 without accessing the GPU. Use a fresh private destination. Check the
 linked identity against `deep256_scale_bench.sha256`. The original campaign
 is terminal: `DEEP256_CAMPAIGN_DIR` identifies read-only evidence, never a
 budget or a restart target.
 
-Only an authorized operator on the new boot may use `freeze "$RUN80"
+Only an authorized operator on the recovered boot may use `freeze "$RUN84"
 --build-sha256 "$BUILD_SHA" --owner-sha256 "$OWNER_SHA"` with the registered
-build and healthy stock generation. This creates **one** issue ticket.
-`execute "$RUN80" --plan-sha256 "$PLAN_SHA"` consumes the window; never
+build and the exact stock worker recovered after #80. The stopped journal,
+frames and separate operational return are read-only inputs. This creates
+**one** new ticket. Announce a bounded outage and ensure the host is idle.
+The public listener stays closed during the probes, and the two polling
+collectors pause with timed recovery. Their return must cover the entire
+reservation before any timing is accepted.
+`execute "$RUN84" --plan-sha256 "$PLAN_SHA"` consumes the window; never
 resume an interruption. Only exact #75 device parity permits the second
 no-listener unit. It repeats parity on every allocation before timing the
 full stock graph and each producer **plus join**. The switch lease covers
 the return to the original profile. To rescore after a verified handback:
 
 ```bash
-python3 -B deep256_campaign_scale.py replay "$RUN80" \
+python3 -B deep256_campaign_scale.py replay "$RUN84" \
   --journal-sha256 "$JOURNAL_SHA" --evidence-sha256 "$EVIDENCE_SHA"
 ```
 

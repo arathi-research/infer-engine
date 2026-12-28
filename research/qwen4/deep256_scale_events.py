@@ -10,7 +10,7 @@ from deep256_panel import need
 import deep256_scale_study as scale
 import deep256_sm86 as sm86
 
-ISSUE = 80
+ISSUE = 84
 TRACK = guard.SCALE
 CONTROL = 'd0dc1bb8ecc96ae990c5d8233688086b58ec6239603922a0215ff196507fdb51'
 PARITY = 'ff04139f3627c434ea1e8a4e81027bcb818345cf89281802ef3441e63923ffba'
