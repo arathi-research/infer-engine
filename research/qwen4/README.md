@@ -116,6 +116,20 @@ throttling or a partial bracket invalidates the run. Never resume its samples.
 Use `python3 -B deep256_pool_study.py replay "$RUN73" --sha256 "$DECISION_SHA"`
 to rescore a completed receipt. Time per native pool call is not a token rate.
 
+### Packed T6 copy loop (public 74)
+
+From this directory, with a fresh private issue-74 directory and the sealed
+census, cooperative staging and launch-bounds controls:
+
+```bash
+python3 -B deep256_copy_study.py "$RUN74" "$RUN59" "$RUN60" "$RUN68"
+```
+
+This compiles the full translation unit with only the cooperative copy loop
+rolled. It compares SM86 assembly at TPR8 and TPR32, checks launch constraints
+across the template family and models traffic and resource limits for each
+packed shape. No device is opened. Eligibility is not a timing result.
+
 ### Offline decision replay
 
 Run from this directory. No model, running worker, GPU, host configuration or
