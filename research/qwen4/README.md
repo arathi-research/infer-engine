@@ -132,6 +132,18 @@ exporter and history services. Unknown, mixed or ambiguous connections,
 a busy slot or rising pressure invalidate the window. This samples activity;
 it does not prevent new requests.
 
+### Traffic-isolated native pool · public 83
+
+`deep256_isolated_pool.py` accepts the same build, measure and replay commands
+as #79 with a new private issue-83 directory. Verify the pinned plan, expert
+ranges and executable before measuring. The operator must announce an outage
+and confirm an idle host. A measurement temporarily pauses the two polling
+collectors with an independent restart timer, takes both exclusive locks and
+stops the public router while the original worker remains resident. Direct
+backend clients still veto the run. The controller restores the listener
+and collectors even on failure. Replay requires the new router and collector
+generations and the same model invocation. Never resume the spent ticket.
+
 ### Packed T6 copy loop (public 74)
 
 From this directory, with a fresh private issue-74 directory and the sealed

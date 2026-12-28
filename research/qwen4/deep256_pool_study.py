@@ -107,6 +107,9 @@ def build(run, capture, *, issue=73, track=TRACK, paced_source=None):
     owner.bind(Path(__file__).resolve())
     if paced_source is not None:
         owner.bind(paced_source)
+    if issue == 83:
+        for name in ('deep256_paced_study.py', 'deep256_isolation.py', 'deep256_host.py'):
+            owner.bind(Path(__file__).resolve().with_name(name))
     pack, stamp, layers, routes, panel, observed = reuse._capture(owner, capture)
     with routes.open('rb') as stream:
         raw, summary = schedule(stream, panel, observed, layers)

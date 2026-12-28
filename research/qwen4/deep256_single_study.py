@@ -1,6 +1,7 @@
 """One CPU-only K512 down-projection bracket; no serving configuration changes."""
 import argparse
 from collections import Counter
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -175,7 +176,7 @@ def _invoke(stage, pack, argument, mode, core, idle):
 
 
 def _measure(run, digest, *, issue, track, inputs, check, decide, order=ORDER,
-             timeout=90, invoke=None, evidence=None, temperature=None, check_idle=avx.idle):
+             timeout=90, invoke=None, evidence=None, temperature=None, check_idle=avx.idle, isolated=False):
     """Run one non-resumable bracket under the same foreground and thermal guards."""
     import deep256_campaign_window as window
     import deep256_host as h
@@ -212,8 +213,8 @@ def _measure(run, digest, *, issue, track, inputs, check, decide, order=ORDER,
     limit = int((sensor/'temp1_max').read_text())
     if temperature is not None:
         limit = min(limit, 80000)
-    def owner():
-        row, generation = h.admit()
+    def owner(*, returning=False):
+        row, generation = h.admit(returning=returning)
         h.attest(row, cfg, down.PINS['helpfix'], profile=window.Profile.SOLO)
         return generation
     def idle():
@@ -228,38 +229,54 @@ def _measure(run, digest, *, issue, track, inputs, check, decide, order=ORDER,
              'paging, throttling or pack change')
         need(down._stat(stage/EXE) == manifest['outputs'][str(stage/EXE)]['stamp'], 'binary changed')
 
+    def during():
+        if isolated:
+            h._router_closed()
+        idle()
+
     rows = []
     samples = stage/'samples.jsonl'
     window.operator()
-    with h.guard.locks(shared_switch=True):
+    if isolated:
+        import deep256_isolation as isolation
+        need(issue == 83 and track == 'pool-isolated' and check_idle is avx.idle,
+             'unsupported isolated CPU comparison')
+    pollers = isolation.suspend(h, run, stage) if isolated else nullcontext()
+    with pollers, h.guard.locks(shared_switch=not isolated):
         generation = owner()
         deadline, initial = guard.clock()+timeout, counters(monitored)
         idle()
-        with samples.open('xb') as journal:
+        router = isolation.pool_window(h, stage, digest, generation) if isolated else nullcontext()
+        with router, samples.open('xb') as journal:
             for mode, core in order:
-                idle()
-                row = (_invoke(stage, pack, argument, mode, core, idle) if invoke is None else
-                       invoke(stage, pack, argument, mode, core, idle, sensor, limit, deadline))
+                during()
+                row = (_invoke(stage, pack, argument, mode, core, during) if invoke is None else
+                       invoke(stage, pack, argument, mode, core, during, sensor, limit, deadline))
                 journal.write((json.dumps(row, sort_keys=True)+'\n').encode())
                 journal.flush()
                 os.fsync(journal.fileno())
-                idle()
+                during()
                 check(row, mode, core, llc, manifest)
                 rows.append(row)
             os.fchmod(journal.fileno(), 0o400)
-        need(owner() == generation, 'serving generation changed')
+        actual = owner(returning=isolated)
+        need(actual == generation, 'serving generation changed')
         idle()
+        if isolated:
+            h.save(stage/'pool-return.json', dict(at=guard.clock(), owner=actual))
     window.operator()
     verify()
     decision = dict(decide(rows, llc, manifest), llc_bytes=llc, build_sha256=digest, samples_sha256=avx.digest(samples),
                     generation_unchanged=True, throttling_and_paging_unchanged=True)
     if evidence is not None:
         decision.update(evidence(stage))
+    if isolated:
+        decision['isolation_sha256'] = isolation.pool_proof(stage, digest)
     write(stage/'decision.json', (json.dumps(decision, sort_keys=True)+'\n').encode())
     return decision
 
 
-def _replay(run, digest, *, issue, track, decide):
+def _replay(run, digest, *, issue, track, decide, isolated=False):
     guard.private(run, Path(os.environ['INFER_DATA_DIR'])/'qwen4-trial/optimization', issue)
     stage = run/track
     manifest, samples, report = (stage/name for name in ('build.json', 'samples.jsonl', 'decision.json'))
@@ -269,6 +286,10 @@ def _replay(run, digest, *, issue, track, decide):
     result = down._json(report.read_bytes())
     need(result['build_sha256'] == down._digest(manifest) and result['samples_sha256'] == down._digest(samples),
          'changed evidence')
+    if isolated:
+        import deep256_isolation as isolation
+        need(isolation.pool_proof(stage, result['build_sha256']) == result['isolation_sha256'],
+             'changed isolation evidence')
     build = down._json(manifest.read_bytes())
     need(build['track'] == track and build['engine_sha256'] == down.PINS['helpfix'], 'wrong CPU experiment')
     down.verify_build(build)
