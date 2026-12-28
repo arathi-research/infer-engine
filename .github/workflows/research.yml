@@ -62,6 +62,7 @@ jobs:
           test_deep256_split_study
           test_deep256_pool_study
           test_deep256_paced_study
+          test_deep256_isolated_pool test_deep256_isolation
           test_deep256_copy_study
           test_deep256_scale_study
           test_deep256_scale_events
