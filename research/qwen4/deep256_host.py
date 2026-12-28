@@ -235,7 +235,7 @@ def attest(row, cfg, digest, *, profile=None):
     return dict(cmd=cmd,env=safe,sha256=digest,pid=pid)
 
 
-def admit():
+def _selected_worker():
     need(rt.picker_authority(MODEL) == OLD, 'picker authority')
     selected(status())
     state = rt.selected_local_state()
@@ -244,7 +244,34 @@ def admit():
          and state['LOCAL_INVOCATION'] == owner['invocation'], 'unbound picker generation')
     rt.local_idle(MODEL)
     check_api(live_key())
-    clients()
+    return row, owner
+
+
+def _drain_reconnects(pending):
+    # Discovery can reconnect as soon as the router listens, before unlock.
+    # Wait only for empty-queue router sockets. Never take ownership of them.
+    hr.assert_switch_lease(rt, retained=True)
+    deadline = now()+1
+    router = _router_owner()
+    while pending:
+        if not all(re.fullmatch(r'ESTAB\s+0\s+0\s+\S+:8090\s+\S+:\d+', line.strip())
+                   for line in pending.splitlines()):
+            check_clients(pending)
+        time.sleep(.05)
+        pending = client_inventory()
+        need(now() < deadline, 'router reconnect did not drain before return')
+    need(_router_owner() == router, 'router replaced during return')
+
+
+def admit(*, returning=False):
+    row, owner = _selected_worker()
+    pending = client_inventory()
+    if returning and pending:
+        _drain_reconnects(pending)
+        row, current = _selected_worker()
+        need(current == owner, 'worker replaced during return')
+        pending = client_inventory()
+    check_clients(pending)
     same_owner(rt.unit_info(rt.LOCAL_UNIT), owner)
     return row, owner
 
@@ -624,7 +651,7 @@ def window(run, work, *, campaign=None):
                         result = restore(previous)
         finally:
             try:
-                row, actual = admit()
+                row, actual = admit(returning=released and result != owner)
                 need(actual==result,'picker did not return to expected generation')
                 if campaign:
                     campaign.returned(row, actual)

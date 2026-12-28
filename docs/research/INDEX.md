@@ -80,6 +80,7 @@
 | [Public 74 · Rolling the cooperative T6 copy](epochs/public-74.md) | One copy body without spills, still 54 registers and a lower K512/K2048 residency ceiling. Reject |
 | [Public 75 · Aligned split-K16 activation scales](epochs/public-75.md) | 120 → 88 global load sites, 40-warp ceiling retained. Full-shape host parity passed; GPU parity and total two-launch time remain open |
 | [Public 79 · Paced native pool and reuse age](epochs/public-79.md) | Only 145 of 335,589 recent rows came from earlier calls. Both alternatives matched stock; an unattributed connection blocked timing |
+| [Public 80 · RTX 3090 split-K16 graphs](epochs/public-80.md) | Both producers matched stock bit for bit at N512 and N8192. A router connection during handback invalidated timing |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 

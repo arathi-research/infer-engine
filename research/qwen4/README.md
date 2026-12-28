@@ -182,6 +182,10 @@ python3 -B deep256_campaign_scale.py replay "$RUN80" \
   --journal-sha256 "$JOURNAL_SHA" --evidence-sha256 "$EVIDENCE_SHA"
 ```
 
+The [public 80](../../docs/research/epochs/public-80.md) ticket is spent.
+Use `audit-stop` instead of `replay` with the published journal and stopped
+evidence hashes for this receipt. It authenticates parity, schedule and
+drains, but cannot return timings, change the verdict or launch a probe.
 `python3 -B -m unittest test_deep256_scale_events` exercises the portable
 protocol and decision boundaries only; it cannot establish device parity.
 

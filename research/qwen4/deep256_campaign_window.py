@@ -29,9 +29,9 @@ def operator():
     h.selected(h.status())
 
 
-def stock(plan):
+def stock(plan, *, returning=False):
     h.hr.assert_switch_lease(h.rt, retained=True)
-    row, owner = h.admit()
+    row, owner = h.admit(returning=returning)
     h.attest(row, plan['cfg'], plan['binary'], profile=Profile.SOLO)
     return owner
 
@@ -349,9 +349,9 @@ class Window:
     def verify_return(self):
         """Called inside the host window after the router and idle lane have returned."""
         self.lane.check(idle=True)
-        owner = stock(self.plan)  # Also asserts the retained exclusive switch lease.
         path = self.work/'restored.json'
         restarted = path.exists()
+        owner = stock(self.plan, returning=restarted)  # Retain both exclusive locks.
         if restarted:
             need(owner == guard.load(path) and owner['boot'] == self.owner['boot'] and
                  owner['invocation'] != self.owner['invocation'], 'unverified return')

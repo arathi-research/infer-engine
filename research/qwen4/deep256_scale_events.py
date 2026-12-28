@@ -94,8 +94,8 @@ def recipe(run, m, ref, unit_s):
                 probe_sha256=m['outputs'][str(binary)]['sha256'])
 
 
-def score(parity, raw, reference):
-    """Replay both frames and the exact rotation before considering any timing."""
+def _validate(parity, raw, reference):
+    """Validate both frames and the full schedule without ranking the arms."""
     proof = scale.device_proof(parity, reference)
     need(0 < len(raw) <= matrix.LIMIT and raw.endswith(b'\n') and raw.count(b'\n') == 1, 'invalid event frame')
     row = down._json(raw)
@@ -104,7 +104,6 @@ def score(parity, raw, reference):
     shapes = t.get('shapes')
     need(type(shapes) is list and len(shapes) == 2 and down._exact(t, dict(shapes=shapes, warmups=down.WARMUPS,
          launches=down.LAUNCHES, triplets=down.TRIPLETS)), 'incomplete timing schedule')
-    results = {}
     elapsed = 0.0
     for shape, witness, copies in zip(shapes, proof['shapes'], (8, 1), strict=True):
         n = witness['n']
@@ -112,19 +111,36 @@ def score(parity, raw, reference):
         need(type(samples) is list and len(samples) == len(PAIRS)*down.TRIPLETS and
              down._exact(shape, dict(n=n, copies=copies, weights_bytes=n*64*34*copies,
                          checks=[witness]*(copies-1), samples=samples)), 'incomplete rotation or parity witness')
-        groups = {pair: [] for pair in PAIRS}
         for index, sample in enumerate(samples):
             j, pos = divmod(index, len(PAIRS))
             pair = PAIRS[(j+pos) % len(PAIRS)]
             need(type(sample) is list and len(sample) == 6 and down._exact(sample[:3], [j, *pair]) and
                  all(down._positive(x) and 1e-6 <= x < 30e6/down.LAUNCHES for x in sample[3:]),
                  'invalid or reordered T6 timing interval')
-            # The common reducer takes milliseconds per interval, not microseconds per graph.
-            ms = [us*down.LAUNCHES/1000 for us in sample[3:]]
-            elapsed += sum(ms)
-            groups[pair].append([j, *ms])
+            # This private decoded frame uses milliseconds per interval from here on.
+            for k in (3, 4, 5):
+                sample[k] = sample[k]*down.LAUNCHES/1000
+            elapsed += sample[3]+sample[4]+sample[5]
         need(elapsed < 30_000, 'event sum exceeds transient lifetime')
-        results[str(n)] = {b+'_vs_'+a: matrix.bracket(rows) for (a, b), rows in groups.items()}
+    return shapes, elapsed
+
+
+def diagnostics(parity, raw, reference):
+    """A stopped run can establish device correctness, never an interval or a winner."""
+    shapes, _ = _validate(parity, raw, reference)
+    return dict(parity=True, timing_admissible=False, shapes=[
+        dict(n=s['n'], copies=s['copies'], triplets=len(s['samples']),
+             graph_calls=3*down.LAUNCHES*len(s['samples'])) for s in shapes])
+
+
+def score(parity, raw, reference):
+    shapes, elapsed = _validate(parity, raw, reference)
+    results = {}
+    for shape in shapes:
+        groups = {pair: [] for pair in PAIRS}
+        for j, a, b, left, trial, right in shape['samples']:
+            groups[a, b].append([j, left, trial, right])
+        results[str(shape['n'])] = {b+'_vs_'+a: matrix.bracket(rows) for (a, b), rows in groups.items()}
     passed = {key: v['faster'] and results['8192'][key]['noninferior'] for key, v in results['512'].items()}
     selected = 'split' if passed['split_vs_stock'] else 'stock'
     if passed['aligned_vs_stock'] and (selected == 'stock' or passed['aligned_vs_split']):

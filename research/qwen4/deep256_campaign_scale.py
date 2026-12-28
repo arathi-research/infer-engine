@@ -86,6 +86,10 @@ def verify(plan):
     grant = permit(run)
     m, ref = events.manifests(run)
     inputs = plan['inputs']
+    # Audit may run from a later checkout. Bind the original pin beside the
+    # measured module to the exact executable approved by this reader.
+    module_name = Path(events.__file__).name
+    module, = (p for p in map(Path, m['inputs']) if p.name == module_name)
     spec = events.recipe(run, m, ref, UNIT_S)
     need(plan['track'] == TRACK and plan['issue'] == ISSUE and plan['campaign'] == str(run) and
          'after_paging' not in plan and plan['seconds'] == guard.SCALE_CAP and plan['recovery'] == guard.RESERVE and
@@ -94,7 +98,7 @@ def verify(plan):
          down._exact(plan['spec'], spec) and plan['minimum_s'] == spec['minimum_s'] and plan['arm_s'] == spec['arm_s'] and
          grant['build_sha256'] == spec['build_sha256'] == inputs[str(run/TRACK/'build.json')]['sha'] and
          inputs[str(ticket(run))]['sha'] == down._digest(ticket(run)) and
-         inputs[str(events.PIN)]['sha'] == down._digest(events.PIN) and
+         inputs[str(module.with_name(events.PIN.name))]['sha'] == down._digest(events.PIN) and
          all(inputs[str(Path(grant['history'])/name)]['sha'] == sha for name, sha in JOURNALS.items()) and
          all(inputs[k]['sha'] == v['sha256'] for obj in (m, ref) for group in ('inputs', 'outputs')
              for k, v in obj[group].items()) and down._digest(Path(spec['probes']['parity']['probe_argv'][0])) == events.PARITY,
@@ -124,7 +128,22 @@ def execute(window, fixtures, validate):
     return events.score(parity, timing, reference)
 
 
-def replay(run, journal):
+def _blocked_return(evidence, handoff, boot):
+    need(not any(os.path.lexists(evidence.run/path) for path in
+                 ('comparison/restored.json', 'comparison/verified.json', 'decision.json')),
+         'unexpected final receipt on a stopped return')
+    log, = evidence.rows('ledger.jsonl')
+    router = handoff._owner(evidence.sealed('comparison/router-before.json'))
+    closed = evidence.sealed('comparison/router-closed.json')
+    resumed = handoff._owner(evidence.sealed('comparison/router-after.json'))
+    need(log['event'] == 'return-blocked' and log['reason'] == 'foreign client: ESTAB on port 8090' and
+         guard._time(closed['at']) and guard._time(log['at']) and closed['at'] <= log['at'] and
+         router['unit'] == resumed['unit'] and router['group'] == resumed['group'] and
+         router['invocation'] != resumed['invocation'], 'unbound router stop')
+    return handoff._owner(evidence.sealed('comparison/before.json'), boot)
+
+
+def _receipt(run, journal, *, stopped):
     import deep256_host  # establish the sealed paging reader path
     import deep256_campaign_handoff as handoff
 
@@ -138,15 +157,19 @@ def replay(run, journal):
          start == evidence.sealed(TRACK+'.json') and start == dict(event='reserve', issue=ISSUE, track=TRACK,
             boot=boot, at=start['at'], prev=guard.digest(grant), seconds=guard.SCALE_CAP, plan=guard.digest(plan)) and
          grant['at'] <= start['at'] <= grant['at']+guard.LIFETIME-guard.SCALE_CAP and
-         finish == dict(event='finish', issue=ISSUE, track=TRACK, boot=boot, prev=guard.digest(start),
-                        at=finish['at'], elapsed=elapsed, outcome='completed', restored=True) and
-         finish['restored'] is True and 0 < elapsed <= guard.SCALE_CAP, 'invalid or incomplete GPU journal')
+         down._exact(finish, dict(event='finish', issue=ISSUE, track=TRACK, boot=boot, prev=guard.digest(start),
+                        at=finish['at'], elapsed=elapsed, outcome='unsafe' if stopped else 'completed',
+                        restored=not stopped)) and 0 < elapsed <= guard.SCALE_CAP, 'invalid or incomplete GPU journal')
     reference = verify(plan)
-    before, after = handoff._restored(evidence, boot)
+    if stopped:
+        before = _blocked_return(evidence, handoff, boot)
+        owners = {before['invocation']}
+    else:
+        before, after = handoff._restored(evidence, boot)
+        owners = {before['invocation'], after['invocation']}
     need(before == grant['predecessor'], 'unbound GPU handback')
     host = handoff._Host(evidence.sealed('comparison/paging.json'), boot, elapsed, clean=True)
     handoff._stock_release(evidence, before, host)
-    owners = {before['invocation'], after['invocation']}
     frames = []
     for name in ORDER:
         owner = handoff._probe(evidence, plan['spec'], name, boot, host, expected_log=BANNER)
@@ -157,11 +180,23 @@ def replay(run, journal):
              down._exact(exit_state, dict(rc=0, clean=True, parity_rejected=False)), 'invalid scale release')
         owners.add(owner['invocation'])
         frames.append(raw)
+    if stopped:
+        return dict(events.diagnostics(*frames, reference), outcome='blocked', handback_verified=False,
+                    evidence_sha256=guard.digest(evidence.files), journal_sha256=journal, plan_sha256=start['plan'])
     result = events.score(*frames, reference)
     decision = evidence.sealed('decision.json')
     need(down._exact(decision, dict(plan=start['plan'], deployment=False, result=result,
          charged_s=elapsed, remaining_s=guard.SCALE_CAP-elapsed)), 'different scale result')
     return dict(decision, evidence_sha256=guard.digest(evidence.files), journal_sha256=journal)
+
+
+def replay(run, journal):
+    return _receipt(run, journal, stopped=False)
+
+
+def audit_stop(run, journal):
+    """Read-only diagnostic: no scoring, authorization or handback repair."""
+    return _receipt(run, journal, stopped=True)
 
 
 def run_once(args):
@@ -206,7 +241,7 @@ def run_once(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest='action', required=True)
-    for name in ('build', 'freeze', 'execute', 'replay'):
+    for name in ('build', 'freeze', 'execute', 'replay', 'audit-stop'):
         sub = actions.add_parser(name)
         sub.add_argument('run', type=Path)
         if name == 'build':
@@ -216,15 +251,16 @@ def main():
             sub.add_argument('--owner-sha256', required=True)
         if name == 'execute':
             sub.add_argument('--plan-sha256', required=True)
-        if name == 'replay':
+        if name in ('replay', 'audit-stop'):
             sub.add_argument('--journal-sha256', required=True)
             sub.add_argument('--evidence-sha256', required=True)
     args = parser.parse_args()
     os.umask(0o077)
     if args.action == 'build':
         print(json.dumps(events.build(args.run, args.reference), sort_keys=True, allow_nan=False))
-    elif args.action == 'replay':
-        result = replay(args.run, args.journal_sha256)
+    elif args.action in ('replay', 'audit-stop'):
+        reader = replay if args.action == 'replay' else audit_stop
+        result = reader(args.run, args.journal_sha256)
         need(args.evidence_sha256 == result['evidence_sha256'], 'changed scale evidence')
         print(json.dumps(result, sort_keys=True, allow_nan=False))
     else:

@@ -284,6 +284,48 @@ class Handoff(unittest.TestCase):
                              dict(owner=self.restored, restarted=True, idle=True))
             self.assertTrue(self.window.restored)
 
+    def reconnect(self, pending):
+        admit = h.admit
+        self.hooks()
+        self.release.side_effect = None
+        self.admit.side_effect = admit
+        self.mock(h, '_router_owner', {'invocation': 'router'})
+        self.mock(h, 'client_inventory', side_effect=['', *pending])
+        self.mock(h.time, 'sleep')
+        return self.mock(h, '_selected_worker', side_effect=[({}, self.owner)] + [({}, self.restored)]*4)
+
+    def test_reconnect_after_router_restart_requires_fresh_idle_checks(self):
+        client = 'ESTAB 0 0 127.0.0.1:8090 127.0.0.1:30211\n'
+        self.reconnect([client, '', '', client, '', ''])
+        with h.window(self.work, self.window.work, campaign=self.window):
+            pass
+        self.assertEqual(h.guard.load(self.window.work/'verified.json')['owner'], self.restored)
+
+    def test_return_never_waits_out_a_backend_client(self):
+        self.reconnect(['ESTAB 0 0 127.0.0.1:8090 127.0.0.1:30211\n'
+                        'ESTAB 0 0 127.0.0.1:8080 127.0.0.1:30212\n'])
+        with self.assertRaisesRegex(h.Blocked, 'foreign client'), h.window(
+                self.work, self.window.work, campaign=self.window):
+            pass
+        self.assertFalse((self.window.work/'verified.json').exists())
+        self.window.lane.transition.assert_called_with('blocked')
+
+    def test_router_replacement_during_drain_is_not_a_clean_return(self):
+        self.reconnect(['ESTAB 0 0 127.0.0.1:8090 127.0.0.1:30211\n', ''])
+        h._router_owner.side_effect = [{'invocation': 'first'}, {'invocation': 'other'}]
+        with self.assertRaisesRegex(h.Blocked, 'router replaced'), h.window(
+                self.work, self.window.work, campaign=self.window):
+            pass
+        self.assertFalse((self.window.work/'verified.json').exists())
+
+    def test_reconnect_never_hides_a_new_generation(self):
+        selected = self.reconnect(['ESTAB 0 0 127.0.0.1:8090 127.0.0.1:30211\n', ''])
+        selected.side_effect = [({}, self.owner), ({}, self.restored), ({}, dict(self.restored, invocation='other'))]
+        with self.assertRaisesRegex(h.Blocked, 'worker replaced'), h.window(
+                self.work, self.window.work, campaign=self.window):
+            pass
+        self.assertFalse((self.window.work/'restored.json').exists())
+
     def test_changed_generation_at_final_check_never_gets_a_receipt(self):
         self.hooks()
         self.release.side_effect = None

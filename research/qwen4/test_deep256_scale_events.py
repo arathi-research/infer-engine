@@ -47,6 +47,16 @@ class Scoring(unittest.TestCase):
                 sample[4] = 90
         self.assertEqual(events.score(baseline, frame(row), ref)['selection'], 'split')
 
+    def test_stopped_diagnostic_never_scores_even_a_clear_winner(self):
+        ref, baseline, row = samples()
+        with patch.object(events.matrix, 'bracket', side_effect=AssertionError('scored stopped timings')):
+            self.assertEqual(events.diagnostics(baseline, frame(row), ref), dict(
+                parity=True, timing_admissible=False,
+                shapes=[dict(n=n, copies=c, triplets=36, graph_calls=13824) for n, c in ((512, 8), (8192, 1))]))
+            row['timing']['shapes'][1]['samples'].pop()
+            with self.assertRaisesRegex(Invalid, 'incomplete rotation'):
+                events.diagnostics(baseline, frame(row), ref)
+
     def test_secondary_loss_control_drift_and_uncertainty_veto(self):
         ref, baseline, row = samples()
         primary, secondary = row['timing']['shapes']
