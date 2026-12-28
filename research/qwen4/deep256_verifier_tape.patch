@@ -1,0 +1,124 @@
+--- generate.cpp
++++ generate.cpp
+@@ -1,4 +1,5 @@
+ #include "strata/core/logit_bias.hpp"
++#include "deep256_verifier_tape.hpp"
+ // src/program/generate.cpp - P2.S6: `strata generate`.
+ //
+ // THE DRIVER, and the first program in this project that answers a question.  Everything below it is a
+@@ -12426,6 +12427,8 @@
+         return false;
+     };
+     if (o.serve) {
++        deep256_verifier_tape::Tape fixed_tape;
++        if (fixed_tape.enabled()) fixed_tape.check_environment();
+         if (o.spec < 2 || o.prefill_chunk <= 0 ||
+             (graph_hits && (thits.d_res == nullptr || host_res.empty()))) {
+             std::fprintf(stderr, "strata serve: needs --spec T and --prefill CHUNK (and a fillable "
+@@ -19116,6 +19119,18 @@
+                 continue;
+             }
+             const int64_t n = (int64_t) ids.size();
++            if (fixed_tape.enabled()) {
++                fixed_tape.require(serial_windows && n_stages == 1 && !multi_gpu && o.batch == 0 && !o.lookup_chain &&
++                                   use_mtp && !use_df2 && !mtp.prob() && !spec_cost && !dc_learning &&
++                                   S >= fixed_tape.width && ver.max_t() >= fixed_tape.width &&
++                                   ver.vocab() == fixed_tape.vocab && g.n_layers == 40 && g.n_embd == 2048 && ver.tapping(),
++                                   "unsupported verifier mode");
++                fixed_tape.require(!geni && !req_ckpt && !req_pin && !req_prefill_only && req_hold_n < 0 &&
++                                   req_temperature == 0 && !req_bias_present && req_logprobs < 0 &&
++                                   (req_penalty_last_n <= 0 || (req_penalty_repeat == 1 && req_penalty_freq == 0 &&
++                                                              req_penalty_present == 0)), "unsupported request mode");
++                fixed_tape.claim(ids);
++            }
+             // --draft auto: this request's drafter.  Without the DFlash2 drafter loaded every request uses the MTP, as before.
+             uint64_t bandit_key = 0;
+             if (use_df2 && o.draft_auto) {
+@@ -20323,5 +20338,7 @@
+ #endif
+             const int64_t read_from = reread_to > 0 ? 0 : resume;
++            if (fixed_tape.enabled())
++                fixed_tape.require(read_from == 0 && resume == 0 && reread_to <= 0, "expected cold prefill");
+             // STRATA_MTP_ROOM_MIN: opened here, once the reused prefix is known - the threshold counts the tokens this
+             // request reads (an agent turn on a long conversation reads a few hundred and gains nothing from the room).
+             // Before `lend()` below, so a relayout re-carves with the room (its slots are the drafter's own bytes).
+@@ -21821,6 +21838,7 @@
+             // STRATA_FOLLOW_LOGPOS=<file> gets one STRATA_LOGPOS row (FP32 head logits, STRATA_LOGPOS_TOPK) for every row whose logits are valid
+             // (each accepted row plus the one that follows): "position, forced token, logp(forced), argmax, logp(argmax), match, ..."
+-            static const std::vector<std::vector<int32_t>> fol_sets = [] {
++            static const std::vector<std::vector<int32_t>> fol_sets = [&] {
++                if (fixed_tape.enabled()) return fixed_tape.read_follow(o.eos_ids);
+                 std::vector<std::vector<int32_t>> v;
+                 if (const char* f = std::getenv("STRATA_FOLLOW"); f != nullptr && f[0] != '\0') {
+                     std::ifstream in(f);
+@@ -21878,4 +21896,9 @@
+             // session keeps); STRATA_SERVE_STOP_BOUND=0 turns it off
+             static const bool stop_bound = strata::core::serve_stop_bound_on(std::getenv("STRATA_SERVE_STOP_BOUND"));
++            if (fixed_tape.enabled()) {
++                fixed_tape.require(stop_bound && !cancelled && merge_T == 0 && at == n - 1 && !gated_proposal,
++                                   "prefill, merge or stop mode");
++                fixed_tape.open_rows(fol, max_new);
++            }
+             // a window that finishes after the server's STOP is dropped whole (no commit, no tokens): the session ends at the rows the
+             // client was sent.  Research switch, on by default; STRATA_SERVE_STOP_SKIP=0 turns it off (serve_stop_bound.hpp)
+@@ -22836,6 +22859,6 @@
+                     T = proposal.T; from_sfx = proposal.from_sfx;
+                     if (first_window && merge_T > 0) T = merge_T;   // STRATA_ADMIT_MERGE_FIRST: the prompt's last tokens ride in this window
+-                } else {
++                } else if (!fixed_tape.enabled()) {
+                     T = draft_on ? S_mtp : 1;   // no drafter: one token a round unless a lookup draft fires
+                     {   // the window rule of this request's ACTIVE source (spec/window_rule.hpp), as in the CLI loop: the MTP chain's cost rule
+                         // and probabilities do not govern DFlash2's candidates, though the MTP may stay loaded beside it
+@@ -22932,6 +22955,7 @@
+                     if (sx > 0 && p + sx <= o.max_context) { T = sx; win_forced = true; }
+                 }
++                if (fixed_tape.enabled()) fixed_tape.force(T, from_sfx, sbuf.data());
+                 const int T_mtp = T;
+                 T += chain_n;
+                 const bool timed_round = !first_window;
+                 const Clock::time_point round0 = Clock::now();
+@@ -23124,11 +23148,13 @@
+                 else if (strata::spec::mtp_q_applies(use_mtp, req_df2, use_mtp && mtp.prob(), from_sfx, first_window, T_mtp)) ver.set_spec_q(mtp.spec_q(), T_mtp - 1);   // only candidates the MTP drew
+                 const auto decode_pool_fn = use_mtp && mtp.prob() ? invariant_win_pool_fn : win_pool_fn;
+                 exit_if_gpu_fatal("");   // (the test hook counts windows here)
++                if (fixed_tape.enabled()) fixed_tape.begin(p, T, window.data(), produced_n);
+                 if (!ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err) || drive.d.failed) {
+                     exit_if_gpu_fatal(drive.d.failed && drive.d.fail ? drive.d.fail : err);
+                     std::printf("ERR %s\n", drive.d.failed && drive.d.fail ? drive.d.fail : err.c_str());
+                     return 1;
+                 }
++                if (fixed_tape.enabled()) fixed_tape.record(ver, p, T, window.data(), outv.data());
+                 if (aflipped) apply_pending(true);   // 0.1.43: every layer's copies were waited for in the window; the bookkeeping now
+                 // Diagnostics (as in generate): STRATA_DUMP_FIRST_LOGITS=<path> writes the logits of each request's first
+                 // window to <path>.<n>, so the prompt paths (a peer card's share, a split) can be compared by KL
+@@ -23184,6 +23210,7 @@
+                                                        outv.data(), [&](int32_t y) {
+                         return std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();
+                     }) - 1;
++                if (fixed_tape.enabled()) fixed_tape.check_commit(a + 1, outv.data());
+                 if (from_sfx) { ++sfx_windows; sfx_drafts += T - 1; sfx_ok += a; }
+                 if (chain_n > 0) { ++chain_windows; chain_drafts += chain_n; chain_ok += std::max(0, a - (T_mtp - 1)); }
+                 if (!from_sfx && !first_window)
+@@ -23259,6 +23286,7 @@
+                 }
+                 std::fflush(stdout);
+                 ++rounds;
++                if (fixed_tape.enabled()) fixed_tape.committed(a + 1, produced_n, eos);
+                 if (drive.d.fs) drive.d.fs->completed.fetch_add(1, std::memory_order_release);
+                 const Clock::time_point tw2 = Clock::now();
+                 // coupled drafts with penalties: the next window's row-0 history (`consumed` holds this window's
+@@ -23361,6 +23389,14 @@
+             // (a --batch admission is a GEN of one token whose hold may be that one token: the slot must not start then)
+             if (hold_on && std::strcmp(finish, "length") == 0 && produced_n >= req_hold_n && (produced_n < max_new || admit_slot >= 0)) finish = "hold";
+             if (!keep_sync()) { std::printf("ERR %s\n", err.c_str()); return 1; }
++            if (fixed_tape.enabled()) {
++                fixed_tape.require(std::strcmp(finish, "stop") == 0 && fol_rows == produced_n &&
++                                   sfx_windows == dec_windows - 1 && sfx_drafts == 5 * sfx_windows &&
++                                   draft_offered == sfx_drafts && draft_accepted == sfx_ok && sfx_ok == produced_n - dec_windows,
++                                   "incomplete fixed decode or drafts");
++                fixed_tape.require(ver.wait_commit(err), "final verifier commit");
++                fixed_tape.complete();
++            }
+             const double decode_ms = std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
+             dc_last_end = Clock::now();   // the busy run goes on when the next request starts within CostLearner::kIdleS of this
+             if (use_df2 && o.draft_auto && bandit_key != 0 && produced_n >= 48 && decode_ms > 0.0) {

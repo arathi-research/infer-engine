@@ -90,7 +90,7 @@ def _samples(evidence, prefix, owner, pid, host, safety):
     return dict(samples=len(resources), gpu_free_mib=gpu, available_bytes=available, peak_bytes=peak)
 
 
-def released(evidence, plan, label, digest, host, owners):
+def released(evidence, plan, label, digest, host, owners, panel_rows):
     prefix = 'comparison/'+label+'/'
     folder = evidence.run/prefix
     guard.owned(folder, mode=0o700, directory=True)
@@ -102,19 +102,20 @@ def released(evidence, plan, label, digest, host, owners):
     cfg = evidence.sealed(prefix+'config.json')
     effective = evidence.sealed(prefix+'effective.json')
     need(effective == evidence.sealed(prefix+'end.json') and effective['cmd'] == Profile.SOLO.argv(cfg) and
-         effective['sha256'] == digest(plan, label, cfg) and effective['env'] == _ENV, 'wrong worker image or recipe')
+         effective['sha256'] == digest(plan, label, cfg) and effective['env'] == {**cfg['extra_env'], **_ENV},
+         'wrong worker image or recipe')
     result = evidence.sealed(prefix+'result.json')
     safety = evidence.sealed(prefix+'safety.json')
     samples = _samples(evidence, prefix, owner, effective['pid'], host, safety)
     saved = evidence.sealed(prefix+'panel.json')
-    rows = panel.rows(saved)
+    rows = panel_rows(saved)
     journal = evidence.rows(prefix+'cases.jsonl')
     need(result['safety'] == safety and result['panel'] == guard.digest(saved) and
          result['cases'] == evidence.files[prefix+'cases.jsonl'] and
          all(a['at'] < b['at'] for a, b in zip(journal, journal[1:])) and
          down._exact([{k: v for k, v in r.items() if k != 'at'} for r in journal], rows), 'unbound worker responses')
     text = evidence.read(prefix+'engine.log', 0o600).decode()
-    return saved, dict(native(text, rows, label.startswith('B')), resources=samples, startup_s=result['startup_s'])
+    return saved, text, dict(resources=samples, startup_s=result['startup_s'])
 
 
 def review(evidence, plan, start, finish, digest):
@@ -129,7 +130,9 @@ def review(evidence, plan, start, finish, digest):
     arms, audits = {}, {}
     need({p.name for p in (evidence.run/'comparison').iterdir() if p.is_dir()} == set(panel.ORDER), 'unexpected workers')
     for label in panel.ORDER:
-        arms[label], audits[label] = released(evidence, plan, label, digest, host, owners)
+        saved, text, proof = released(evidence, plan, label, digest, host, owners, panel.rows)
+        arms[label] = saved
+        audits[label] = dict(native(text, panel.rows(saved), label.startswith('B')), **proof)
     result = panel.score(arms, plan['cases'], plan['spec']['long_manifest'])
     if len({a['expert_slots'] for a in audits.values()}) != 1:
         result['passed'] = False

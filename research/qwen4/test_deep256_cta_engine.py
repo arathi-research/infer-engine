@@ -7,6 +7,7 @@ from unittest.mock import patch
 import deep256_campaign_engine as engine
 import deep256_campaign_guard as guard
 import deep256_cta_evidence as audit
+from deep256_engine_ticket import Ticket
 import deep256_isolation as iso
 from deep256_panel import Invalid
 from test_deep256_campaign_placement import panel as cached_panel
@@ -80,14 +81,14 @@ class EngineEvidence(unittest.TestCase):
         with TemporaryDirectory() as directory:
             run = Path(directory)
             grant = dict(run=directory, issue=89, track=engine.TRACK, boot='same', at=guard.clock())
-            ticket = engine.Ticket(run, 'same', grant)
+            ticket = Ticket(run, 'same', grant, engine.build)
             with self.assertRaises(Invalid):
                 ticket.reserve(87, guard.STREAM, 'b'*64)
             start = ticket.reserve(89, engine.TRACK, 'a'*64)
             self.assertEqual(start['seconds']-guard.RESERVE, 600)
             ticket.path.unlink()
             with self.assertRaises(Invalid):
-                engine.Ticket(run, 'same', grant)
+                Ticket(run, 'same', grant, engine.build)
 
     def test_extended_coverage_applies_only_to_engine_and_expires_before_fallback(self):
         proof = dict(before=collectors(1), after=collectors(3), start=10, end=790)
