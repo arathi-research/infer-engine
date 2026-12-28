@@ -86,6 +86,15 @@ client arrives; do not score or repeat a partial window. Use `replay "$RUN67"
 middle slices preserve job order, not actual per-worker affinity or cache
 residence. Timings are local to the singleton down projection.
 
+### T6 launch bounds · public 68
+
+Run `python3 -B deep256_bounds_study.py "$RUN68" "$RUN59" "$RUN60"`
+on the pinned host with devices hidden. The sealed census and the rejected
+cooperative build must both be intact. The study compiles one private
+translation unit, checks the PTX launch directives for all packed Q8 widths,
+then compares the two relevant SM86 kernels with stock and the prior copy.
+A resource bound is not measured occupancy. There is no device launcher.
+
 ### Offline decision replay
 
 Run from this directory. No model, running worker, GPU, host configuration or
