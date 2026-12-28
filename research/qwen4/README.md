@@ -116,6 +116,22 @@ throttling or a partial bracket invalidates the run. Never resume its samples.
 Use `python3 -B deep256_pool_study.py replay "$RUN73" --sha256 "$DECISION_SHA"`
 to rescore a completed receipt. Time per native pool call is not a token rate.
 
+### Paced native pool comparison · public 79
+
+Use `deep256_paced_study.py` with the same three commands, the original
+`--capture "$RUN49"` and a **fresh** `"$RUN79"`. Do not reuse the stopped
+#73 directory. Budget 180 seconds on an idle host. Each parity dispatch and
+timed arm waits for a package reading at or below 60 °C, then wakes the
+pool outside timing. The controller parks it for at least 100 ms between
+brackets. The package ceiling remains strictly below 80 °C. Replay checks
+the entire admission sequence and separates recent rows from this call,
+the immediately preceding call and older calls on the same worker.
+Stock admission remains strict. During the shared lease, the socket
+observer accepts only complete backend pairs from the pinned read-only
+exporter and history services. Unknown, mixed or ambiguous connections,
+a busy slot or rising pressure invalidate the window. This samples activity;
+it does not prevent new requests.
+
 ### Packed T6 copy loop (public 74)
 
 From this directory, with a fresh private issue-74 directory and the sealed

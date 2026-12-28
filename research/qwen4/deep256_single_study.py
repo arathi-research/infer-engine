@@ -174,7 +174,8 @@ def _invoke(stage, pack, argument, mode, core, idle):
     return down._json(raw)
 
 
-def _measure(run, digest, *, issue, track, inputs, check, decide, order=ORDER):
+def _measure(run, digest, *, issue, track, inputs, check, decide, order=ORDER,
+             timeout=90, invoke=None, evidence=None, temperature=None, check_idle=avx.idle):
     """Run one non-resumable bracket under the same foreground and thermal guards."""
     import deep256_campaign_window as window
     import deep256_host as h
@@ -209,14 +210,20 @@ def _measure(run, digest, *, issue, track, inputs, check, decide, order=ORDER):
     need(len(packages) == 1, 'missing or ambiguous CPU package sensor')
     sensor = packages[0].parent
     limit = int((sensor/'temp1_max').read_text())
+    if temperature is not None:
+        limit = min(limit, 80000)
     def owner():
         row, generation = h.admit()
         h.attest(row, cfg, down.PINS['helpfix'], profile=window.Profile.SOLO)
         return generation
     def idle():
         lane.check(idle=True)
-        need(guard.clock() < deadline and not h.cancelled.is_set() and avx.idle(), 'busy host, timeout or cancellation')
-        need(0 < int((sensor/'temp1_input').read_text()) < limit, 'CPU outside package temperature limit')
+        need(guard.clock() < deadline and not h.cancelled.is_set() and check_idle(), 'busy host, timeout or cancellation')
+        raw_temperature = (sensor/'temp1_input').read_text().strip()
+        if temperature is not None:
+            temperature(stage, 'guard', raw_temperature, limit)
+        reading = int(raw_temperature)
+        need(0 < reading < limit, 'CPU outside package temperature limit')
         need(counters(monitored) == initial and avx.stamp(pack) == manifest['pack_stamp'],
              'paging, throttling or pack change')
         need(down._stat(stage/EXE) == manifest['outputs'][str(stage/EXE)]['stamp'], 'binary changed')
@@ -226,12 +233,13 @@ def _measure(run, digest, *, issue, track, inputs, check, decide, order=ORDER):
     window.operator()
     with h.guard.locks(shared_switch=True):
         generation = owner()
-        deadline, initial = guard.clock()+90, counters(monitored)
+        deadline, initial = guard.clock()+timeout, counters(monitored)
         idle()
         with samples.open('xb') as journal:
             for mode, core in order:
                 idle()
-                row = _invoke(stage, pack, argument, mode, core, idle)
+                row = (_invoke(stage, pack, argument, mode, core, idle) if invoke is None else
+                       invoke(stage, pack, argument, mode, core, idle, sensor, limit, deadline))
                 journal.write((json.dumps(row, sort_keys=True)+'\n').encode())
                 journal.flush()
                 os.fsync(journal.fileno())
@@ -245,6 +253,8 @@ def _measure(run, digest, *, issue, track, inputs, check, decide, order=ORDER):
     verify()
     decision = dict(decide(rows, llc, manifest), llc_bytes=llc, build_sha256=digest, samples_sha256=avx.digest(samples),
                     generation_unchanged=True, throttling_and_paging_unchanged=True)
+    if evidence is not None:
+        decision.update(evidence(stage))
     write(stage/'decision.json', (json.dumps(decision, sort_keys=True)+'\n').encode())
     return decision
 
