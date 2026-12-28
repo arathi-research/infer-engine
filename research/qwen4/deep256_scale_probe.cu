@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <locale>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -26,6 +27,10 @@ static_assert(STOCK_SHARED == 13824 && sizeof(__half) == 2);
 
 enum Arm : size_t { STOCK, SPLIT, ALIGNED, ARMS };
 constexpr std::array<const char*, ARMS> NAMES{"stock", "split", "aligned"};
+constexpr size_t WARMUPS = 32, LAUNCHES = 128, TRIPLETS = 12;
+constexpr std::array<size_t, SHAPES.size()> COPIES{8, 1};
+constexpr std::array<std::pair<Arm, Arm>, 3> PAIRS{{{STOCK, SPLIT}, {STOCK, ALIGNED}, {SPLIT, ALIGNED}}};
+static_assert(WARMUPS % COPIES.front() == 0 && LAUNCHES % COPIES.front() == 0 && COPIES.back() == 1);
 
 void need(bool pass, const char* message) {
     if (!pass) throw std::runtime_error(message);
@@ -157,26 +162,35 @@ struct Counts {
     bool intact() const { return !(guard_failures || input_failures); }
 };
 
-struct Trial {
-    Inputs fixture;
-    Digest input_digest;
+struct HostFixture {
+    Inputs inputs;
+    Digest digest;
     Result oracle;
-    Stream stream;
+
+    explicit HostFixture(int n) : inputs(n), digest(input_hash(inputs)), oracle(reference(inputs)) {}
+};
+
+struct Trial {
+    const HostFixture& host;
+    const Stream& stream;
     Buffer weights, x, output, partial;
     Registration registration;
     std::array<Graph, ARMS> graphs;
     std::array<Counts, ARMS> counts{};
     unsigned repeats{};
 
-    explicit Trial(int n) : fixture(n), input_digest(input_hash(fixture)), oracle(reference(fixture)),
-        weights(fixture.weights.size()), x(fixture.activations.size()),
-        output(oracle.output.size() * sizeof(float) + 2 * GUARD),
-        partial(oracle.partial.size() * sizeof(float) + 2 * GUARD), registration(weights.active(), n) {
+    Trial(const HostFixture& host_fixture, const Stream& probe_stream) : host(host_fixture), stream(probe_stream),
+        weights(host.inputs.weights.size()), x(host.inputs.activations.size()),
+        output(host.oracle.output.size() * sizeof(float) + 2 * GUARD),
+        partial(host.oracle.partial.size() * sizeof(float) + 2 * GUARD),
+        registration(weights.active(), host.inputs.n) {
+        const auto& fixture = host.inputs;
         weights.upload(fixture.weights, stream.handle);
         x.upload(fixture.activations, stream.handle);
         stream.sync();
     }
     void capture(Arm arm) {
+        const auto& fixture = host.inputs;
         Graph& graph = graphs[arm];
         const auto* qs = reinterpret_cast<const int8_t*>(weights.active());
         const auto* d = reinterpret_cast<const __half*>(weights.active() + fixture.quant_bytes());
@@ -201,6 +215,7 @@ struct Trial {
         inspect(graph, arm, unsigned(n));
     }
     bool capture_all() {
+        const auto& fixture = host.inputs;
         const int8_t* qs = nullptr;
         const void* d = nullptr;
         int kin = 0, nout = 0;
@@ -211,6 +226,8 @@ struct Trial {
         return std::all_of(graphs.begin(), graphs.end(), [](const Graph& g) { return g.matches; });
     }
     void verify() {
+        const auto& fixture = host.inputs;
+        const auto& oracle = host.oracle;
         std::vector<uint8_t> readback(std::max(weights.bytes, x.bytes));
         for (uint8_t poison : POISONS) {
             Frame stock_y(oracle.output.size(), poison), candidate_y(oracle.output.size(), poison);
@@ -247,10 +264,103 @@ struct Trial {
     }
 };
 
+struct Shape {
+    HostFixture host;
+    size_t copies;
+    std::array<std::unique_ptr<Trial>, COPIES.front()> trials;
+
+    Shape(int n, size_t count, const Stream& stream) : host(n), copies(count) {
+        trials[0] = std::make_unique<Trial>(host, stream);
+    }
+};
+using Shapes = std::array<std::unique_ptr<Shape>, SHAPES.size()>;
+
+const char* check_primary(const Stream& stream, bool events, Shapes& shapes) {
+    // Preserve the original ordering and partial witnesses on rejection.
+    for (size_t i = 0; i < SHAPES.size(); ++i) {
+        shapes[i] = std::make_unique<Shape>(SHAPES[i], events ? COPIES[i] : 1, stream);
+        if (!shapes[i]->trials[0]->capture_all()) return "launch-graph";
+    }
+    for (const auto& shape : shapes) {
+        auto& trial = *shape->trials[0];
+        trial.verify();
+        if (const char* reason = trial.rejection()) return reason;
+    }
+    return nullptr;
+}
+
+const char* check_rotation(const Stream& stream, const Shapes& shapes) {
+    for (const auto& shape : shapes) {
+        for (size_t i = 1; i < shape->copies; ++i) {
+            auto& trial = shape->trials[i];
+            // Reuse the host fixture and oracle, never the device buffers or graphs.
+            trial = std::make_unique<Trial>(shape->host, stream);
+            if (!trial->capture_all()) return "launch-graph";
+            trial->verify();
+            if (const char* reason = trial->rejection()) return reason;
+        }
+    }
+    return nullptr;
+}
+
+struct Event {
+    cudaEvent_t handle{};
+    Event() { ck(cudaEventCreate(&handle), "create timing event"); }
+    ~Event() { cudaEventDestroy(handle); }
+    Event(const Event&) = delete;
+    Event& operator=(const Event&) = delete;
+};
+
+void launch_rotating(const Stream& stream, const Shape& shape, Arm arm, size_t launches) {
+    const size_t rounds = launches / shape.copies;
+    for (size_t r = 0; r < rounds; ++r) {
+        for (size_t i = 0; i < shape.copies; ++i) {
+            ck(cudaGraphLaunch(shape.trials[i]->graphs[arm].exec, stream.handle), "launch timed graph");
+        }
+    }
+}
+
+struct Sample {
+    size_t round;
+    Arm control, candidate;
+    double a1, b, a2;
+};
+struct Timing {
+    Event start, stop;
+    std::array<std::array<Sample, TRIPLETS * PAIRS.size()>, SHAPES.size()> samples;
+
+    Timing(const Stream& stream, const Shapes& shapes) {
+        for (size_t s = 0; s < shapes.size(); ++s) {
+            const auto& shape = *shapes[s];
+            for (size_t arm = 0; arm < ARMS; ++arm) launch_rotating(stream, shape, Arm(arm), WARMUPS);
+            stream.sync();
+            size_t row = 0;
+            for (size_t j = 0; j < TRIPLETS; ++j) {
+                for (size_t i = 0; i < PAIRS.size(); ++i) {
+                    const auto [a, b] = PAIRS[(j + i) % PAIRS.size()];
+                    samples[s][row++] = {
+                        j, a, b, sample(stream, shape, a), sample(stream, shape, b), sample(stream, shape, a)};
+                }
+            }
+        }
+    }
+
+    double sample(const Stream& stream, const Shape& shape, Arm arm) const {
+        ck(cudaEventRecord(start.handle, stream.handle), "record timing start");
+        launch_rotating(stream, shape, arm, LAUNCHES);
+        ck(cudaEventRecord(stop.handle, stream.handle), "record timing stop");
+        ck(cudaEventSynchronize(stop.handle), "synchronize timing sample");
+        float ms = 0;
+        ck(cudaEventElapsedTime(&ms, start.handle, stop.handle), "read timing sample");
+        need(std::isfinite(ms) && ms > 0, "invalid timing sample");
+        return double(ms) * (1000.0 / LAUNCHES);
+    }
+};
+
 void json_dims(std::ostream& out, dim3 d) { out << '[' << d.x << ',' << d.y << ',' << d.z << ']'; }
 void json_trial(std::ostream& out, const Trial& t) {
     out << '{';
-    json_shape(out, t.fixture, t.input_digest, t.oracle);
+    json_shape(out, t.host.inputs, t.host.digest, t.host.oracle);
     out << ",\"repeats\":" << t.repeats << ",\"dispatch\":{";
     for (size_t arm = 0; arm < ARMS; ++arm) {
         const auto& g = t.graphs[arm];
@@ -277,33 +387,72 @@ void json_trial(std::ostream& out, const Trial& t) {
     out << "}}";
 }
 
-void publish(const cudaDeviceProp& dev, const char* reason, const std::array<std::unique_ptr<Trial>, SHAPES.size()>& trials) {
-    std::ostringstream out;
-    out.imbue(std::locale::classic());
-    out << std::boolalpha << '{';
+void json_parity(std::ostream& out, const cudaDeviceProp& dev, const char* reason, const Shapes& shapes) {
+    out << '{';
     json_prefix(out);
     out << ",\"parity\":" << !reason << ",\"reason\":";
     if (reason) out << '"' << reason << '"';
     else out << "null";
     out << ",\"device\":{\"major\":" << dev.major << ",\"minor\":" << dev.minor
         << ",\"sm_count\":" << dev.multiProcessorCount << "},\"shapes\":[";
-    for (size_t i = 0; i < trials.size() && trials[i]; ++i) {
+    for (size_t i = 0; i < shapes.size() && shapes[i]; ++i) {
         if (i) out << ',';
-        json_trial(out, *trials[i]);
+        json_trial(out, *shapes[i]->trials[0]);
     }
-    out << "]}\n";
+    out << "]}";
+}
+
+void json_timing(std::ostream& out, const Shapes& shapes, const Timing& timing) {
+    out << "{\"warmups\":" << WARMUPS << ",\"launches\":" << LAUNCHES << ",\"triplets\":" << TRIPLETS
+        << ",\"shapes\":[" << std::setprecision(std::numeric_limits<double>::max_digits10);
+    for (size_t s = 0; s < shapes.size(); ++s) {
+        const auto& shape = *shapes[s];
+        out << (s ? ",{" : "{") << "\"n\":" << shape.host.inputs.n << ",\"copies\":" << shape.copies
+            << ",\"weights_bytes\":" << shape.copies * shape.host.inputs.weight_bytes() << ",\"checks\":[";
+        for (size_t i = 1; i < shape.copies; ++i) {
+            if (i > 1) out << ',';
+            json_trial(out, *shape.trials[i]);
+        }
+        out << "],\"samples\":[";
+        for (size_t i = 0; i < timing.samples[s].size(); ++i) {
+            const auto& row = timing.samples[s][i];
+            out << (i ? ",[" : "[") << row.round << ",\"" << NAMES[row.control] << "\",\""
+                << NAMES[row.candidate] << "\"," << row.a1 << ',' << row.b << ',' << row.a2 << ']';
+        }
+        out << "]}";
+    }
+    out << "]}";
+}
+
+void publish(const cudaDeviceProp& dev, const char* reason, const Shapes& shapes, bool events,
+             const char* rotation_reason, const std::optional<Timing>& timing) {
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::boolalpha;
+    if (events) out << "{\"parity\":";
+    json_parity(out, dev, reason, shapes);
+    if (events) {
+        out << ",\"timing\":";
+        if (timing) json_timing(out, shapes, *timing);
+        else out << "null";
+        out << '}';
+    }
+    out << '\n';
     const auto payload = out.str();
-    ck(cudaDeviceSynchronize(), "synchronize parity results");
+    ck(cudaDeviceSynchronize(), "synchronize probe results");
     if (reason) std::fprintf(stderr, "scale probe: parity rejected: %s\n", reason);
+    if (rotation_reason) std::fprintf(stderr, "scale probe: rotation parity rejected: %s\n", rotation_reason);
     need(payload.size() <= (1u << 20) && std::fwrite(payload.data(), 1, payload.size(), stdout) == payload.size(),
-         "write parity evidence");
+         "write probe evidence");
     checkpoint('D');
 }
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        need(argc == 2 && std::string_view(argv[1]) == "--parity", "usage: deep256_scale_probe --parity");
+        const std::string_view mode = argc == 2 ? argv[1] : "";
+        const bool events = mode == "--events";
+        need(events || mode == "--parity", "usage: deep256_scale_probe --parity|--events");
         need(std::fegetround() == FE_TONEAREST, "round-to-nearest required");
         for (char** e = environ; *e; ++e) need(std::strncmp(*e, "STRATA_", 7) != 0, "unexpected Strata override");
         need(env_eq("CUDA_VISIBLE_DEVICES", "0") && env_eq("CUDA_DEVICE_ORDER", "PCI_BUS_ID") &&
@@ -320,25 +469,24 @@ int main(int argc, char** argv) {
         cudaDeviceProp dev{};
         ck(cudaGetDeviceProperties(&dev, 0), "read device properties");
         {
-            std::array<std::unique_ptr<Trial>, SHAPES.size()> trials;
+            std::optional<Stream> stream;
+            Shapes shapes;
             const char* reason = nullptr;
+            const char* rotation_reason = nullptr;
+            std::optional<Timing> timing;
             if (dev.major != 8 || dev.minor != 6 || dev.multiProcessorCount != int(SMS)) {
                 reason = "device-mismatch";
             } else if (k::native_q8_1_bytes(K, T) != X_BYTES || !k::native_q8_0_inplace_enabled()) {
                 reason = "stock-block-layout";
             } else {
-                for (size_t i = 0; i < SHAPES.size(); ++i) {
-                    trials[i] = std::make_unique<Trial>(SHAPES[i]);
-                    if (!trials[i]->capture_all()) { reason = "launch-graph"; break; }
-                }
-                if (!reason) {
-                    for (auto& trial : trials) {
-                        trial->verify();
-                        if (const char* rejected = trial->rejection()) { reason = rejected; break; }
-                    }
+                stream.emplace();
+                reason = check_primary(*stream, events, shapes);
+                if (events && !reason) {
+                    rotation_reason = check_rotation(*stream, shapes);
+                    if (!rotation_reason) timing.emplace(*stream, shapes);
                 }
             }
-            publish(dev, reason, trials);
+            publish(dev, reason, shapes, events, rotation_reason, timing);
         }
         ck(cudaDeviceReset(), "release sole CUDA context");
     } catch (const std::exception& e) {

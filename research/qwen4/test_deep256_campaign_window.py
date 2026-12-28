@@ -136,6 +136,16 @@ class Handoff(unittest.TestCase):
         self.mock(h, 'selected')
         self.mock(h, 'status')
 
+    def test_independent_ticket_rejects_replaced_stock_before_claim(self):
+        self.plan.update(predecessor=self.owner)
+        self.mock(window, 'operator')
+        self.mock(h.guard, 'locks', nullcontext())
+        self.mock(window, 'stock', dict(self.owner, invocation='replacement'))
+        with self.assertRaisesRegex(h.Blocked, 'changed between windows'):
+            self.window.execute(Mock())
+        self.window.ledger.reserve.assert_not_called()
+        self.assertFalse(self.window.work.exists())
+
     def test_generation_change_after_review_never_reserves_or_stops(self):
         self.plan.update(after_paging='a'*64, predecessor=self.owner)
         self.mock(window, 'operator')

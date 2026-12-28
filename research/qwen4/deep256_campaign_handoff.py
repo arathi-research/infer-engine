@@ -197,7 +197,7 @@ def _stock_release(evidence, owner, host):
         host.sample(row['memory'], gap=GAP if i > 1 else None)
 
 
-def _probe(evidence, spec, name, boot, host):
+def _probe(evidence, spec, name, boot, host, *, expected_log=b''):
     prefix = 'comparison/' + name + '/'
     binding = evidence.sealed(prefix + 'owner.json')
     owner, identity = _owner(binding['owner'], boot), binding['identity']
@@ -213,7 +213,8 @@ def _probe(evidence, spec, name, boot, host):
     require(properties['MemorySwapMax'] == '0' and command[:len(start)] == start and
             sorted(command[len(start):end]) == sorted('--property=' + k + '=' + v for k, v in properties.items()) and
             command[end:] == probe['argv'] and request['before']['gpu_free_mib'] >= 4096 and
-            request['before']['mem_available_bytes'] >= 9 << 30 and not evidence.read(prefix + 'device.log', 0o600),
+            request['before']['mem_available_bytes'] >= 9 << 30 and
+            evidence.read(prefix + 'device.log', 0o600) == expected_log,
             'unbound or unsuccessful stopped CUDA probe request')
     host.sample(request['before'])
     stages = ['R', 'initializing', 'G', 'running', 'D']

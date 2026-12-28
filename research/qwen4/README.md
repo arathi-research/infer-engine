@@ -156,11 +156,34 @@ join and the installed packed control. It runs only the portable host oracle,
 including full K2048, T6, N512 and N8192 shapes and poisoned buffers. To run
 the portable tests alone, use `python3 -B -m unittest test_deep256_scale_study`.
 
-The sealed comparison binary is parity-only. A later owner must independently
-admit a CUDA window, verify the build, authorize each handshake and check
-`device_proof(frame, manifest['result'])` on the single JSON line. Process
-success alone is not parity. Compare the complete producer **and** join in
-any later timing study; this build neither starts a listener nor times CUDA.
+The sealed #75 comparison binary is parity-only. A successful process exit
+is not sufficient; the owner checks the complete single-line device proof.
+
+### T6 whole-graph comparison · public 80
+
+`python3 -B deep256_campaign_scale.py build "$RUN80" "$RUN75"` links the
+event probe with the sealed split objects and installed packed control,
+without accessing the GPU. Use a fresh private destination. Check the
+linked identity against `deep256_scale_bench.sha256`. The original campaign
+is terminal: `DEEP256_CAMPAIGN_DIR` identifies read-only evidence, never a
+budget or a restart target.
+
+Only an authorized operator on the new boot may use `freeze "$RUN80"
+--build-sha256 "$BUILD_SHA" --owner-sha256 "$OWNER_SHA"` with the registered
+build and healthy stock generation. This creates **one** issue ticket.
+`execute "$RUN80" --plan-sha256 "$PLAN_SHA"` consumes the window; never
+resume an interruption. Only exact #75 device parity permits the second
+no-listener unit. It repeats parity on every allocation before timing the
+full stock graph and each producer **plus join**. The switch lease covers
+the return to the original profile. To rescore after a verified handback:
+
+```bash
+python3 -B deep256_campaign_scale.py replay "$RUN80" \
+  --journal-sha256 "$JOURNAL_SHA" --evidence-sha256 "$EVIDENCE_SHA"
+```
+
+`python3 -B -m unittest test_deep256_scale_events` exercises the portable
+protocol and decision boundaries only; it cannot establish device parity.
 
 ### Offline decision replay
 

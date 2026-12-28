@@ -366,7 +366,7 @@ class Window:
         with guard.locks(shared_switch=False):
             self.lane.check(idle=True)
             self.owner = stock(self.plan)
-            if 'after_paging' in self.plan:
+            if 'after_paging' in self.plan or 'predecessor' in self.plan:
                 need(self.owner == self.plan['predecessor'], 'stock generation changed between windows')
         self.host = safety.Host(h.pager, h.rt.boot_id)
         need(self.owner['boot'] == self.host.paging.base['boot'] == self.ledger.boot, 'boot changed')
