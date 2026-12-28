@@ -51,8 +51,7 @@ def disassembly(text):
     return selected
 
 
-def build(run):
-    owner = Build(run, TRACK, 61)
+def _compile(owner, probe):
     owner.reproduce()
     stage = owner.stage
     archive = owner.sm/'libstrata_quant.a'
@@ -63,7 +62,6 @@ def build(run):
          '-mavx2' in flags and '-mfma' in flags and not any('avx512' in x or 'avxvnni' in x for x in flags),
          'unapproved quant library or ISA')
     ar, dump = down._tool('ar'), down._tool('objdump')
-    probe = Path(__file__).resolve().with_name('deep256_single.cpp')
     for path in (ar, dump, probe, __file__, single.__file__, generic.__file__, avx.__file__):
         owner.bind(Path(path).resolve())
     stock = stage/'stock.o'
@@ -82,17 +80,28 @@ def build(run):
     files = [source, obj, stock, driver, exe, asm]
     for path in files:
         path.chmod(0o500 if path == exe else 0o400)
-    pack = run.parents[2]/'models/Qwen4-35B-A3B-UD-IQ4_XS/strata-q4_lite/trunk40.gguf'
+    return files, sites
+
+
+def _pack(owner):
+    pack = owner.stage.parents[3]/'models/Qwen4-35B-A3B-UD-IQ4_XS/strata-q4_lite/trunk40.gguf'
     layout = pack.parent/'pack-trunk40/native_experts.txt'
     text = layout.read_text()
     need(owner.bind(layout) == down.PINS['native_layout'] and avx.check_layout(text, pack.stat().st_size) == 40,
          'wrong Q4_K pack geometry')
+    return pack, [list(map(int, row.split()[5:])) for row in text.splitlines() if row and row[0] != '#']
+
+
+def build(run):
+    owner = Build(run, TRACK, 61)
+    files, sites = _compile(owner, Path(__file__).resolve().with_name('deep256_single.cpp'))
+    pack, layers = _pack(owner)
     stamp = avx.stamp(pack)
-    bases = list(map(int, next(row for row in text.splitlines() if row and row[0] != '#').split()[5:]))
+    bases = layers[0]
     ranges = avx.range_digests(pack, bases)
     need(avx.stamp(pack) == stamp, 'changing pack')
     owner.seal(files, pack=str(pack), ranges=ranges, bases=bases, pack_stamp=stamp, sites=sites)
-    return dict(build_sha256=down._digest(stage/'build.json'), sites=sites, binary=down._digest(exe))
+    return dict(build_sha256=down._digest(owner.stage/'build.json'), sites=sites, binary=down._digest(owner.stage/EXE))
 
 
 def validate(row, mode, core, llc):
@@ -141,8 +150,8 @@ def counters():
     return values
 
 
-def invoke(stage, manifest, mode, core, idle):
-    cmd = [*avx._sandbox(stage), stage/EXE, mode, manifest['pack'], str(manifest['bases'][2]), str(core)]
+def _invoke(stage, pack, argument, mode, core, idle):
+    cmd = [*avx._sandbox(stage), stage/EXE, mode, pack, argument, str(core)]
     env = dict(PATH='/usr/bin:/bin', LC_ALL='C', HOME=str(stage), TMPDIR=str(stage), CUDA_VISIBLE_DEVICES='')
     with subprocess.Popen(cmd, cwd=stage, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, start_new_session=True) as proc:
@@ -162,23 +171,28 @@ def invoke(stage, manifest, mode, core, idle):
     return down._json(raw)
 
 
-def experiment(run, digest):
+def _measure(run, digest, *, issue, track, inputs, check, decide):
+    """Run one non-resumable bracket under the same foreground and thermal guards."""
     import deep256_campaign_window as window
     import deep256_host as h
 
-    guard.private(run, h.D, 61)
-    stage = run/TRACK
+    guard.private(run, h.D, issue)
+    stage = run/track
     path = stage/'build.json'
     guard.owned(path, mode=0o400)
     need(down._digest(path) == digest and not os.environ.get('CUDA_VISIBLE_DEVICES'), 'unapproved CPU build')
     manifest = down._json(path.read_bytes())
-    need(manifest['track'] == TRACK and manifest['engine_sha256'] == down.PINS['helpfix'], 'wrong CPU experiment')
+    need(manifest['track'] == track and manifest['engine_sha256'] == down.PINS['helpfix'], 'wrong CPU experiment')
     pack = Path(manifest['pack'])
+
     def verify():
         down.verify_build(manifest)
-        need(avx.stamp(pack) == manifest['pack_stamp'] and avx.range_digests(pack, manifest['bases']) == manifest['ranges']
-             and avx.stamp(pack) == manifest['pack_stamp'], 'changed pack')
-    verify()
+        need(avx.stamp(pack) == manifest['pack_stamp'], 'changed pack')
+        argument = inputs(stage, pack, manifest)
+        need(avx.stamp(pack) == manifest['pack_stamp'], 'changing pack')
+        return argument
+
+    argument = verify()
     for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, lambda *_: h.cancelled.set())
     lane = guard.Lane(h.coord, run, h.MODEL)
@@ -212,27 +226,27 @@ def experiment(run, digest):
         with samples.open('xb') as journal:
             for mode, core in ORDER:
                 idle()
-                row = invoke(stage, manifest, mode, core, idle)
+                row = _invoke(stage, pack, argument, mode, core, idle)
                 journal.write((json.dumps(row, sort_keys=True)+'\n').encode())
                 journal.flush()
                 os.fsync(journal.fileno())
                 idle()
-                validate(row, mode, core, llc)
+                check(row, mode, core, llc, manifest)
                 rows.append(row)
             os.fchmod(journal.fileno(), 0o400)
         need(owner() == generation, 'serving generation changed')
         idle()
     window.operator()
     verify()
-    decision = dict(score(rows, llc), llc_bytes=llc, build_sha256=digest, samples_sha256=avx.digest(samples),
+    decision = dict(decide(rows, llc, manifest), llc_bytes=llc, build_sha256=digest, samples_sha256=avx.digest(samples),
                     generation_unchanged=True, throttling_and_paging_unchanged=True)
     write(stage/'decision.json', (json.dumps(decision, sort_keys=True)+'\n').encode())
     return decision
 
 
-def replay(run, digest):
-    guard.private(run, Path(os.environ['INFER_DATA_DIR'])/'qwen4-trial/optimization', 61)
-    stage = run/TRACK
+def _replay(run, digest, *, issue, track, decide):
+    guard.private(run, Path(os.environ['INFER_DATA_DIR'])/'qwen4-trial/optimization', issue)
+    stage = run/track
     manifest, samples, report = (stage/name for name in ('build.json', 'samples.jsonl', 'decision.json'))
     for path in (manifest, samples, report):
         guard.owned(path, mode=0o400)
@@ -240,10 +254,29 @@ def replay(run, digest):
     result = down._json(report.read_bytes())
     need(result['build_sha256'] == down._digest(manifest) and result['samples_sha256'] == down._digest(samples),
          'changed evidence')
-    down.verify_build(down._json(manifest.read_bytes()))
-    computed = score([down._json(line) for line in samples.read_bytes().splitlines()], result['llc_bytes'])
+    build = down._json(manifest.read_bytes())
+    need(build['track'] == track and build['engine_sha256'] == down.PINS['helpfix'], 'wrong CPU experiment')
+    down.verify_build(build)
+    computed = decide([down._json(line) for line in samples.read_bytes().splitlines()], result['llc_bytes'], build)
     need(down._exact(computed, {k: result[k] for k in computed}), 'decision replay mismatch')
     return result
+
+
+def _decide(rows, llc, manifest):
+    return score(rows, llc)
+
+
+def experiment(run, digest):
+    def inputs(stage, pack, manifest):
+        need(avx.range_digests(pack, manifest['bases']) == manifest['ranges'], 'changed pack ranges')
+        return str(manifest['bases'][2])
+
+    return _measure(run, digest, issue=61, track=TRACK, inputs=inputs, decide=_decide,
+                    check=lambda row, mode, core, llc, manifest: validate(row, mode, core, llc))
+
+
+def replay(run, digest):
+    return _replay(run, digest, issue=61, track=TRACK, decide=_decide)
 
 
 if __name__ == '__main__':
