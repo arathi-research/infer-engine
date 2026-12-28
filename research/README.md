@@ -30,5 +30,5 @@ Pass canonical paths to guarded commands: a symlink can fail identity checks.
 
 - Keep the implementation and focused tests here. Do not copy a running campaign or its caches into the checkout.
 - Freeze inputs, record the effective configuration and compare a candidate between two independent controls. Keep the hardware, prompts, token budgets and cache conditions fixed.
-- Summarize measured results and failures in the [research index](../docs/research/INDEX.md). Keep receipt locations, full logs, model answers and Nsight reports on the private data volume.
+- Summarize measured results and failures in the [research index](../docs/research/INDEX.md). Add one entry to the [epoch changelog](../docs/research/CHANGELOG.md) with the change, outcome, report and measured commit. Record stopped and negative experiments too. Keep receipt locations, full logs, model answers and Nsight reports on the private data volume.
 - A research win does not authorize a live change. Reviewed releases are handled by the separately managed deployment process, which is not included here.

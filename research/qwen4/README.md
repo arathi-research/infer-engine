@@ -198,6 +198,36 @@ packed weight bytes; neither measures actual DRAM traffic. Use
 `python3 -B -m unittest test_deep256_stream_study test_deep256_bandwidth`
 to check protocol and selection boundaries without accessing a GPU.
 
+### Private Qwen4 graph dispatch · public 89
+
+`python3 -B deep256_campaign_engine.py build "$RUN89"` uses the sealed
+public 87 object, not a new CUDA compilation. It first reproduces the
+installed executable, then builds the isolated graph wrapper twice. Only
+the pinned binary can be measured. It substitutes CTA256 on packed Q8
+T6/K2048 graphs at N512 and N8192. A launch sample is a witness, not a
+count of all kernels executed. The public executable never changes.
+
+With the reviewed revision, verified predecessor, green draft checks and
+an announced idle window, the operator can use `freeze "$RUN89"
+--build-sha256 "$BUILD_SHA" --owner-sha256 "$OWNER_SHA"` followed by
+`execute "$RUN89" --plan-sha256 "$PLAN_SHA"` with the same driver. There
+is one nonrenewable ticket. The 780-second limit includes 180 seconds for
+recovery. The router closes and the two polling collectors pause with a
+15-minute fallback. The host and worker guards stay active.
+
+Four fresh workers run stock, candidate, candidate, stock. Each runs the
+22 short writers and tool check, a cold retrieval near 240K, and six
+independent transfer repairs sharing that checkpoint. Compare verified
+short jobs/hour only with identical work and drafts. The long panel wall
+time includes cold retrieval; warm reply latency and native decode exclude
+it. A changed answer or lost solve disqualifies a speed claim.
+
+After release, `python3 -B deep256_campaign_engine.py replay "$RUN89"
+--journal-sha256 "$JOURNAL_SHA" --evidence-sha256 "$EVIDENCE_SHA"` checks
+the receipts and recomputes the decision without making a model request.
+Run `python3 -B -m unittest test_deep256_cta_engine test_deep256_cta_panel`
+for portable dispatch, deadline, control and scoring checks.
+
 ### Replaying completed T6 comparisons · public 84 and 87
 
 Use the published journal and evidence hashes for the corresponding run.

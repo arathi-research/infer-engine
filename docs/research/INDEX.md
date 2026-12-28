@@ -1,6 +1,6 @@
 # Qwen4 research results
 
-[Harnesses and tests](../../research/qwen4/README.md) · [Storage map](../../research/README.md) · [Qualified presets](../qualified/presets.md)
+[Epoch changelog](CHANGELOG.md) · [Harnesses and tests](../../research/qwen4/README.md) · [Storage map](../../research/README.md) · [Qualified presets](../qualified/presets.md)
 
 **Decision: keep `qwen4-256k` on the adaptive Dec 7 draft.** The combined CUDA changes improve long-context decode, but the adaptive build did not reproduce the original answers. The measurements below are experiments, not advertised picker speeds.
 
@@ -84,6 +84,7 @@
 | [Public 83 · Traffic-isolated native pool](epochs/public-83.md) | All 306 brackets completed. Fixed saved about 1.1% against the faster stock control; both alternatives failed the drift and width gates |
 | [Public 84 · Isolated RTX 3090 whole graphs](epochs/public-84.md) | Exact parity, 72 triplets. Alignment saved 10.46% over the original split at N512, but neither split won against stock at either width |
 | [Public 87 · Single-kernel Q8 projections and transfer bandwidth](epochs/public-87.md) | The 256-thread kernel matched stock bit for bit and cut time by 5.77% at rotating N512 and 13.93% at N8192. Advance to an isolated engine test, not deployment |
+| [Public 89 · CTA256 in the Qwen4 verifier](epochs/public-89.md) | Both widths ran at short and 240K+ contexts. CTA256 solved 14/22 twice versus stock 15/22 and 12/22. No matched draft workload or qualifying rate gain. Retain stock |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
