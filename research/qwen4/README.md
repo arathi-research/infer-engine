@@ -105,6 +105,17 @@ proof exercises both incomplete and multi-tile rows. The compiler study
 inspects the producer and deterministic join without launching either.
 Count both passes and the intermediate traffic in any later device study.
 
+### Native pool singleton comparison · public 73
+
+With devices hidden, run `python3 -B deep256_pool_study.py build "$RUN73"
+--capture "$RUN49"` to authenticate the writer cuts, seal the selected pack
+ranges and link the private CPU pool probe. Check the build digest and stop
+other local builds. On an idle host only, run `python3 -B deep256_pool_study.py
+measure "$RUN73" --sha256 "$BUILD_SHA"` once. Client activity, paging,
+throttling or a partial bracket invalidates the run. Never resume its samples.
+Use `python3 -B deep256_pool_study.py replay "$RUN73" --sha256 "$DECISION_SHA"`
+to rescore a completed receipt. Time per native pool call is not a token rate.
+
 ### Offline decision replay
 
 Run from this directory. No model, running worker, GPU, host configuration or

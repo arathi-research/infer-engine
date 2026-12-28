@@ -76,6 +76,7 @@
 | [Public 67 · Recent-use singleton dispatch](epochs/public-67.md) | P-core time per row fell 16.35% and 15.09% vs stock. Only 3/384 recent matches; pool testing needed before integration |
 | [Public 68 · Bounding T6 registers](epochs/public-68.md) | Five-block bound recovered the stock residency ceiling but introduced stack traffic in both kernels. Reject |
 | [Public 69 · Signed K16 with four subtrees](epochs/public-69.md) | 512 vs 32 producer warps at N=512. Host parity and spill-free compilation passed; both launches need device validation |
+| [Public 73 · Full native pool crossover](epochs/public-73.md) | Both alternatives matched stock on 5,380,096 outputs. Temperature guard stopped timing; no pool speed ranking |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 

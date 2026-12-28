@@ -51,7 +51,7 @@ def disassembly(text):
     return selected
 
 
-def _compile(owner, probe):
+def _compile(owner, probe, *, driver_flags=None, extra_link=()):
     owner.reproduce()
     stage = owner.stage
     archive = owner.sm/'libstrata_quant.a'
@@ -73,8 +73,8 @@ def _compile(owner, probe):
     source.write_text(single.make_source(original.read_text()))
     owner.compile([*flags[:-4], '-iquote', original.parent], source, obj)
     driver, exe, asm = stage/'probe.o', stage/EXE, stage/'linked.asm'
-    owner.compile([*flags[:-4], '-ffp-contract=off', '-fno-fast-math'], probe, driver)
-    owner.call([flags[0], '-o', exe, driver, obj, archive, '-pthread'])
+    owner.compile([*(driver_flags or flags[:-4]), '-ffp-contract=off', '-fno-fast-math'], probe, driver)
+    owner.call([flags[0], '-o', exe, driver, obj, *extra_link, archive, '-pthread'])
     owner.call([dump, '-drwC', '-Mintel', exe], output=asm)
     sites = disassembly(asm.read_text())
     files = [source, obj, stock, driver, exe, asm]
@@ -140,18 +140,20 @@ def score(rows, llc):
     return dict(comparisons=results, failures=failures, passed=not failures, deployment=False)
 
 
-def counters():
+def counters(cores=CORES):
     with Path('/proc/vmstat').open() as stream:
         values = {k: int(v) for k, v in map(str.split, stream) if k in ('pswpin', 'pswpout', 'oom_kill')}
     need(len(values) == 3, 'missing host paging counters')
-    for core in CORES:
+    for core in cores:
         for name in ('core_throttle_count', 'package_throttle_count'):
             values[f'{core}:{name}'] = int(Path(f'/sys/devices/system/cpu/cpu{core}/thermal_throttle', name).read_text())
     return values
 
 
 def _invoke(stage, pack, argument, mode, core, idle):
-    cmd = [*avx._sandbox(stage), stage/EXE, mode, pack, argument, str(core)]
+    cmd = [*avx._sandbox(stage), stage/EXE, mode, pack, argument]
+    if core is not None:  # The native pool chooses and verifies its own placement.
+        cmd.append(str(core))
     env = dict(PATH='/usr/bin:/bin', LC_ALL='C', HOME=str(stage), TMPDIR=str(stage), CUDA_VISIBLE_DEVICES='')
     with subprocess.Popen(cmd, cwd=stage, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, start_new_session=True) as proc:
@@ -167,11 +169,12 @@ def _invoke(stage, pack, argument, mode, core, idle):
                 proc.kill()  # bwrap --die-with-parent terminates its isolated PID namespace
             raise
     need(proc.returncode == 0, 'native probe failed: '+error.decode(errors='replace')[-512:])
-    need(raw.endswith(b'\n') and raw.count(b'\n') == 1 and len(raw) < 16384, 'bad probe framing')
+    limit = 65536 if core is None else 16384
+    need(raw.endswith(b'\n') and raw.count(b'\n') == 1 and len(raw) < limit, 'bad probe framing')
     return down._json(raw)
 
 
-def _measure(run, digest, *, issue, track, inputs, check, decide):
+def _measure(run, digest, *, issue, track, inputs, check, decide, order=ORDER):
     """Run one non-resumable bracket under the same foreground and thermal guards."""
     import deep256_campaign_window as window
     import deep256_host as h
@@ -198,6 +201,7 @@ def _measure(run, digest, *, issue, track, inputs, check, decide):
     lane = guard.Lane(h.coord, run, h.MODEL)
     allowed = os.sched_getaffinity(0)
     llc = avx.cache_size('/sys/devices/system/cpu', allowed)
+    monitored = allowed if any(core is None for _, core in order) else CORES
     need(set(CORES) <= allowed and 589824 < llc < avx.RANGE_LENGTHS[2], 'wrong core set or cache')
     cfg = h.control()
     packages = [p for p in Path('/sys/class/hwmon').glob('hwmon*/temp1_label')
@@ -213,7 +217,8 @@ def _measure(run, digest, *, issue, track, inputs, check, decide):
         lane.check(idle=True)
         need(guard.clock() < deadline and not h.cancelled.is_set() and avx.idle(), 'busy host, timeout or cancellation')
         need(0 < int((sensor/'temp1_input').read_text()) < limit, 'CPU outside package temperature limit')
-        need(counters() == initial and avx.stamp(pack) == manifest['pack_stamp'], 'paging, throttling or pack change')
+        need(counters(monitored) == initial and avx.stamp(pack) == manifest['pack_stamp'],
+             'paging, throttling or pack change')
         need(down._stat(stage/EXE) == manifest['outputs'][str(stage/EXE)]['stamp'], 'binary changed')
 
     rows = []
@@ -221,10 +226,10 @@ def _measure(run, digest, *, issue, track, inputs, check, decide):
     window.operator()
     with h.guard.locks(shared_switch=True):
         generation = owner()
-        deadline, initial = guard.clock()+90, counters()
+        deadline, initial = guard.clock()+90, counters(monitored)
         idle()
         with samples.open('xb') as journal:
-            for mode, core in ORDER:
+            for mode, core in order:
                 idle()
                 row = _invoke(stage, pack, argument, mode, core, idle)
                 journal.write((json.dumps(row, sort_keys=True)+'\n').encode())
