@@ -21,6 +21,17 @@ SIZES = dict(early=192, late=192, warm=96, rotating=96)
 PLAN = 'offsets.txt'
 
 
+def _visit(stream, receipt, observed, record):
+    windows, width = bounds._shape(receipt)
+    report = bounds._region(stream, windows, (1,), on_entry=record)
+    cpu = report['policies']['cpu_only']
+    groups = report['layer_windows']
+    need(observed == dict(groups=groups, jobs=sum(cpu['distinct'].values()),
+                          cpu_groups=groups-report['miss_histogram'].get('0', 0),
+                          cpu_jobs=cpu['distinct']['cpu'], cpu_rows=cpu['entries']['cpu'], rows=320*width)
+         and observed['rows'] == sum(cpu['entries'].values()), 'writer differs from native exposure')
+
+
 def _writer(stream, receipt, observed, bases):
     jobs = []
     reset = True
@@ -34,14 +45,7 @@ def _writer(stream, receipt, observed, bases):
             # treat jobs on opposite sides of such a gap as back-to-back.
             reset = rows != 1
 
-    windows, width = bounds._shape(receipt)
-    report = bounds._region(stream, windows, (1,), on_entry=record)
-    cpu = report['policies']['cpu_only']
-    groups = report['layer_windows']
-    need(observed == dict(groups=groups, jobs=sum(cpu['distinct'].values()),
-                          cpu_groups=groups-report['miss_histogram'].get('0', 0),
-                          cpu_jobs=cpu['distinct']['cpu'], cpu_rows=cpu['entries']['cpu'], rows=320*width)
-         and observed['rows'] == sum(cpu['entries'].values()), 'writer differs from native exposure')
+    _visit(stream, receipt, observed, record)
     return jobs
 
 
@@ -95,9 +99,8 @@ def _weights(pack, plan):
     return digest.hexdigest()
 
 
-def build(run, capture):
-    owner = Build(run, TRACK, 67)
-    guard.private(capture, run.parent, 49)
+def _capture(owner, capture):
+    guard.private(capture, owner.stage.parent.parent, 49)
     record = census.replay_campaign(capture, census.EVIDENCE, census.JOURNAL)
     need(record['kind'] == guard.TRACE and record['original_outcome'] == 'completed' and
          record['trace']['offloads'] == 0, 'not the released native CPU placement')
@@ -114,8 +117,14 @@ def build(run, capture):
     frozen = down._json((capture/'plan.json').read_bytes())
     need(guard.digest(frozen) == record['plan_sha256'] and
          frozen['inputs'][str(pack)]['stamp'] == [str(pack.resolve()), *stamp], 'different captured weights')
+    return pack, stamp, layers, routes, saved, record['trace']['requests']
+
+
+def build(run, capture):
+    owner = Build(run, TRACK, 67)
+    pack, stamp, layers, routes, saved, observed = _capture(owner, capture)
     with routes.open('rb') as stream:
-        raw, summary = schedule(stream, saved, record['trace']['requests'], [dn for _, _, dn in layers])
+        raw, summary = schedule(stream, saved, observed, [dn for _, _, dn in layers])
     plan = owner.stage/PLAN
     write(plan, raw)
     matrices = _weights(pack, plan)
