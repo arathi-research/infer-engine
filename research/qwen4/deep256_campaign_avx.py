@@ -408,6 +408,10 @@ def idle():
     # The CPU probe never removes public access or holds an exclusive switch
     # lease. A new user, non-idle slot or rising pressure cancels the probe.
     h.clients()
+    return quiet(h)
+
+
+def quiet(h):
     if not h.idle(h.request(8080, '/slots', h.live_key(), timeout=2)):
         return False
     for name, limit in [('cpu', 10.), ('memory', 1.)]:

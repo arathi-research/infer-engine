@@ -42,11 +42,17 @@ enum RecentPath { Miss, HotP, HotE };
 struct alignas(64) Counts {
     uint64_t stock = 0, fixed = 0;
     std::array<uint64_t, 3> recent{}, wide{};
+#ifdef DEEP256_PACED
+    std::array<uint64_t, 3> hot_age{};
+#endif
 };
 struct Local {
     const uint8_t* last = nullptr;
     const uint8_t* previous = nullptr;
     uint64_t generation = 0;
+#ifdef DEEP256_PACED
+    uint64_t last_call = 0, previous_call = 0;
+#endif
     Counts* counts = nullptr;
     bool p_core = false;
 };
@@ -59,6 +65,9 @@ struct alignas(64) Control {
     Arm arm = Stock;
     bool count = false;
     bool singleton_eligible = false;
+#ifdef DEEP256_PACED
+    uint64_t call = 0;
+#endif
 } control;
 
 bool target_format(const c::NativeFmt& f) {
@@ -94,6 +103,17 @@ extern "C" void wrapped_down_rows(const c::NativeFmt& f, const uint8_t* blob, co
         // A two-range history, not two distinct experts. A hot range still
         // advances it, including another range of the very same pool call.
         const bool hot = local.last == blob || local.previous == blob;
+#ifdef DEEP256_PACED
+        if (control.count) {
+            if (hot) {
+                const uint64_t seen = local.last == blob ? local.last_call : local.previous_call;
+                const size_t age = seen == control.call ? 0 : seen + 1 == control.call ? 1 : 2;
+                local.counts->hot_age[age] += r1 - r0;
+            }
+            local.previous_call = local.last_call;
+            local.last_call = control.call;
+        }
+#endif
         local.previous = local.last;
         local.last = blob;
         const auto path = !hot ? Miss : local.p_core ? HotP : HotE;
@@ -181,6 +201,9 @@ struct Slice {
     std::vector<Job> jobs;
     uint64_t tokens = 0, single_rows = 0, wide_rows = 0;
     std::array<uint64_t, 3> recent{};
+#ifdef DEEP256_PACED
+    std::array<uint64_t, 3> hot_age{};
+#endif
     Samples samples{};
 };
 struct Range { uint64_t source; size_t dest, bytes; };
@@ -322,12 +345,24 @@ struct Outputs {
     std::unique_ptr<JobOutputs[]> alternative = std::make_unique_for_overwrite<JobOutputs[]>(kMaxJobs);
 };
 
+#ifdef DEEP256_PACED
+void admit(c::ExpertPool& pool, Placement& p, const char* request) {
+    if (std::fputs(request, stdout) < 0 || std::fflush(stdout)) fail("paced request failed");
+    if (std::getchar() != 'W' || std::getchar() != '\n') fail("paced grant failed");
+    p.arrived.store(0, std::memory_order_relaxed);
+    pool.run_range(kParticipants, identify, &p);
+}
+#endif
+
 void check_slice(c::ExpertPool& pool, const c::NativeFmt& f, Slice& slice, Placement& p,
                  c::ExpertJobMulti* jobs, const Outputs& buf, bool warm_singleton) {
     std::array<c::ExpertJobMulti, kMaxJobs> candidate;
     p.counts.fill({});
     control.count = true;
     for (const auto& call : slice.calls) {
+#ifdef DEEP256_PACED
+        admit(pool, p, "Q\n");
+#endif
         if (call.reset) ++control.generation;
         auto* const stock = jobs + call.first;
         control.arm = Stock;
@@ -339,7 +374,13 @@ void check_slice(c::ExpertPool& pool, const c::NativeFmt& f, Slice& slice, Place
             set_outputs(candidate[j], buf.alternative[j]);
         }
         for (const Arm arm : {Fixed, Recent}) {
+#ifdef DEEP256_PACED
+            admit(pool, p, "Q\n");
+#endif
             control.arm = arm;
+#ifdef DEEP256_PACED
+            if (arm == Recent) ++control.call;
+#endif
             poison(buf.alternative.get(), call.size);
             pool.run_split_multi_native(f, candidate.data(), call.size);
             verify_rows(candidate.data(), call.size, buf.stock.get());
@@ -352,6 +393,9 @@ void check_slice(c::ExpertPool& pool, const c::NativeFmt& f, Slice& slice, Place
         total.fixed += each.fixed;
         for (size_t i = 0; i < total.wide.size(); ++i) total.wide[i] += each.wide[i];
         for (size_t i = 0; i < total.recent.size(); ++i) total.recent[i] += each.recent[i];
+#ifdef DEEP256_PACED
+        for (size_t i = 0; i < total.hot_age.size(); ++i) total.hot_age[i] += each.hot_age[i];
+#endif
     }
     if (total.stock != slice.single_rows || total.fixed != slice.single_rows ||
         total.recent[Miss] + total.recent[HotP] + total.recent[HotE] != slice.single_rows ||
@@ -360,12 +404,19 @@ void check_slice(c::ExpertPool& pool, const c::NativeFmt& f, Slice& slice, Place
         !std::all_of(total.wide.begin(), total.wide.end(), [&](uint64_t n) { return n == slice.wide_rows; }))
         fail("native down dispatch reconciliation failed");
     slice.recent = total.recent;
+#ifdef DEEP256_PACED
+    slice.hot_age = total.hot_age;
+#endif
 }
 
-void measure_slice(c::ExpertPool& pool, const c::NativeFmt& f, Slice& slice, c::ExpertJobMulti* jobs) {
+void measure_slice(c::ExpertPool& pool, const c::NativeFmt& f, Slice& slice, c::ExpertJobMulti* jobs,
+                   [[maybe_unused]] Placement& placement) {
     constexpr std::array<Arm, 5> order{Stock, Fixed, Recent, Fixed, Stock};
     for (auto& sample : slice.samples)
         for (size_t a = 0; a < order.size(); ++a) {
+#ifdef DEEP256_PACED
+            admit(pool, placement, "P\n");
+#endif
             control.arm = order[a];
             Clock::duration elapsed{};
             for (const auto& call : slice.calls) {
@@ -379,6 +430,11 @@ void measure_slice(c::ExpertPool& pool, const c::NativeFmt& f, Slice& slice, c::
             const auto ns = std::chrono::duration<double, std::nano>(elapsed).count() / slice.calls.size();
             if (!std::isfinite(ns) || ns <= 0) fail("invalid pool timing");
             sample[a] = ns;
+#ifdef DEEP256_PACED
+            if (a + 1 == order.size()) {
+                if (std::fputs("C\n", stdout) < 0 || std::fflush(stdout)) fail("paced cooldown failed");
+            }
+#endif
         }
 }
 
@@ -397,7 +453,11 @@ void emit(const Plan& plan, const Placement& p, bool timing) {
         else json << (s < 2 + kTokens ? "warm" : "rotating") << (s - 2) % kTokens + 1;
         json << "\":{\"calls\":" << slice.calls.size() << ",\"jobs\":" << slice.jobs.size()
              << ",\"tokens\":" << slice.tokens << ",\"fixed_rows\":" << slice.single_rows << ",\"wide_rows\":" << slice.wide_rows
-             << ",\"recent_rows\":[" << r[Miss] << ',' << r[HotP] << ',' << r[HotE] << "],\"samples\":[";
+             << ",\"recent_rows\":[" << r[Miss] << ',' << r[HotP] << ',' << r[HotE] << ']';
+#ifdef DEEP256_PACED
+        json << ",\"hot_age\":[" << slice.hot_age[0] << ',' << slice.hot_age[1] << ',' << slice.hot_age[2] << ']';
+#endif
+        json << ",\"samples\":[";
         if (timing)
             for (size_t i = 0; i < slice.samples.size(); ++i) {
                 const auto& v = slice.samples[i];
@@ -454,7 +514,7 @@ int main(int argc, char** argv) {
                     set_outputs(job, buffers.stock[j]);
                 }
             check_slice(pool, fmt, slice, placement, jobs.data(), buffers, &slice == &plan.slices[2]);
-            if (timing) measure_slice(pool, fmt, slice, jobs.data());
+            if (timing) measure_slice(pool, fmt, slice, jobs.data(), placement);
         }
     }
     emit(plan, placement, timing);

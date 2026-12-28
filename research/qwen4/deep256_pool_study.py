@@ -101,10 +101,12 @@ def _matrices(pack, plan):
     return digest.hexdigest()
 
 
-def build(run, capture):
-    owner = Build(run, TRACK, 73)
+def build(run, capture, *, issue=73, track=TRACK, paced_source=None):
+    owner = Build(run, track, issue)
     stage = owner.stage
     owner.bind(Path(__file__).resolve())
+    if paced_source is not None:
+        owner.bind(paced_source)
     pack, stamp, layers, routes, panel, observed = reuse._capture(owner, capture)
     with routes.open('rb') as stream:
         raw, summary = schedule(stream, panel, observed, layers)
@@ -120,7 +122,8 @@ def build(run, capture):
          '-DSTRATA_OWN_CPU_QUANT=1' in flags and '-DSTRATA_VERIFY_MAX_T=8' in flags and '-mavx2' in flags,
          'unapproved pool or geometry')
     files, sites = single._compile(owner, Path(__file__).with_name('deep256_pool.cpp').resolve(),
-                                   driver_flags=flags[:-4], extra_link=('-Wl,--wrap='+DOWN, cpu))
+                                   driver_flags=flags[:-4] + (['-DDEEP256_PACED=1'] if paced_source else []),
+                                   extra_link=('-Wl,--wrap='+DOWN, cpu))
     need(avx.stamp(pack) == stamp, 'changing pool weights')
     owner.seal([*files, plan], pack=str(pack), pack_stamp=stamp, sites=sites, summary=summary,
                matrices_sha256=digest, capture_sha256=reuse.census.EVIDENCE)
@@ -136,7 +139,7 @@ def _inputs(stage, pack, manifest):
     return plan
 
 
-def validate(row, mode, core, llc, manifest):
+def validate(row, mode, core, llc, manifest, *, paced=False):
     need((mode, core) in ORDER and avx.LAYOUT_BYTES < llc < 32*avx.LAYOUT_BYTES, 'wrong pool cache or phase')
     placement = row['placement']
     cases = row['cases']
@@ -147,9 +150,15 @@ def validate(row, mode, core, llc, manifest):
         frame, expected = cases[key], manifest['summary']['cases'][key]
         recent, samples = frame['recent_rows'], frame['samples']
         singletons = expected['singletons']*2048
+        extra = {}
+        if paced:
+            age = frame['hot_age']
+            need(type(age) is list and len(age) == 3 and all(type(n) is int and n >= 0 for n in age)
+                 and sum(age) == sum(recent[1:]), 'invalid worker-local hot-range ages')
+            extra['hot_age'] = age
         need(expected['calls'] == calls and down._exact(frame, dict(calls=calls, jobs=expected['jobs'],
              tokens=expected['tokens'], fixed_rows=singletons, wide_rows=expected['tokens']*2048-singletons,
-             recent_rows=recent, samples=samples)), 'pool call or dispatch mismatch')
+             recent_rows=recent, samples=samples, **extra)), 'pool call or dispatch mismatch')
         need(type(recent) is list and len(recent) == 3 and all(type(n) is int and n >= 0 for n in recent) and
              sum(recent) == singletons and (not singletons or recent[0] > 0) and
              (key != 'warm1' or recent[0] < singletons), 'wrong worker-local selection')
@@ -158,10 +167,10 @@ def validate(row, mode, core, llc, manifest):
                  for t in samples), 'invalid or partial S/F/R/F/S bracket')
 
 
-def score(rows, llc, manifest):
+def score(rows, llc, manifest, *, paced=False):
     need(len(rows) == len(ORDER), 'missing pool parity or timing frame')
     for row, (mode, core) in zip(rows, ORDER, strict=True):
-        validate(row, mode, core, llc, manifest)
+        validate(row, mode, core, llc, manifest, paced=paced)
     need(rows[0]['placement'] == rows[1]['placement'], 'pool placement drift')
     failures = {k: [] for k in ('fixed', 'recent', 'recent_vs_fixed')}
     comparisons = {}

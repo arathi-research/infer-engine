@@ -61,6 +61,7 @@ jobs:
           test_deep256_bounds_study
           test_deep256_split_study
           test_deep256_pool_study
+          test_deep256_paced_study
           test_deep256_copy_study
           test_deep256_scale_study
           test_deep256_static_residency test_deep256_residency_replay test_deep256_profile_screen
