@@ -9,6 +9,7 @@
 namespace infer {
 
 struct BoundarySink;
+class HeadObserver;
 
 class Runtime {
 public:
@@ -18,7 +19,7 @@ public:
     Runtime& operator=(const Runtime&) = delete;
 
     Completion generate(std::span<const std::int32_t> prompt, int max_tokens,
-                        BoundarySink* trace = nullptr);
+                        BoundarySink* trace = nullptr, HeadObserver* numerical = nullptr);
 
 private:
     struct Impl;

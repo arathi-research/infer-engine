@@ -22,7 +22,7 @@ make -C engine OUT="$OUT" STRATA_SRC="$STRATA_SRC" \
   STRATA_BUILD="$STRATA_BUILD" CUDA_ROOT="$CUDA_ROOT"
 ```
 
-Use the same host compiler for both builds. If dependency headers are outside the standard include paths, pass `CPPFLAGS="-I/path/to/deps/usr/include"` to Make. The default output directory is `engine/build/`; use a separate `OUT` for each build configuration. The build writes `infer-engine` and `infer-engine.map`. Add `compdb` to the same Make invocation to export `compile_commands.json` instead of building, then point clangd at `--compile-commands-dir="$OUT"`. `make -C engine test` exercises the generation boundaries on the CPU without Strata, CUDA or model files.
+Use the same host compiler for both builds. If dependency headers are outside the standard include paths, pass `CPPFLAGS="-I/path/to/deps/usr/include"` to Make. The default output directory is `engine/build/`; use a separate `OUT` for each build configuration. The build writes `infer-engine` and `infer-engine.map`. Add `compdb` to the same Make invocation to export `compile_commands.json` instead of building, then point clangd at `--compile-commands-dir="$OUT"`. `make -C engine test` runs CPU checks with C++20 and Python 3, without Strata, CUDA or model files.
 
 Bring the matching prepared `q4_lite` pack directory (including its tokenizer and expert profile), native `trunk40.gguf`, and the source GGUF shard containing the PLE tensors. These files are not included. Supply all three paths for inference:
 
@@ -33,7 +33,9 @@ Bring the matching prepared `q4_lite` pack directory (including its tokenizer an
 
 Omit `--prompt` to read stdin; use `--json` for token IDs and stop metadata. `--tokenize` only needs the pack and does not initialize CUDA. See `--help` for the other options.
 
-The engine is text-only, greedy and single-session, with up to 262,144 tokens of context and no MTP or draft decoding. `--requests-file` runs independent prompts sequentially, not as one conversation. `--expert-slots 0` puts experts on the CPU but still requires the GPU for the rest of the model. This is not a serving preset, and it makes no throughput or long-context quality claim.
+The engine is text-only, greedy and single-session, with up to 262,144 tokens of context and no MTP or draft decoding. `--expert-slots 0` puts experts on the CPU but still requires the GPU for the rest of the model. This is not a serving preset, and it makes no throughput or long-context quality claim.
+
+`--requests-file` takes a nonempty JSON array of independent requests, each with just `prompt` and a positive integer `max_tokens`. It returns one JSON line per request. Boundary capture is off by default. See [single-session diagnostics](research/qwen4/README.md#single-session-diagnostics) for guarded capture, the optional builds and host-only tests.
 
 ## Use the separately managed server
 

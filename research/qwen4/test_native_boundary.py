@@ -271,6 +271,14 @@ class BoundaryTest(unittest.TestCase):
         candidate = self.validate(records)
         self.assertEqual(boundary.compare_equal_history(control, candidate),
                          {'request': 0, 'position': 3, 'field': 'routes'})
+        records[2]['picks'][3] = 55
+        candidate = self.validate(records)
+        self.assertEqual(boundary.compare_equal_history(control, candidate),
+                         {'request': 0, 'position': 3, 'field': 'routes'})
+        records[2]['picks'][2] = 56
+        candidate = self.validate(records)
+        self.assertEqual(boundary.compare_equal_history(control, candidate),
+                         {'request': 0, 'position': 2, 'field': 'picks'})
         self.assertEqual(boundary.compare_equal_history(control, []),
                          {'request': 0, 'position': 0, 'field': 'requests'})
         records = copy.deepcopy(self.records)

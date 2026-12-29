@@ -215,11 +215,12 @@ def compare_equal_history(control, candidate):
                 if a[field] != b[field]:
                     return {'request': request, 'position': position, 'field': field}
             for offset in range(a['width']):
-                for field in ('inputs', 'picks'):
-                    if a[field][offset] != b[field][offset]:
-                        return {'request': request, 'position': position + offset, 'field': field}
+                if a['inputs'][offset] != b['inputs'][offset]:
+                    return {'request': request, 'position': position + offset, 'field': 'inputs'}
                 for layer in range(40):
                     start = (layer * a['width'] + offset) * 32
                     if a['routes'][start:start + 32] != b['routes'][start:start + 32]:
                         return {'request': request, 'position': position + offset, 'field': 'routes'}
+                if a['picks'][offset] != b['picks'][offset]:
+                    return {'request': request, 'position': position + offset, 'field': 'picks'}
     return None

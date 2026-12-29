@@ -6,6 +6,124 @@ The single-session target is `qwen4-256k` on the serving host. Start with the [r
 
 The evaluation fixtures included here are public benchmark material, not unseen or private tests for future evaluations. “Held-out” and “hidden” describe their separation from model feedback during the historical runs; they do not imply present-day secrecy.
 
+## Single-session diagnostics
+
+The [standalone engine](../../README.md#build-and-run-the-standalone-engine)
+loads one model and resets its own session before each request in a batch.
+Requests do not share a conversation. This does **not** reset a serving
+session, change the picker or reserve a GPU. The checks below run on the
+host without inference.
+
+### What the engine commits
+
+The greedy verifier consumes up to eight prompt tokens per window, then
+one token per decode step. A prediction is not yet a committed input.
+The trace records each window's inputs, predictions and queued commit;
+only the request's final **fence** confirms that the commits completed.
+
+For a prompt of `P` tokens and `V` visible output tokens:
+
+- **Stop:** `P + V` inputs are committed. The predicted stop token is
+  reported as `stop_id`, not included in the visible output or fed back.
+  Nothing is pending.
+- **Length or context limit:** `P + V − 1` inputs are committed. The last
+  visible token is **pending**: it has been returned but not consumed.
+  With a one-token cap only the prompt is committed. A tie between the
+  output cap and context limit is reported as `length`.
+
+A continuation would have to consume the pending token exactly once at
+the committed position. The trace is not a checkpoint or a resume API.
+
+### Private boundary capture
+
+`infer-engine` writes no trace by default. `--boundary-file PATH` and
+`--boundary-id HEX` are a pair, accepted only for `--guarded` inference
+with `--requests-file`, never with `--tokenize`. Each request needs a
+nonempty prompt that leaves room in context and its own `max_tokens`;
+batch mode rejects `--raw` and a global `--max-tokens`. The whole batch
+is checked before the first grant. **There are no standalone grants.**
+Only an authorized external controller can manage the guarded exchange.
+Neither flags nor a binding ID confer permission.
+
+`HEX` is the 64 lowercase hexadecimal digits of the SHA-256 binding from
+[native_boundary.py](native_boundary.py). It binds the expected model,
+source, executable, policy, context, expert placement and ordered tokenized
+requests. The controller must independently authenticate the plan and
+the complete output and evidence files. Keep them private: even fingerprints
+and token IDs can identify content.
+
+Use new filenames in an existing private directory without symlink
+components. Files are created exclusively, owner-only, after both startup
+grants. Capture leaves the ordinary JSON result rows unchanged.
+
+- **Boundary v1:** `PATH` is a bounded JSON Lines trace (32 MiB total,
+  16 KiB per line) with request generations, windows, fences and a final
+  close record. It requires the actual eight ordered expert choices and
+  CPU/GPU assignments per input at each of 40 layers. Full residency
+  (`--expert-slots 10240`) is rejected for capture: the zero-doorbell
+  path can skip every dispatch callback. An all-hit layer is valid if
+  observed; missing routes are never inferred from the placement map.
+- **Optional diagnostic binaries:** `infer-diagnostic` observes the
+  ordinary runtime. `infer-reference` drives the same low-level verifier
+  independently, not through that runtime. Inference in either requires
+  guarded boundary capture, 262,144 context, 4,096 expert slots and 13
+  workers. Both reject inherited `STRATA_*` overrides and disable the
+  bitplane head. Neither uses draft decoding or forces a continuation.
+- **Head v1:** both diagnostic binaries also create `PATH.head` (`NHD1`)
+  with the same binding. Before commit they check each greedy pick against
+  the full finite row of 248,320 logits and fingerprint its little-endian
+  FP32 bytes with SHA-256. Only the materialized, unsplit, single-device
+  native Q6_K output head is supported. The batch budget is 8,192 rows,
+  conservatively counting prompt tokens plus requested output caps.
+  A head record is not proof of commit.
+
+A failed verifier, callback, commit, wait or capture invalidates the run.
+Do not reuse the failed session. Both diagnostic files must close
+successfully before the final guard
+exchange. Reject partial files, missing fences, mismatched bindings or
+failed exits, even if a reply was printed. Compare output, trace and head
+together only up to the first divergence on identical input history.
+Matching text alone can hide a numerical difference. These observations
+do not establish GPU performance, kernel identity or long-context quality.
+
+### Build and check on the host
+
+Run from the repository root. The first target needs C++20 and Python 3,
+not Strata, CUDA, a pack or OpenSSL. It covers both generation paths,
+routing and the C++ trace writer with its Python reader. `test-head` is
+also CPU-only. It and the optional `diagnostics` build need OpenSSL
+development headers and `libcrypto` for the logit fingerprints; the
+ordinary engine does not.
+
+```bash
+make -C engine test
+make -C engine test-head
+```
+
+For the linked executables use the [root build prerequisites](../../README.md#build-and-run-the-standalone-engine)
+and absolute paths. The input preflight needs Python 3.11 or newer.
+`PACK` is the matching prepared pack. Keep devices hidden and pass the
+Strata paths to Make, not as exported `STRATA_*` overrides to the binaries.
+
+```bash
+export CUDA_VISIBLE_DEVICES=''
+make -C engine all diagnostics OUT="$OUT" STRATA_SRC="$STRATA_SRC" \
+  STRATA_BUILD="$STRATA_BUILD" CUDA_ROOT="$CUDA_ROOT"
+python3 -B engine/test_diagnostic_cli.py \
+  "$OUT/infer-diagnostic" "$OUT/infer-reference" "$PACK" "$OUT/infer-engine"
+python3 -B research/qwen4/test_native_inputs_host.py \
+  "$OUT" "$PACK" "$STRATA_SRC" "$PACK/expert-profile-40x256.bin"
+python3 -B research/qwen4/test_native_comparison_host.py \
+  "$PACK" "$STRATA_SRC" "$PACK/expert-profile-40x256.bin"
+```
+
+The CLI check rejects invalid options and denies the first grant. The
+input preflight checks both diagnostic executables' `--tokenize` output
+against the reference for five requests using the complete expert profile.
+Without optional trailing `SOURCE_SHA MODEL_SHA` arguments it uses synthetic
+source and model identities. The comparison test exercises offline replay
+and the coding sandbox with fixture evidence, not a model response.
+
 ## Offline checks
 
 From the engine checkout on the serving host, set `INFER_DATA_DIR` to the canonical shared data root described in the [storage map](../README.md), with the installed runtime, tokenizer and sealed deployment helpers available:

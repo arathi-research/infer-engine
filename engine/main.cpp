@@ -1,6 +1,13 @@
 #include "boundary.hpp"
 #include "config.hpp"
+#ifdef INFER_DIAGNOSTIC
+#include "head.hpp"
+#endif
+#ifdef INFER_REFERENCE
+#include "reference.hpp"
+#else
 #include "runtime.hpp"
+#endif
 #include "tokenizer.hpp"
 
 #include <cuda_runtime_api.h>
@@ -10,6 +17,7 @@
 #include <charconv>
 #include <climits>
 #include <cctype>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -31,6 +39,18 @@
 
 namespace {
 using Json = std::unique_ptr<json_object, decltype(&json_object_put)>;
+
+#ifdef INFER_REFERENCE
+using Session = infer::Reference;
+constexpr auto program = "infer-reference";
+#else
+using Session = infer::Runtime;
+#ifdef INFER_DIAGNOSTIC
+constexpr auto program = "infer-diagnostic";
+#else
+constexpr auto program = "infer-engine";
+#endif
+#endif
 
 struct Options {
     infer::Config config;
@@ -75,7 +95,13 @@ Options parse(int argc, char** argv) {
         if (!o.seen.insert(key).second) fail("duplicate option: " + key);
         if (key == "--help") {
             if (argc != 2) fail("--help cannot be combined with other options");
+#ifdef INFER_DIAGNOSTIC
+            std::cout << "Usage: " << program << " --pack PATH --tokenize [--raw] [--prompt TEXT | --prompt-file PATH | --requests-file PATH]\n"
+                      << "       " << program << " --pack PATH --native PATH --ple-gguf PATH --guarded --requests-file PATH --boundary-file PATH --boundary-id HEX\n"
+                      << "Inference writes PATH and PATH.head for --boundary-file PATH. Requires context 262144, 4096 expert slots and 13 workers.\n";
+#else
             std::cout << "Usage: infer-engine --pack PATH [--native PATH --ple-gguf PATH] [--context N] [--max-tokens N] [--workers N] [--expert-slots N] [--raw] [--prompt TEXT | --prompt-file PATH | --requests-file PATH] [--json] [--tokenize] [--guarded [--boundary-file PATH --boundary-id HEX]]\n";
+#endif
             return o;
         }
         if (key == "--raw") o.raw = true;
@@ -113,8 +139,19 @@ Options parse(int argc, char** argv) {
             fail("boundary capture requires --guarded, --boundary-file and --boundary-id");
         if (o.boundary_id.size() != 64 || o.boundary_id.find_first_not_of("0123456789abcdef") != std::string::npos)
             fail("--boundary-id must be 64 lowercase hexadecimal digits");
+        if (o.config.expert_slots == 40 * 256)
+            fail("boundary capture does not support full expert residency");
         check_boundary_path(o.boundary_file);
     }
+#ifdef INFER_DIAGNOSTIC
+    if (!o.tokenize) {
+        if (!o.guarded || o.boundary_file.empty())
+            fail("diagnostics require --guarded, --requests-file, --boundary-file and --boundary-id");
+        if (o.config.context != 262144 || o.config.expert_slots != 4096 || o.config.workers != 13)
+            fail("diagnostics require context 262144, 4096 expert slots and 13 workers");
+        check_boundary_path(o.boundary_file + ".head");
+    }
+#endif
     if (o.config.pack.empty() || !std::filesystem::is_directory(o.config.pack)) fail("pack must be an existing directory");
     if (o.tokenize) {
         if (o.seen.count("--native") || o.seen.count("--ple-gguf")) fail("tokenize does not accept model paths");
@@ -210,6 +247,12 @@ void print_json(const std::vector<std::int32_t>& ids, const std::string& text,
 int run(int argc, char** argv) {
     Options o = parse(argc, argv);
     if (o.seen.count("--help")) return 0;
+#ifdef INFER_DIAGNOSTIC
+    for (char** entry = environ; *entry; ++entry)
+        if (std::string_view(*entry).starts_with("STRATA_"))
+            fail("diagnostics disallow STRATA_ environment overrides");
+    if (::setenv("STRATA_VHEAD_BITPLANE", "0", 1) != 0) fail("cannot pin full-logit projection");
+#endif
     Json batch(nullptr, json_object_put);
     std::string single;
     if (o.seen.count("--requests-file")) batch = requests(o.requests_file, o.tokenize);
@@ -240,9 +283,17 @@ int run(int argc, char** argv) {
     }
     // Validate every request before acquiring a GPU or loading model weights. Do not retain batch token vectors.
     std::vector<std::int32_t> single_ids;
+#ifdef INFER_DIAGNOSTIC
+    size_t remaining_rows = 8192;
+#endif
     for (size_t i = 0; i < count; ++i) {
         auto ids = tokenizer.encode(prompt_at(i), o.raw);
         if (ids.empty() || ids.size() >= static_cast<size_t>(o.config.context)) fail("prompt does not fit context");
+#ifdef INFER_DIAGNOSTIC
+        const size_t rows = ids.size() + request_limit(json_object_array_get_idx(batch.get(), i));
+        if (rows > remaining_rows) fail("diagnostic batch exceeds head capture limit");
+        remaining_rows -= rows;
+#endif
         if (!batch) single_ids = std::move(ids);
     }
     if (o.guarded) grant('R');
@@ -252,17 +303,26 @@ int run(int argc, char** argv) {
     {
         std::optional<infer::BoundaryFile> boundary;
         if (!o.boundary_file.empty()) boundary.emplace(o.boundary_file, o.boundary_id);
-        infer::Runtime runtime(o.config);
+#ifdef INFER_DIAGNOSTIC
+        infer::HeadFile head(o.boundary_file + ".head", o.boundary_id);
+        auto* numerical = &head;
+#else
+        infer::HeadObserver* numerical = nullptr;
+#endif
+        Session runtime(o.config);
         for (size_t i = 0; i < count; ++i) {
             auto ids = batch ? tokenizer.encode(prompt_at(i), o.raw) : std::move(single_ids);
             int limit = batch ? request_limit(json_object_array_get_idx(batch.get(), i)) : o.max_tokens;
-            auto completion = runtime.generate(ids, limit, boundary ? &*boundary : nullptr);
+            auto completion = runtime.generate(ids, limit, boundary ? &*boundary : nullptr, numerical);
             std::string text = tokenizer.decode(completion.ids);
             if (o.json || batch) print_json(completion.ids, text, &completion, ids.size());
             else { std::cout << text; if (!std::cout) fail("stdout write failed"); }
         }
         std::cout.flush();
         if (!std::cout) fail("stdout flush failed");
+#ifdef INFER_DIAGNOSTIC
+        head.close();
+#endif
         if (boundary) boundary->close();
         if (o.guarded) grant('D');
     }
@@ -272,5 +332,5 @@ int run(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     try { return run(argc, argv); }
-    catch (const std::exception& e) { std::cerr << "infer-engine: " << e.what() << '\n'; return 1; }
+    catch (const std::exception& e) { std::cerr << program << ": " << e.what() << '\n'; return 1; }
 }

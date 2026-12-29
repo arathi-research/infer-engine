@@ -3,19 +3,27 @@ OUT ?= build
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
 
-ifneq ($(filter all compdb,$(or $(MAKECMDGOALS),all)),)
+ifneq ($(filter all diagnostics compdb,$(or $(MAKECMDGOALS),all)),)
 $(foreach var,STRATA_SRC STRATA_BUILD CUDA_ROOT,$(if $($(var)),,$(error Set $(var) to build the native engine; see README.md)))
 endif
 
 out := $(abspath $(OUT))
 makefile := $(lastword $(MAKEFILE_LIST))
-units := main runtime model ple experts tokenizer boundary
-objects := $(addprefix $(out)/,$(addsuffix .o,$(units)))
+common_units := model ple experts tokenizer boundary
+units := main runtime $(common_units)
+diagnostic_units := reference head head_capture
+objects = $(addprefix $(out)/,$(addsuffix .o,$(1)))
 binary := $(out)/infer-engine
-map := $(binary).map
-cpu_tests := test_generation test_routes test_boundary test_boundary_bridge
+diagnostic := $(out)/infer-diagnostic
+reference := $(out)/infer-reference
+regular_objects := $(call objects,$(units))
+observed_objects := $(call objects,$(common_units) head head_capture)
+diagnostic_objects := $(call objects,main-diagnostic runtime) $(observed_objects)
+reference_objects := $(call objects,main-reference reference) $(observed_objects)
+main_variants := $(call objects,main-diagnostic main-reference)
+cpu_tests := test_generation test_reference test_routes test_boundary test_boundary_bridge
 cpu_binaries := $(addprefix $(out)/,$(cpu_tests))
-cpu_objects := $(addprefix $(out)/cpu/,$(addsuffix .o,$(cpu_tests) boundary))
+cpu_objects := $(addprefix $(out)/cpu/,$(addsuffix .o,$(cpu_tests) boundary test_head head))
 
 cuda_target := $(CUDA_ROOT)/targets/x86_64-linux
 cuda_lib := $(CUDA_ROOT)/lib64
@@ -37,20 +45,35 @@ cuda_shared := $(addprefix $(cuda_lib)/,libcudart.so libcublas.so libcublasLt.so
 cuda_static := $(addprefix $(cuda_lib)/,libculibos.a libcudadevrt.a)
 cuda_driver := $(cuda_target)/lib/stubs/libcuda.so
 
-compile = $(CXX) $(CPPFLAGS) $(strata_cppflags) $(CXXFLAGS) $(native_cxxflags) \
+variant_flags = $(if $(filter $(main_variants),$(1)),-DINFER_DIAGNOSTIC) \
+	$(if $(filter $(out)/main-reference.o,$(1)),-DINFER_REFERENCE)
+compile = $(CXX) $(CPPFLAGS) $(strata_cppflags) $(call variant_flags,$(1)) $(CXXFLAGS) $(native_cxxflags) \
 	-MMD -MP -MF '$(1:.o=.d)' -c '$(2)' -o '$(1)'
 
-.PHONY: all test compdb check-geometry
-all: $(binary) $(map)
+.PHONY: all diagnostics test test-head compdb check-geometry
+all: $(binary) $(binary).map
+diagnostics: $(diagnostic) $(diagnostic).map $(reference) $(reference).map
 
-$(binary) $(map) &: $(objects) $(strata_libs) $(cuda_shared) $(cuda_static) $(cuda_driver) $(makefile)
-	$(CXX) $(CXXFLAGS) -O3 -DNDEBUG $(LDFLAGS) -o '$(binary)' -Wl,-Map,'$(map)' \
-		-Wl,-rpath,'$(cuda_lib)' $(objects) \
-		-Wl,--start-group $(strata_libs) -Wl,--end-group \
-		$(cuda_shared) $(cuda_static) '$(cuda_driver)' \
-		-l:libjson-c.so.5 -l:libpcre2-8.so.0 -ldl -lrt -pthread $(LDLIBS)
+link_deps := $(strata_libs) $(cuda_shared) $(cuda_static) $(cuda_driver) $(makefile)
+link = $(CXX) $(CXXFLAGS) -O3 -DNDEBUG $(LDFLAGS) -o '$(1)' -Wl,-Map,'$(1).map' \
+	-Wl,-rpath,'$(cuda_lib)' $(2) \
+	-Wl,--start-group $(strata_libs) -Wl,--end-group \
+	$(cuda_shared) $(cuda_static) '$(cuda_driver)' \
+	-l:libjson-c.so.5 -l:libpcre2-8.so.0 -ldl -lrt -pthread $(3) $(LDLIBS)
 
-$(objects): $(out)/%.o: $(CURDIR)/%.cpp $(makefile) $(geometry_header) | $(out) check-geometry
+$(binary) $(binary).map &: $(regular_objects) $(link_deps)
+	$(call link,$(binary),$(regular_objects))
+
+$(diagnostic) $(diagnostic).map &: $(diagnostic_objects) $(link_deps)
+	$(call link,$(diagnostic),$(diagnostic_objects),-lcrypto)
+
+$(reference) $(reference).map &: $(reference_objects) $(link_deps)
+	$(call link,$(reference),$(reference_objects),-lcrypto)
+
+$(main_variants): $(CURDIR)/main.cpp $(makefile) $(geometry_header) | $(out) check-geometry
+	$(call compile,$@,$<)
+
+$(call objects,$(units) $(diagnostic_units)): $(out)/%.o: $(CURDIR)/%.cpp $(makefile) $(geometry_header) | $(out) check-geometry
 	$(call compile,$@,$<)
 
 check-geometry: $(geometry_header)
@@ -61,9 +84,16 @@ $(out) $(out)/cpu:
 
 test: $(cpu_binaries)
 	'$(out)/test_generation'
+	'$(out)/test_reference'
 	'$(out)/test_routes'
 	'$(out)/test_boundary'
 	python3 -B '$(CURDIR)/../research/qwen4/test_native_bridge.py' '$(out)/test_boundary_bridge'
+
+test-head: $(out)/test_head
+	'$(out)/test_head'
+
+$(out)/test_head: $(out)/cpu/test_head.o $(out)/cpu/head.o
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ -o '$@' -lcrypto $(LDLIBS)
 
 $(cpu_binaries): $(out)/%: $(out)/cpu/%.o
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ -o '$@' $(LDLIBS)
@@ -75,9 +105,13 @@ $(cpu_objects): $(out)/cpu/%.o: $(CURDIR)/%.cpp $(makefile) | $(out)/cpu
 		-c '$<' -o '$@'
 
 # Export the production compile recipe as argv arrays, without compiling.
+db_units := $(units) $(if $(filter diagnostics,$(MAKECMDGOALS)),$(diagnostic_units))
+db_variants := $(if $(filter diagnostics,$(MAKECMDGOALS)),$(main_variants))
 compdb: | $(out)
 	@python3 -c 'import json, sys; args = sys.argv[1:]; starts = [i for i, arg in enumerate(args) if arg == "--entry"] + [len(args)]; json.dump([{"directory": args[0], "file": args[a+1], "arguments": args[a+2:b]} for a, b in zip(starts, starts[1:])], sys.stdout, indent=2); print()' \
-		'$(CURDIR)' $(foreach u,$(units),--entry '$(CURDIR)/$(u).cpp' $(call compile,$(out)/$(u).o,$(CURDIR)/$(u).cpp)) \
+		'$(CURDIR)' $(foreach u,$(db_units),--entry '$(CURDIR)/$(u).cpp' $(call compile,$(out)/$(u).o,$(CURDIR)/$(u).cpp)) \
+		$(foreach obj,$(db_variants),--entry '$(CURDIR)/main.cpp' $(call compile,$(obj),$(CURDIR)/main.cpp)) \
 		> '$(out)/compile_commands.json'
 
--include $(objects:.o=.d) $(cpu_objects:.o=.d)
+native_objects := $(sort $(regular_objects) $(diagnostic_objects) $(reference_objects))
+-include $(native_objects:.o=.d) $(cpu_objects:.o=.d)
