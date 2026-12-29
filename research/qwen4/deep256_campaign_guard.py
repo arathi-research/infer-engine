@@ -37,7 +37,8 @@ VERIFIER = 'fixed-verifier'
 PREFILL = 'prefill-share'
 STEP = 'verifier-step'
 VERIFIER_TRACKS = (VERIFIER, PREFILL, STEP)
-ENGINE_CAPS = {ENGINE: ENGINE_CAP, **dict.fromkeys(VERIFIER_TRACKS, 480)}
+REVISION = 'revision-panel'
+ENGINE_CAPS = {ENGINE: ENGINE_CAP, REVISION: ENGINE_CAP, **dict.fromkeys(VERIFIER_TRACKS, 480)}
 
 
 def limit(track):

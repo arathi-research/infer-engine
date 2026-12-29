@@ -91,9 +91,14 @@ class Isolation(unittest.TestCase):
         h.guard.units.return_value = {k: dict(LoadState='loaded', ActiveState='inactive', SubState='dead',
                                               MainPID='0', ControlGroup='') for k in iso.POLLERS}
         with patch.object(iso.guard, 'Lane'), patch.object(iso, '_running', side_effect=[collectors(4), collectors(6)]), \
-             self.assertRaises(KeyboardInterrupt), iso.suspend(h, self.run, self.stage):
+             self.assertRaises(KeyboardInterrupt), iso.suspend(h, self.run, self.stage, track=iso.guard.REVISION):
             self.assertEqual(active, set())
             raise KeyboardInterrupt
         self.assertEqual(active, set(iso.POLLERS))
         self.assertFalse(armed)
         self.assertFalse((self.stage/'pollers.json').exists())
+        h.save.assert_called_once()
+        path, receipt = h.save.call_args.args
+        self.assertEqual(path, self.stage/'pollers-return.json')
+        self.assertEqual((receipt['before'], receipt['after']), (collectors(4), collectors(6)))
+        self.assertNotIn('end', receipt)
