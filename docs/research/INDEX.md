@@ -131,6 +131,7 @@
 | [Public 168 · Equal capacity and no paging, but unequal work](epochs/public-168.md) | Zero paging with equal 9,379-slot capacity, but differing answers and draft work exclude timing. |
 | [Public 169 · Low free RAM without observed reclaim](epochs/public-169.md) | Only 1.207 GiB free at first full-arena ready, with no reclaim or paging across either new window. |
 | [Public 170 · Seven dependency rescues and one silent miss](epochs/public-170.md) | Seven repeated policy-file rescues, one transitive miss versus full; only 2/12 shorter outputs twice. |
+| [Public 171 · Draft work diverges from writer one](epochs/public-171.md) | Fixed capacity still changed drafts on 22/22 crossed writers and left six tasks unstable. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
