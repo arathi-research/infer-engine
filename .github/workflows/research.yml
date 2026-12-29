@@ -45,6 +45,9 @@ jobs:
           test_deep256_signed_vnni
           test_deep256_reuse_distance
           test_deep256_paging_fences
+          test_deep256_revision_build test_deep256_revision_panel
+          test_deep256_revision_score test_deep256_revision_evidence
+          test_deep256_revision_phases test_deep256_campaign_revision
           test_deep256_shared_writer test_deep256_fixed_trace test_deep256_iq4_screen
           test_deep256_iq4_gate test_deep256_nano_panel test_deep256_nano_guard
           test_deep256_nano_profiles test_deep256_agent_archive test_deep256_agent_panel

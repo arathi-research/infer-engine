@@ -27,9 +27,9 @@ def paused(h):
 
 
 def _fallback(track):
-    # The four-worker comparison has a 13-minute total cap, including
-    # restoration. The shorter projection and CPU tickets keep their cap.
-    return 15 if track == guard.ENGINE else 9
+    # Cover the full 13-minute tickets including restoration. Keep short
+    # probes on the tighter fail-safe.
+    return 15 if track in (guard.ENGINE, guard.REVISION) else 9
 
 
 @contextmanager
@@ -37,6 +37,7 @@ def suspend(h, run, work, *, track=None):
     """Stop only the two known scrapers. Arm recovery before stopping either one."""
     timer = 'deep256-resume-'+secrets.token_hex(10)+'.timer'
     armed = restoring = False
+    start = end = None
     try:
         with h.guard.locks(shared_switch=False):
             guard.Lane(h.coord, run, h.MODEL).check(idle=True)
@@ -66,6 +67,10 @@ def suspend(h, run, work, *, track=None):
             # Leave the fallback armed if restoration could not be established.
             h.rt.systemctl('stop', timer, timeout=15)
             need(h.rt.unit_info(timer)['ActiveState'] == 'inactive', 'collector timer still armed')
+        if track == guard.REVISION and start is not None and end is None and work.is_dir():
+            # A rejected window still needs evidence of recovery. Do not
+            # create a success interval or let this substitute for pollers.json.
+            h.save(work/'pollers-return.json', dict(before=before, after=after, resumed=guard.clock()))
     need(all(before[k]['invocation'] != after[k]['invocation'] for k in POLLERS), 'collector generation unchanged')
     h.save(work/'pollers.json', dict(before=before, after=after, start=start, end=end))
 

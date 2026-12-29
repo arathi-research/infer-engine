@@ -90,14 +90,17 @@ class EngineEvidence(unittest.TestCase):
             with self.assertRaises(Invalid):
                 Ticket(run, 'same', grant, engine.build)
 
-    def test_extended_coverage_applies_only_to_engine_and_expires_before_fallback(self):
+    def test_long_tickets_require_full_coverage_before_fallback(self):
         proof = dict(before=collectors(1), after=collectors(3), start=10, end=790)
         class Evidence:
             def sealed(self, name):
                 return proof
         with self.assertRaises(Invalid):
             iso.verify_pollers(Evidence(), '', 11, 789, track=guard.STREAM)
-        iso.verify_pollers(Evidence(), '', 11, 789, track=engine.TRACK)
-        proof['end'] = 910
-        with self.assertRaises(Invalid):
-            iso.verify_pollers(Evidence(), '', 11, 789, track=engine.TRACK)
+        for track in (engine.TRACK, guard.REVISION):
+            with self.subTest(track=track):
+                proof['end'] = 790
+                iso.verify_pollers(Evidence(), '', 11, 789, track=track)
+                proof['end'] = 910
+                with self.assertRaises(Invalid):
+                    iso.verify_pollers(Evidence(), '', 11, 789, track=track)

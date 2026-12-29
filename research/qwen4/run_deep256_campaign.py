@@ -98,6 +98,9 @@ def revalidate(plan):
     elif plan['track'] == policy.ENGINE:
         import deep256_campaign_engine as engine
         engine.verify(plan)
+    elif plan['track'] == policy.REVISION:
+        import deep256_campaign_revision as revision_panel
+        revision_panel.verify(plan)
     elif plan['track'] in policy.VERIFIER_TRACKS:
         from deep256_campaign_verifier import STUDIES
         STUDIES[plan['track']].verify(plan)
