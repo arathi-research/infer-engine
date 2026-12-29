@@ -81,8 +81,8 @@ def _samples(evidence, prefix, owner, pid, host, safety):
     available = min(r['mem_available_bytes'] for r in resources)
     peak = max(r['cg']['memory.current'] for r in resources if 'cg' in r)
     need(gpu == safety['gpu_free_min_mib'] >= 1536 and available == safety['mem_available_min'] >= 8 << 30 and
-         0 < peak == safety['peak_cgroup_bytes'] <= 53 << 30 and not safety['error'] and not safety['paging_peak'],
-         'worker resource minima, swap or peak drift')
+         0 < peak == safety['peak_cgroup_bytes'] <= 53 << 30 and not safety['error'],
+         'worker resource minima or peak drift')
     release = evidence.rows(prefix+'release.jsonl')
     need(traces.drained(release) and release[0]['owner'] == owner, 'private worker not drained')
     for sample in release[1:]:
@@ -91,6 +91,13 @@ def _samples(evidence, prefix, owner, pid, host, safety):
 
 
 def released(evidence, plan, label, digest, host, owners, panel_rows):
+    saved, text, proof, paging = _receipts(evidence, plan, label, digest, host, owners, panel_rows)
+    need(type(paging) is int and paging == 0, 'paging in worker interval')
+    return saved, text, proof
+
+
+def _receipts(evidence, plan, label, digest, host, owners, panel_rows):
+    """Authenticate one worker. The caller must adjudicate its host paging peak."""
     prefix = 'comparison/'+label+'/'
     folder = evidence.run/prefix
     guard.owned(folder, mode=0o700, directory=True)
@@ -115,7 +122,7 @@ def released(evidence, plan, label, digest, host, owners, panel_rows):
          all(a['at'] < b['at'] for a, b in zip(journal, journal[1:])) and
          down._exact([{k: v for k, v in r.items() if k != 'at'} for r in journal], rows), 'unbound worker responses')
     text = evidence.read(prefix+'engine.log', 0o600).decode()
-    return saved, text, dict(resources=samples, startup_s=result['startup_s'])
+    return saved, text, dict(resources=samples, startup_s=result['startup_s']), safety['paging_peak']
 
 
 def review(evidence, plan, start, finish, digest):
