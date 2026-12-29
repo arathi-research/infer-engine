@@ -1,6 +1,8 @@
 import copy
 from contextlib import contextmanager
 import json
+import mmap
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -188,13 +190,35 @@ class HeadroomTest(unittest.TestCase):
                         mapped=[100, 200], inactive=4 << 30, file=6 << 30, mapped_file=2 << 30,
                         dirty=0, shmem=0, writes=2)
 
-    def test_bounded_file_budget_excludes_mapped_dirty_shared_and_reserve(self):
-        self.assertEqual(pressure._budget(self.row), 1 << 30)
-        row = dict(self.row, dirty=256 << 20, shmem=1 << 30)
-        self.assertEqual(pressure._budget(row), 256 << 20)
-        self.assertEqual(pressure._budget(dict(row, inactive=1 << 30)), 0)
-        self.assertEqual(pressure._budget(dict(row, file=1 << 30)), 0)
-        self.assertEqual(pressure._budget(dict(row, host=dict(row['host'], free=4 << 30))), 0)
+    def test_worker_mmap_is_in_use_even_after_original_descriptor_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'dense.bin'
+            path.write_bytes(b'a'*4096)
+            ids = {(path.stat().st_dev, path.stat().st_ino)}
+            self.assertTrue(pressure._unused(os.getpid(), ids))
+            with path.open('rb') as stream:
+                self.assertFalse(pressure._unused(os.getpid(), ids))
+                mapping = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ)
+            with mapping, patch.object(Path, 'iterdir', return_value=iter(())):
+                self.assertFalse(pressure._unused(os.getpid(), ids))
+            self.assertTrue(pressure._unused(os.getpid(), ids))
+
+    def test_replaced_loader_and_weight_paths_cannot_receive_cache_advice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'dense.bin'
+            path.write_bytes(b'original')
+            stamp = smoke._stamp(path)
+            with path.open('rb') as stream:
+                self.assertEqual(pressure._check_file(path, stream.fileno(), stamp), tuple(stamp[1:3]))
+                replacement = path.with_suffix('.tmp')
+                replacement.write_bytes(b'replaced')
+                replacement.replace(path)
+                with self.assertRaisesRegex(RuntimeError, 'identity'):
+                    pressure._check_file(path, stream.fileno(), stamp)
+            weights = path.with_suffix('.gguf')
+            path.rename(weights)
+            with weights.open('rb') as stream, self.assertRaisesRegex(RuntimeError, 'identity'):
+                pressure._check_file(weights, stream.fileno(), smoke._stamp(weights))
 
     def test_one_model_mapping_loss_cannot_hide_behind_another_growing(self):
         pressure._progress(self.row, dict(self.row, mapped=[100, 210]))

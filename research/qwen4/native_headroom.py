@@ -1,15 +1,15 @@
-"""One preflight on the caller's no-swap terminal, never the serving cgroup."""
+"""Free cache only for three pinned loader artifacts closed by the serving worker."""
+from contextlib import ExitStack
 import os
 from pathlib import Path
+import stat
 import time
 
 from deep256_campaign_guard import require
 
 
 FLOOR = 2 << 30
-_TARGET = 3 << 30
-_STEP = 256 << 20
-_RESERVE = 512 << 20
+_TARGET = FLOOR + (256 << 20)
 _COUNTERS = ('pswpin', 'pswpout', 'pgscan_direct', 'pgscan_kswapd', 'oom_kill')
 
 
@@ -64,17 +64,38 @@ def _snapshot(group, scope, pid, weights):
     require([stat.st_dev, stat.st_ino] == scope[1:] and stat.st_uid == os.getuid() != 0 and
             (group/'memory.swap.max').read_text().strip() == '0', 'unprotected or replaced coordinator')
     values = {k: int(v) for k, v in map(str.split, (group/'memory.stat').read_text().splitlines())}
-    return dict(host=_host(), mapped=_mapped(pid, weights), inactive=values['inactive_file'],
-                file=values['file'], mapped_file=values['file_mapped'], shmem=values['shmem'],
-                dirty=values['file_dirty']+values['file_writeback'], writes=values['pswpout'],
-                reclaimed=values['pgsteal_proactive'])
+    return dict(host=_host(), mapped=_mapped(pid, weights), file=values['file'],
+                mapped_file=values['file_mapped'], writes=values['pswpout'])
 
 
-def _budget(row):
-    # Inactive and mapped are overlapping populations. Subtract the entire
-    # mapped set, shmem, pending writes and a reserve, not just active file.
-    cold = min(row['inactive'], row['file']) - row['mapped_file'] - row['shmem'] - row['dirty'] - _RESERVE
-    return max(0, min(_TARGET-row['host']['free'], cold))
+def _identity(st):
+    return st.st_dev, st.st_ino
+
+
+def _check_file(path, fd, stamp):
+    st = os.fstat(fd)
+    require(path.name in ('infer-engine', 'dense.bin') and stat.S_ISREG(st.st_mode) and
+            st.st_uid == os.getuid() and st.st_nlink == 1 and path.resolve(strict=True) == path and
+            [str(path), *_identity(st), st.st_size, st.st_mtime_ns, st.st_ctime_ns] == stamp and
+            os.path.samestat(path.stat(), st), 'loader cache file identity changed')
+    return _identity(st)
+
+
+def _unused(pid, identities):
+    proc = Path('/proc', str(pid))
+    for entry in (proc/'fd').iterdir():
+        try:
+            if _identity(entry.stat()) in identities:
+                return False
+        except FileNotFoundError:
+            continue  # The worker closed that descriptor during the check.
+    with (proc/'maps').open(errors='replace') as stream:
+        for line in stream:
+            fields = line.split(None, 5)
+            major, minor = (int(x, 16) for x in fields[3].split(':'))
+            if (os.makedev(major, minor), int(fields[4])) in identities:
+                return False
+    return True
 
 
 def _progress(first, current):
@@ -86,30 +107,37 @@ def _progress(first, current):
     require(current['host']['available'] >= 16 << 30, 'insufficient host reserve')
 
 
-def prepare(h, scope, pid, weights):
+def prepare(h, scope, pid, weights, candidates):
     name = h.guard.pidgroup(os.getpid())
     require(scope[0] == name and name.startswith(f'/user.slice/user-{os.getuid()}.slice/') and
             h.guard.pidgroup(pid) != name, 'wrong coordinator or serving group')
     group = h.guard.cgpath(name)
     first = current = _snapshot(group, scope, pid, weights)
     _progress(first, current)
-    remaining = _budget(first)
+    # A terminal charge can represent pages mapped by another cgroup.
+    # Never reclaim the group, or touch either GGUF. Use only old private
+    # executable copies and the loader-only dense source, not its RAM copy.
+    require([p.name for p, _ in candidates] == ['infer-engine', 'infer-engine', 'dense.bin'] and
+            sum(stamp[3] for _, stamp in candidates) <= 1 << 30, 'wrong loader file budget')
     steps = []
-    # memory.reclaim is best effort. A short write, EAGAIN or a failed
-    # postcondition ends preparation; never fall back to global reclaim.
-    while remaining > 0:
-        size = min(_STEP, _budget(current), remaining)
-        size -= size % os.sysconf('SC_PAGE_SIZE')
-        if not size:
-            break
-        command = f'{size} swappiness=0'.encode()
-        with (group/'memory.reclaim').open('wb', buffering=0) as control:
-            require(os.fstat(control.fileno()).st_uid == os.getuid() and
-                    group.stat().st_ino == scope[2], 'coordinator changed before reclaim')
-            require(control.write(command) == len(command), 'incomplete file reclaim request')
-        remaining -= size
-        current = _snapshot(group, scope, pid, weights)
-        _progress(first, current)
-        steps.append(dict(requested=size, after=current))
+    with ExitStack() as stack:
+        files = []
+        ids = set()
+        for path, stamp in candidates:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            stack.callback(os.close, fd)
+            ids.add(_check_file(path, fd, stamp))
+            files.append((path, fd, stamp))
+        require(len(ids) == len(files), 'duplicate loader file')
+        for path, fd, stamp in files:
+            if current['host']['free'] >= _TARGET:
+                break
+            require(_unused(pid, ids), 'serving worker has a loader file open or mapped')
+            _check_file(path, fd, stamp)
+            os.posix_fadvise(fd, 0, stamp[3], os.POSIX_FADV_DONTNEED)
+            _check_file(path, fd, stamp)
+            current = _snapshot(group, scope, pid, weights)
+            _progress(first, current)
+            steps.append(dict(requested=stamp[3], after=current))
     require(current['host']['free'] >= FLOOR, 'file-only headroom insufficient')
     return dict(before=first, steps=steps, after=current)

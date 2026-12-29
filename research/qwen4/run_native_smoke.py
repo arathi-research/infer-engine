@@ -374,7 +374,12 @@ def _plan(h, run, at, owner_sha, binary_sha, *, previous=None, paging=None, prep
                 h.attest(row, cfg, STOCK_SHA, profile=Profile.SOLO)
                 guard.require(owner == returned['owner'] and guard.digest(owner) == owner_sha and
                               h._router_owner() == returned['router'], 'preparation owner changed')
-                receipt = native_headroom.prepare(h, scope, row['gpu_pids'][0], (str(trunk), str(ple)))
+                original = _sealed(previous/'plan.json')
+                guard.require(guard.digest(original) == ORIGINAL_PLAN, 'original loader bindings changed')
+                old_binary, last_binary, dense = previous/'infer-engine', paging/'infer-engine', pack/'dense.bin'
+                candidates = [(path, binding['inputs'][str(path)]['stamp']) for path, binding in
+                              ((old_binary, original), (last_binary, prior), (dense, prior))]
+                receipt = native_headroom.prepare(h, scope, row['gpu_pids'][0], (str(trunk), str(ple)), candidates)
                 _durable(run/'headroom.json', receipt)
         headroom = _sealed(run/'headroom.json')
         guard.require(headroom['after']['host']['free'] >= native_headroom.FLOOR, 'missing file headroom')
@@ -593,7 +598,7 @@ def main():
         action.add_argument('--after-189', type=Path, help='sealed #189 directory for either subsequent study')
         action.add_argument('--after-191', type=Path, help='sealed #191 directory for the file-headroom study')
     freeze.add_argument('--prepare-headroom', action='store_true',
-                        help='explicitly request bounded file-only reclaim from the protected terminal on #195')
+                        help='release cached, unused loader files from the two sealed studies for #195')
     args = cli.parse_args()
 
     os.umask(0o077)
