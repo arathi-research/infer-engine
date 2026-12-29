@@ -110,6 +110,7 @@
 | [Public 132 · A static 2 GiB expert mirror](epochs/public-132.md) | Initial usage ties collapse to index order, saving only one third of removable returns. |
 | [Public 133 · One independent public boundary per repair](epochs/public-133.md) | Extra public probes caught 5/6 near misses in each domain, with 12/12 reference passes. |
 | [Public 134 · Native full-backing source integrity](epochs/public-134.md) | 120 tensor ranges and 120 sampled blobs matched exactly; live backing still unproven. |
+| [Public 135 · Cold escalation budget on twelve harder repairs](epochs/public-135.md) | 8,192 fixed routing assignments: the three-extra-call prompt screen passed in each domain. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
