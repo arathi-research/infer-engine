@@ -10,11 +10,14 @@ import deep256_cta_panel as panel
 import deep256_isolation as isolation
 from deep256_isolation import handoff
 from deep256_panel import need
+import deep256_prefill_series as prefill
 import deep256_verifier_rows as rows
 
 ORDER = ('A1', 'A2', 'B1', 'B2', 'A3')
 RAW = ('rows.tmp', 'layers.tmp')
 FORCE = 'continuation.tmp'
+PROMPT = 'prefill.tmp'
+_PREFILL = re.compile(r'deep256 prefill: (auto|off)' + r' ([0-9]{1,6})'*7)
 _FOLLOW = re.compile(r'strata follow: (\d+) rows on the forced text, (\d+) of their picks were the forced token '
                      r'\(([0-9]+\.[0-9]{2})%\)')
 
@@ -62,7 +65,22 @@ def validate_tape(receipt, tape):
     need(cursor == len(tape['teacher']) and guard.digest(actual) == tape['inputs'], 'changed verifier inputs')
 
 
-def native(text, row, binding, tape, receipt, candidate):
+def _prefill(lines, mode):
+    markers = [line for line in lines if 'deep256 prefill' in line]
+    need(len(markers) == 1, 'missing or repeated prefill witness')
+    match = _PREFILL.fullmatch(markers[0])
+    need(match and match[1] == mode and lines.index(markers[0]) < lines.index('deep256 fixed: begin 0 192 1'),
+         'wrong prompt policy or late prefill witness')
+    tokens, chunks, cpu, resident, streamed, dma, readings = map(int, match.groups()[1:])
+    # These are expert-layer groups, not routed tokens. A single chunk
+    # visits at most 40 * 256 such groups, with DMA a subset of streams.
+    need(tokens == 192 and chunks == 1 and 0 < resident+streamed+cpu <= 10240 and dma <= streamed and
+         readings <= 40 and (mode == 'auto' or cpu == readings == 0), 'invalid prompt work counters')
+    return dict(mode=mode, tokens=tokens, chunks=chunks, cpu=cpu, resident=resident,
+                streamed=streamed, dma=dma, readings=readings)
+
+
+def native(text, row, binding, tape, receipt, candidate, *, prompt_mode=None):
     validate_tape(receipt, tape)
     panel._receipt(row, binding, limit=tape['deadline_s'])
     shape = tape['shape']
@@ -78,19 +96,68 @@ def native(text, row, binding, tape, receipt, candidate):
     follow = placement._one(lines, 'strata follow:', _FOLLOW)
     need(int(follow[1]) == tokens and int(follow[2]) == receipt['matched'] and
          abs(float(follow[3]) - 100*receipt['matched']/tokens) <= 0.00501, 'native unforced pick count drift')
-    profile = placement._profile(lines, gpu_misses=False)
+    profile = placement._profile(lines, gpu_misses=False, prompt_cpu=prompt_mode != 'off')
     hit = placement._one(lines, 'strata serve: decode expert cache hit rate', placement._HITS)
     hits, total, offload = placement.decode_counts(hit[0])
     need(profile['experts'] == 10240 and not offload and total == 320*sum(w['t'] for w in shape) and
          any(s.startswith('native dense: STRATA_Q8_INPLACE=1 packed 190 Q8_0 matrices in-place ') for s in lines),
          'different packed loader or decode work')
-    return dict(expert_slots=profile['expert_slots'], hits=hits, lookups=total, t6_launches=launches,
-                matched=receipt['matched'], would_accept=receipt['would_accept'], digest=guard.digest(receipt))
+    proof = dict(expert_slots=profile['expert_slots'], hits=hits, lookups=total, t6_launches=launches,
+                 matched=receipt['matched'], would_accept=receipt['would_accept'], digest=guard.digest(receipt))
+    if prompt_mode is not None:
+        proof['prefill'] = _prefill(lines, prompt_mode)
+    else:
+        need('deep256 prefill' not in text, 'unexpected prefill witness')
+    return proof
 
 
 def compare(reference, observed, baseline, current):
     need(baseline['expert_slots'] == current['expert_slots'], 'different expert placement capacity')
     return rows.compare(reference, observed)
+
+
+class Comparison:
+    """Apply exactly the same prefix and stop rules live and on sealed replay."""
+
+    def __init__(self, track):
+        self.series = prefill.Series() if track == guard.PREFILL else None
+        self.order = prefill.ORDER if self.series else ORDER
+        self.raw = (*RAW, PROMPT) if self.series else RAW
+        self.arms = {}
+        self.comparisons = {}
+        self.stopped = None
+
+    def add(self, label, text, writer, binding, tape, receipt, prompt):
+        need(not self.stopped and len(self.arms) < len(self.order) and label == self.order[len(self.arms)],
+             'unexpected verifier arm')
+        mode = ('auto' if label.startswith('D') else 'off') if self.series else None
+        proof = native(text, writer, binding, tape, receipt, label.startswith('B'), prompt_mode=mode)
+        self.arms[label] = proof
+        if self.series:
+            proof['prompt_sha256'] = guard.digest(prompt)
+            if self.series.add(label, prompt, receipt, proof):
+                self.stopped = label
+            return bool(self.stopped)
+        if label == 'A1':
+            self.reference = receipt
+        else:
+            delta = compare(self.reference, receipt, self.arms['A1'], proof)
+            self.comparisons[label] = delta
+            if not delta['same']:
+                self.stopped = label
+        return bool(self.stopped)
+
+    def result(self, tape):
+        if self.series:
+            verdict = self.series.result()
+        else:
+            need(self.stopped or tuple(self.arms) == ORDER, 'incomplete replay without a divergence')
+            status = ('identical' if not self.stopped else
+                      'stock_drift' if self.stopped.startswith('A') else 'candidate_difference')
+            verdict = dict(status=status, stopped=self.stopped, comparisons=self.comparisons)
+        return dict(passed=False, **verdict, order=list(self.arms), arms=self.arms,
+                    tokens=len(tape['teacher']), rows=sum(w['t'] for w in tape['shape']),
+                    forced_accepted=len(tape['teacher'])-len(tape['shape']), offers=5*(len(tape['shape'])-1))
 
 
 def _panel(saved):
@@ -101,35 +168,23 @@ def review(evidence, plan, start, finish, digest):
     before, after = handoff._restored(evidence, start['boot'])
     need(before == plan['predecessor'] and guard._time(evidence.sealed('comparison/router-closed.json')['at']),
          'stock or listener handoff drift')
-    isolation.verify_pollers(evidence, 'comparison/', start['at'], finish['at'], track=guard.VERIFIER)
+    isolation.verify_pollers(evidence, 'comparison/', start['at'], finish['at'], track=plan['track'])
     host = handoff._Host(evidence.sealed('comparison/paging.json'), start['boot'], finish['elapsed'], clean=True)
     handoff._stock_release(evidence, before, host)
     owners = {before['invocation'], after['invocation']}
     work = evidence.run/'comparison'
     labels = {p.name for p in work.iterdir() if p.is_dir()}
-    order = ORDER[:len(labels)]
+    comparison = Comparison(plan['track'])
+    order = comparison.order[:len(labels)]
     need(len(order) >= 2 and labels == set(order) and not os.path.lexists(work/FORCE),
          'unexpected replay prefix or continuation residue')
     tape = plan['spec']['tape']
-    results, comparisons = {}, {}
-    stopped = None
     for label in order:
-        need(stopped is None and not any(os.path.lexists(work/label/n) for n in RAW),
-             'continued after divergence or retained raw captures')
+        need(not any(os.path.lexists(work/label/n) for n in comparison.raw), 'retained raw captures')
         saved, text, safety = cta.released(evidence, plan, label, digest, host, owners, _panel)
         receipt = evidence.sealed(f'comparison/{label}/fingerprints.json')
-        proof = native(text, saved['writer'], plan['cases'][1], tape, receipt, label.startswith('B'))
-        results[label] = dict(proof, **safety)
-        if label == 'A1':
-            reference = receipt
-        else:
-            delta = compare(reference, receipt, results['A1'], proof)
-            comparisons[label] = delta
-            if not delta['same']:
-                stopped = label
-    need(stopped or order == ORDER, 'incomplete replay without a divergence')
-    status = ('identical' if not stopped else
-              'stock_drift' if stopped.startswith('A') else 'candidate_difference')
-    return dict(passed=False, status=status, stopped=stopped, order=list(order), arms=results,
-                comparisons=comparisons, tokens=len(tape['teacher']), rows=sum(w['t'] for w in tape['shape']),
-                forced_accepted=len(tape['teacher'])-len(tape['shape']), offers=5*(len(tape['shape'])-1))
+        prompt = evidence.sealed(f'comparison/{label}/prompt.json') if comparison.series else None
+        stop = comparison.add(label, text, saved['writer'], plan['cases'][1], tape, receipt, prompt)
+        need(not stop or label == order[-1], 'continued past the stop condition')
+        comparison.arms[label].update(safety)
+    return comparison.result(tape)

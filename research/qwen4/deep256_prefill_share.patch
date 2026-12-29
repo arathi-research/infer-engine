@@ -1,0 +1,44 @@
+--- generate.cpp
++++ generate.cpp
+@@ -201,6 +201,7 @@
+ #endif
+ 
+ #include <cuda_runtime.h>
++#include "deep256_prefill_share.hpp"
+ #if defined(STRATA_GPU_METAL)
+ namespace strata::metal_engine {
+ void set_model_shard(const char* shard1);   // metal/src/engine/window.cpp
+@@ -12429,6 +12430,7 @@
+     if (o.serve) {
+         deep256_verifier_tape::Tape fixed_tape;
+         if (fixed_tape.enabled()) fixed_tape.check_environment();
++        deep256_prefill_share::Capture prefill_rows(fixed_tape.enabled());
+         if (o.spec < 2 || o.prefill_chunk <= 0 ||
+             (graph_hits && (thits.d_res == nullptr || host_res.empty()))) {
+             std::fprintf(stderr, "strata serve: needs --spec T and --prefill CHUNK (and a fillable "
+@@ -14912,6 +14914,8 @@
+             // read runs through prompt_run's chunk loop, which only aborts when this returns false, and the decode
+             // loop's own stop check is the first to see it otherwise - after the whole prompt has been read.
+             if (g_prompt_stop_req.load()) { e = "cancelled"; return false; }
++            if (prefill_rows.enabled())
++                prefill_rows.chunk(R_rows, T, p0, sp.kva_floor());
+             std::vector<int32_t> nxt((size_t) T);
+             for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = (int32_t) cur[(size_t) (p0 + t + 1)];
+             // E-9: batched through the prompt path when it can (a layer split: only with STRATA_SPLIT_MTP_BATCH=1)
+@@ -20339,6 +20343,8 @@
+             const int64_t read_from = reread_to > 0 ? 0 : resume;
+             if (fixed_tape.enabled())
+                 fixed_tape.require(read_from == 0 && resume == 0 && reread_to <= 0, "expected cold prefill");
++            if (prefill_rows.enabled())
++                prefill_rows.begin(n, g.n_embd, g.hc, sp.stats());
+             // STRATA_MTP_ROOM_MIN: opened here, once the reused prefix is known - the threshold counts the tokens this
+             // request reads (an agent turn on a long conversation reads a few hundred and gains nothing from the room).
+             // Before `lend()` below, so a relayout re-carves with the room (its slots are the drafter's own bytes).
+@@ -21899,6 +21905,7 @@
+                 fixed_tape.require(stop_bound && !cancelled && merge_T == 0 && at == n - 1 && !gated_proposal,
+                                    "prefill, merge or stop mode");
+                 fixed_tape.open_rows(fol, max_new);
++                if (prefill_rows.enabled()) prefill_rows.finish(sp.stats());
+             }
+             // a window that finishes after the server's STOP is dropped whole (no commit, no tokens): the session ends at the rows the
+             // client was sent.  Research switch, on by default; STRATA_SERVE_STOP_SKIP=0 turns it off (serve_stop_bound.hpp)

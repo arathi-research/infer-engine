@@ -65,13 +65,20 @@ def _one(lines, prefix, pattern):
     return match
 
 
-def _common_profile(lines, *, default_hits, fixed):
+def _common_profile(lines, *, default_hits, fixed, prompt_cpu=True):
     sizing = _one(lines, _AUTO, _FIXED_AUTO_SLOTS if fixed else _AUTO_SLOTS)
     entries = [line for line in lines if line.startswith('strata generate: expert cache ') and line != sizing[0]]
     need(len(entries) == 1, 'missing or duplicate cache evidence')
     cache = _CACHE.fullmatch(entries[0])
     need(cache and cache[1] == sizing[1], 'mismatched auto cache capacity')
-    share_on = _one(lines, 'prefill: the CPU share is ON by default', _FIXED_SHARE_ON if fixed else _SHARE_ON)
+    banner = 'prefill: the CPU share is ON by default'
+    if prompt_cpu:
+        share_on = _one(lines, banner, _FIXED_SHARE_ON if fixed else _SHARE_ON)
+        prefill_max = int(share_on[1])
+    else:
+        need(not any(line.startswith((banner, 'prefill: CPU share rule:', 'strata: WARNING STRATA_PREFILL_CPU_SHARE='))
+                     for line in lines), 'unexpected prompt CPU sharing')
+        prefill_max = 0
     need(lines.count('PROFILE, ranked by routing frequency, no eviction.') == 1,
          'missing or duplicate expert profile policy')
     pool = [line for line in lines if re.match(r'strata generate: .*expert-pool workers', line)]
@@ -87,14 +94,21 @@ def _common_profile(lines, *, default_hits, fixed):
                  line.startswith('prefill: the CPU share is off for this run') or
                  'CPU prefill share is not armed by default' in line
                  for line in lines), 'cache or placement fallback')
-    return dict(expert_slots=int(cache[1]), pool_workers=13, prefill_max=int(share_on[1]))
+    return dict(expert_slots=int(cache[1]), pool_workers=13, prefill_max=prefill_max)
 
 
-def _profile(lines, gpu_misses):
-    values = _common_profile(lines, default_hits=not gpu_misses, fixed=False)
+def _profile(lines, gpu_misses, *, prompt_cpu=True):
+    values = _common_profile(lines, default_hits=not gpu_misses, fixed=False, prompt_cpu=prompt_cpu)
     probe = _one(lines, 'strata generate: PCIe probe:', _PROBE)
-    share = _one(lines, 'prefill: CPU share rule:', _SHARE)
     link, fraction = map(float, probe.groups())
+    if not prompt_cpu:
+        # Without the CPU share the automatic limits banner is absent.
+        # Geometry comes from the pinned pack; the native witness counts actual work.
+        need(not gpu_misses and 0 < values['expert_slots'] < LAYERS*256 and link > 0 and 0 < fraction <= 1,
+             'invalid disabled-share profile')
+        return dict(**values, experts=LAYERS*256, prefill_nt=0, probe_gbps=link,
+                    probe_fraction=fraction, fractions=[0.])
+    share = _one(lines, 'prefill: CPU share rule:', _SHARE)
     share_link, nonresident, experts, workers, prefill_max, prefill_nt = share.groups()
     slots = values['expert_slots']
     nonresident, experts, workers, prefill_max, prefill_nt = map(
