@@ -31,6 +31,7 @@ jobs:
           test_deep256_prefix_gate test_deep256_prefix_repairs test_deep256_prefix_audit test_deep256_local_edit
           test_deep256_lazy_boundary test_deep256_lazy_inputs test_deep256_lazy_sources
           test_deep256_lazy_policy test_deep256_lazy_score
+          test_deep256_warm_value
           test_deep256_shared_writer test_deep256_fixed_trace test_deep256_iq4_screen
           test_deep256_iq4_gate test_deep256_nano_panel test_deep256_nano_guard
           test_deep256_nano_profiles test_deep256_agent_archive test_deep256_agent_panel
