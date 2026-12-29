@@ -41,7 +41,8 @@ REVISION = 'revision-panel'
 HARD = 'hard-panel'
 ARENA = 'arena-window'
 PROJECT = 'project-window'
-RECLAIM_TRACKS = (PROJECT,)
+MATCHED = 'matched-window'
+RECLAIM_TRACKS = (PROJECT, MATCHED)
 ENGINE_CAPS = {ENGINE: ENGINE_CAP, REVISION: ENGINE_CAP, HARD: 900, ARENA: 900,
                **dict.fromkeys(RECLAIM_TRACKS, 900), **dict.fromkeys(VERIFIER_TRACKS, 480)}
 

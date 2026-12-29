@@ -9,7 +9,7 @@ import subprocess
 import threading
 
 import deep256_agent_qwen as qwen
-from deep256_campaign_guard import (ENGINE, RESERVE, REVISION, HARD, ARENA, PROJECT, TRACE,
+from deep256_campaign_guard import (ENGINE, RESERVE, REVISION, HARD, ARENA, PROJECT, MATCHED, TRACE,
                                     VERIFIER_TRACKS, Lane, clock, digest, limit)
 from deep256_campaign_profile import Profile
 import deep256_host as h
@@ -311,6 +311,9 @@ class Window:
         elif self.plan['track'] == PROJECT:
             import deep256_campaign_project as project
             binary = project.arm_digest(self.plan, label, cfg)
+        elif self.plan['track'] == MATCHED:
+            import deep256_campaign_matched as matched
+            binary = matched.arm_digest(self.plan, label, cfg)
         elif self.plan['track'] in VERIFIER_TRACKS:
             from deep256_campaign_verifier import STUDIES
             binary = STUDIES[self.plan['track']].arm_digest(self.plan, label, cfg)
