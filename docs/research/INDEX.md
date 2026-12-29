@@ -92,6 +92,7 @@
 | [Public 99 · Warm 240K siblings versus direct repairs](epochs/public-99.md) | Both controls solved one more task at 240K but missed the four-batch throughput target. Retain direct repairs by default |
 | [Public 100 · A one-round draft brake](epochs/public-100.md) | Cutting the next draft after a miss risked 2.15–2.59% of accepted positions. Retain the current schedule |
 | [Public 101 · Predicting the next CPU expert](epochs/public-101.md) | Prior CPU misses predicted only 13.5% and 6.8% of actual next-visit targets correctly. Reject speculative whole-expert reads |
+| [Public 102 · An extra GPU tier for repeated CPU experts](epochs/public-102.md) | An extra 128 MiB covered over a third of CPU rows but needed more fills than jobs saved. Retain the current cache |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
