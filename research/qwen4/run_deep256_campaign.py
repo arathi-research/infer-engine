@@ -107,6 +107,9 @@ def revalidate(plan):
     elif plan['track'] == policy.ARENA:
         import deep256_campaign_arena as arena
         arena.verify(plan)
+    elif plan['track'] == policy.PROJECT:
+        import deep256_campaign_project as project
+        project.verify(plan)
     elif plan['track'] in policy.VERIFIER_TRACKS:
         from deep256_campaign_verifier import STUDIES
         STUDIES[plan['track']].verify(plan)

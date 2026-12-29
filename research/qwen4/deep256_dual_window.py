@@ -11,7 +11,7 @@ import deep256_engine_ticket as lease
 import deep256_isolation as isolation
 from deep256_isolation import handoff
 import deep256_paging_fences as fences
-from deep256_panel import need
+from deep256_panel import Invalid, need
 import deep256_revision_diagnostic as diagnostic
 
 
@@ -21,6 +21,11 @@ def execute(window, fixtures, validate, study):
     plan = window.plan
     path = window.run/'phase-fences.jsonl'
     os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    reclaim = study.build.TRACK in guard.RECLAIM_TRACKS
+    if reclaim:
+        import deep256_reclaim_baseline as baseline
+        counters = window.run/'reclaim.jsonl'
+        os.close(os.open(counters, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
 
     def fence(phase, unit='picker-local.service'):
         try:
@@ -28,6 +33,12 @@ def execute(window, fixtures, validate, study):
         except OSError:
             # Never displace the controller's recovery path for an optional observation.
             print('Paging boundary unavailable: '+phase, file=sys.stderr)
+        if reclaim:
+            try:
+                h.append(counters, phase=phase, sample=baseline.sample())
+            except (OSError, Invalid):
+                # A missing edge invalidates replay, not the duty to restore stock.
+                print('Kernel boundary unavailable: '+phase, file=sys.stderr)
 
     def compare(win):
         fence('drained')
@@ -100,6 +111,10 @@ class Audit:
         if os.path.lexists(evidence.run/'phase-fences.jsonl'):
             evidence.read('phase-fences.jsonl', 0o600)
         result = study.evaluate(arms, audits, plan, clean=clean)
+        if study.build.TRACK in guard.RECLAIM_TRACKS:
+            import deep256_reclaim_edges as edges
+            need('phase-fences.jsonl' in evidence.files, 'missing paging fences')
+            result['kernel'] = edges.check(evidence.rows('reclaim.jsonl'), study.ORDER, boot, paging)
         public = {label: dict(native=a['native'], resources=a['resources']) for label, a in audits.items()}
         result.update(evidence=public, paging={k: paging[k] for k in ('swap_in_pages', 'swap_out_pages',
                       'warning_intervals', 'peak_window_bytes', 'peak_interval_bytes')})

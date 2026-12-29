@@ -28,7 +28,7 @@ def paused(h):
 
 def _fallback(track):
     # Allow two minutes beyond the full reservation, including restoration.
-    if track in (guard.HARD, guard.ARENA):
+    if track in (guard.HARD, guard.ARENA, *guard.RECLAIM_TRACKS):
         return 17
     return 15 if track in (guard.ENGINE, guard.REVISION) else 9
 
@@ -68,7 +68,8 @@ def suspend(h, run, work, *, track=None):
             # Leave the fallback armed if restoration could not be established.
             h.rt.systemctl('stop', timer, timeout=15)
             need(h.rt.unit_info(timer)['ActiveState'] == 'inactive', 'collector timer still armed')
-        if track in (guard.REVISION, guard.HARD, guard.ARENA) and start is not None and end is None and work.is_dir():
+        if (track in (guard.REVISION, guard.HARD, guard.ARENA, *guard.RECLAIM_TRACKS) and
+                start is not None and end is None and work.is_dir()):
             # A rejected window still needs evidence of recovery. Do not
             # create a success interval or let this substitute for pollers.json.
             h.save(work/'pollers-return.json', dict(before=before, after=after, resumed=guard.clock()))
