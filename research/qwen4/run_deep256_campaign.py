@@ -110,6 +110,9 @@ def revalidate(plan):
     elif plan['track'] == policy.PROJECT:
         import deep256_campaign_project as project
         project.verify(plan)
+    elif plan['track'] == policy.MATCHED:
+        import deep256_campaign_matched as matched
+        matched.verify(plan)
     elif plan['track'] in policy.VERIFIER_TRACKS:
         from deep256_campaign_verifier import STUDIES
         STUDIES[plan['track']].verify(plan)
@@ -151,9 +154,13 @@ def freeze(run, issue, track, directory, handler, *, after_paging=None, history=
         spec = handler.prepare(run, track, fixtures)
     profile = Profile[spec['profile']]
     trial = spec.get('trial', cfg)
-    need(not cfg['extra_env'] and not trial['extra_env'] and
-         (trial['exe'] == cfg['exe'] or track in (policy.TRACE, *policy.ENGINE_CAPS) and trial == handler.trial(cfg, run)),
-         'non-control trial base')
+    if track == policy.MATCHED:
+        import deep256_matched_loader as loader
+        need(issue == 168 and trial == loader.pair(cfg)[1], 'unapproved allocator override')
+    else:
+        need(not cfg['extra_env'] and not trial['extra_env'] and
+             (trial['exe'] == cfg['exe'] or track in (policy.TRACE, *policy.ENGINE_CAPS) and
+              trial == handler.trial(cfg, run)), 'non-control trial base')
     files = inputs(cfg, trial, run)
     if track in (policy.ARITHMETIC, *policy.MATRIX_CAPS, *policy.PROJECTIONS, *policy.ENGINE_CAPS):
         for path in handler.native_inputs(run):
