@@ -23,7 +23,12 @@ import native_worker
 ISSUE, TRACK, BRANCH = 189, guard.NATIVE_CLI, 'epoch/189-native-engine'
 PAGING_ISSUE, PAGING_BRANCH = 191, 'epoch/191-native-paging'
 PRESSURE_ISSUE, PRESSURE_BRANCH = 195, 'epoch/195-native-pressure'
-STUDIES = {ISSUE: BRANCH, PAGING_ISSUE: PAGING_BRANCH, PRESSURE_ISSUE: PRESSURE_BRANCH}
+RESERVE_ISSUE, RESERVE_BRANCH = 197, 'epoch/197-native-reserve'
+STUDIES = {ISSUE: BRANCH, PAGING_ISSUE: PAGING_BRANCH, PRESSURE_ISSUE: PRESSURE_BRANCH,
+           RESERVE_ISSUE: RESERVE_BRANCH}
+PRESSURE_STUDIES = (PRESSURE_ISSUE, RESERVE_ISSUE)
+PRESSURE_PLAN = '1a697fd6ee4efce02710b9004afa18091967643877abdaef7c9204662806c284'
+PRESSURE_PREP = '01b1a80437421ac0981f93a00c9011f598e1b02806b4d2e4e71c80ff400c0e70'
 ORIGINAL_PLAN = '3e20f335118363489b0aa9e3e700ee8e98014117b4148e0a709e8034adbc0c56'
 ORIGINAL_OUTPUT = 'bbc108612fd6ed77aa57694ca17d382787eaac19eb206cd0a04099b87b31b538'
 ORIGINAL_RECEIPTS = {
@@ -147,7 +152,10 @@ def _registration(run, root, *, freeze, issue=ISSUE):
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        names = ('attempt.json', TRACK+'.json', TRACK+'.jsonl', 'comparison', 'recovery', 'decision.json')
+        names = ('admission.json', 'attempt.json', TRACK+'.json', TRACK+'.jsonl', 'comparison', 'recovery', 'decision.json')
+        if issue == PRESSURE_ISSUE:
+            guard.require(not any(root.glob(f'public-{RESERVE_ISSUE}-????????/after-191.json')),
+                          'prior headroom study superseded')
         for sibling in root.glob(f'public-{issue}-????????'):
             for name in ('plan.json', *names):
                 if os.path.lexists(sibling/name):
@@ -320,7 +328,10 @@ def _bind_paging(h, plan, previous):
                           output=ORIGINAL_OUTPUT, scope=_scope_sample(h)['scope'])
 
 
-def _study(previous, paging):
+def _study(previous, paging, pressure=None):
+    if pressure is not None:
+        guard.require(previous is not None and paging is not None, 'incomplete native history')
+        return RESERVE_ISSUE
     if paging is not None:
         guard.require(previous is not None, 'both prior native studies required')
         return PRESSURE_ISSUE
@@ -344,13 +355,25 @@ def _pressure_parent(h, run, previous, paging):
     return prior, returned
 
 
-def _plan(h, run, at, owner_sha, binary_sha, *, previous=None, paging=None, prepare=False):
+def _reserve_parent(h, pressure, prior, returned):
+    before = _prior(h, pressure, PRESSURE_ISSUE, PRESSURE_PLAN,
+                    {'headroom.json': PRESSURE_PREP, 'after-191.json': PAGING_RETURN})
+    _match_previous(before, prior, returned)
+    guard.require(before['repeat']['parent'] == PAGING_PLAN and
+                  before['repeat']['scope'] == prior['repeat']['scope'] and
+                  before['repeat']['preparation'] == guard.digest(_sealed(pressure/'headroom.json')) and
+                  not any(os.path.lexists(pressure/k) for k in ('attempt.json', TRACK+'.json',
+                          TRACK+'.jsonl', 'comparison', 'recovery')), 'prior ticket is not unattempted')
+    return before
+
+
+def _plan(h, run, at, owner_sha, binary_sha, *, previous=None, paging=None, pressure=None, prepare=False):
     from deep256_retry_manifest import RELEASE, RELEASE_SHA
 
     def git(*args):
         return subprocess.check_output(['git', '-C', h.R.parents[1], *args], text=True, timeout=10).strip()
 
-    issue = _study(previous, paging)
+    issue = _study(previous, paging, pressure)
     guard.require(git('branch', '--show-current') == STUDIES[issue] and
                   not git('status', '--porcelain', '--untracked-files=all'), 'unapproved branch or dirty smoke source')
     revision = git('rev-parse', 'HEAD')
@@ -367,6 +390,8 @@ def _plan(h, run, at, owner_sha, binary_sha, *, previous=None, paging=None, prep
     if paging is not None:
         prior, returned = _pressure_parent(h, run, previous, paging)
         scope = prior['repeat']['scope']
+        if pressure is not None:
+            prior = _reserve_parent(h, pressure, prior, returned)
         if prepare and not os.path.lexists(run/'headroom.json'):
             with h.guard.locks(shared_switch=False):
                 guard.Lane(h.coord, run, h.MODEL).check(idle=True)
@@ -374,12 +399,17 @@ def _plan(h, run, at, owner_sha, binary_sha, *, previous=None, paging=None, prep
                 h.attest(row, cfg, STOCK_SHA, profile=Profile.SOLO)
                 guard.require(owner == returned['owner'] and guard.digest(owner) == owner_sha and
                               h._router_owner() == returned['router'], 'preparation owner changed')
-                original = _sealed(previous/'plan.json')
-                guard.require(guard.digest(original) == ORIGINAL_PLAN, 'original loader bindings changed')
-                old_binary, last_binary, dense = previous/'infer-engine', paging/'infer-engine', pack/'dense.bin'
-                candidates = [(path, binding['inputs'][str(path)]['stamp']) for path, binding in
-                              ((old_binary, original), (last_binary, prior), (dense, prior))]
-                receipt = native_headroom.prepare(h, scope, row['gpu_pids'][0], (str(trunk), str(ple)), candidates)
+                if pressure is not None:
+                    import native_reserve
+                    guard.require(cfg == prior['cfg'] and argv[:6] == prior['argv'][:6], 'changed weight inputs')
+                    receipt = native_reserve.prepare(h, scope, row['gpu_pids'][0], prior)
+                else:
+                    original = _sealed(previous/'plan.json')
+                    guard.require(guard.digest(original) == ORIGINAL_PLAN, 'original loader bindings changed')
+                    old_binary, last_binary, dense = previous/'infer-engine', paging/'infer-engine', pack/'dense.bin'
+                    candidates = [(path, binding['inputs'][str(path)]['stamp']) for path, binding in
+                                  ((old_binary, original), (last_binary, prior), (dense, prior))]
+                    receipt = native_headroom.prepare(h, scope, row['gpu_pids'][0], (str(trunk), str(ple)), candidates)
                 _durable(run/'headroom.json', receipt)
         headroom = _sealed(run/'headroom.json')
         guard.require(headroom['after']['host']['free'] >= native_headroom.FLOOR, 'missing file headroom')
@@ -413,7 +443,7 @@ def _plan(h, run, at, owner_sha, binary_sha, *, previous=None, paging=None, prep
                 native_binary=str(binary), binary_sha256=binary_sha, argv=argv, inputs=bindings, tokens=tokens)
     if paging is not None:
         _match_previous(plan, prior, returned)
-        plan['repeat'] = dict(parent=PAGING_PLAN, journal=PAGING_RECEIPTS['native-cli.jsonl'], scope=scope,
+        plan['repeat'] = dict(parent=guard.digest(prior), journal=PAGING_RECEIPTS['native-cli.jsonl'], scope=scope,
                               output=ORIGINAL_OUTPUT, handback=PAGING_RETURN, preparation=guard.digest(headroom))
     elif previous is not None:
         _bind_paging(h, plan, previous)
@@ -506,14 +536,16 @@ def _execute(h, run, plan):
     digest = guard.digest(plan)
     operator()
     _unchanged(plan)
-    if plan['issue'] == PRESSURE_ISSUE:
+    if plan['issue'] in PRESSURE_STUDIES:
         admission = native_headroom.quiet()
+        _durable(run/'admission.json', admission)
+        native_headroom.check_quiet(admission['start'], admission['end'])
     at = guard.clock()
     validate_plan(plan, plan, digest, at)
     attempt = dict(plan=digest, issue=plan['issue'], track=TRACK, boot=plan['boot'], at=at, seconds=guard.limit(TRACK))
-    if plan['issue'] == PRESSURE_ISSUE:
+    if plan['issue'] in PRESSURE_STUDIES:
         attempt['admission'] = admission
-    if plan['issue'] in (PAGING_ISSUE, PRESSURE_ISSUE):
+    if 'repeat' in plan:
         attempt['terminal'] = _scope_sample(h, plan['repeat']['scope'])
     recovery = run/'recovery'
     _durable(run/'attempt.json', attempt)
@@ -532,7 +564,7 @@ def _execute(h, run, plan):
         h._router_closed()
         h.save(win.work/'native-rows.json', rows)
         validate_rows(rows, plan['tokens']['expected'])
-        if plan['issue'] in (PAGING_ISSUE, PRESSURE_ISSUE):
+        if 'repeat' in plan:
             panel.need(h.guard.sha(win.work/'native-worker/output.jsonl') == ORIGINAL_OUTPUT,
                        'native output changed from #189')
         return guard.digest(rows)
@@ -554,16 +586,16 @@ def _execute(h, run, plan):
             # Close the counter interval before the public answer check: a
             # reconnect can invalidate its idle proof. Never skip recovery.
             try:
-                if plan['issue'] in (PAGING_ISSUE, PRESSURE_ISSUE):
+                if 'repeat' in plan:
                     after = _scope_sample(h, plan['repeat']['scope'])
                     h.save(recovery/'terminal.json', after)
                     guard.require(after['oom'] == attempt['terminal']['oom'], 'terminal OOM during handoff')
             finally:
                 _recover(h, isolation, operator, window, recovery, at + guard.limit(TRACK))
-                if plan['issue'] == PRESSURE_ISSUE:
+                if plan['issue'] in PRESSURE_STUDIES:
                     final = native_headroom.final_check(admission['end'])
                     _durable(recovery/'host-final.json', final)
-        if plan['issue'] == PRESSURE_ISSUE:
+        if plan['issue'] in PRESSURE_STUDIES:
             panel.need(final['clean'], 'host paging or reclaim across full native handback')
         guard.require(window.restored and window.pending_unit is None and ledger.pending is None and
                       _sealed(window.work/'verified.json')['restarted'], 'missing completed native reservation')
@@ -596,9 +628,10 @@ def main():
     execute.add_argument('--plan-sha256', type=_sha_arg, required=True)
     for action in (freeze, execute):
         action.add_argument('--after-189', type=Path, help='sealed #189 directory for either subsequent study')
-        action.add_argument('--after-191', type=Path, help='sealed #191 directory for the file-headroom study')
+        action.add_argument('--after-191', type=Path, help='sealed #191 directory for a headroom study')
+        action.add_argument('--after-195', type=Path, help='unattempted #195 directory for the read-ahead study')
     freeze.add_argument('--prepare-headroom', action='store_true',
-                        help='release cached, unused loader files from the two sealed studies for #195')
+                        help='request the study-specific cache preparation on an authenticated idle host')
     args = cli.parse_args()
 
     os.umask(0o077)
@@ -612,15 +645,15 @@ def main():
 
     run = args.run
     freezing = args.action == 'freeze'
-    issue = _study(args.after_189, args.after_191)
+    issue = _study(args.after_189, args.after_191, args.after_195)
     if freezing:
-        guard.require(args.prepare_headroom == (issue == PRESSURE_ISSUE), 'wrong preparation for native ticket')
+        guard.require(args.prepare_headroom == (issue in PRESSURE_STUDIES), 'wrong preparation for native ticket')
     with _registration(run, h.D, freeze=freezing, issue=issue):
         path = run/'plan.json'
         if freezing:
             _freeze_requests(run)
             plan = _plan(h, run, guard.clock(), args.owner_sha256, args.binary_sha256, previous=args.after_189,
-                         paging=args.after_191, prepare=args.prepare_headroom)
+                         paging=args.after_191, pressure=args.after_195, prepare=args.prepare_headroom)
             _unchanged(plan)
             _durable(path, plan)
             print(guard.digest(plan))
@@ -630,7 +663,7 @@ def main():
                           'wrong native smoke plan digest or boot')
             validate_plan(saved, saved, args.plan_sha256, guard.clock())
             current = _plan(h, run, saved['at'], saved['owner_sha256'], saved['binary_sha256'],
-                            previous=args.after_189, paging=args.after_191)
+                            previous=args.after_189, paging=args.after_191, pressure=args.after_195)
             validate_plan(saved, current, args.plan_sha256, guard.clock())
             print(json.dumps(_execute(h, run, current), sort_keys=True, allow_nan=False))
 

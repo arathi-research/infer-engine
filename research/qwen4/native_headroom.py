@@ -33,9 +33,7 @@ def quiet():
     # One fixed observation, not a loop waiting for a favourable interval.
     start = _host()
     time.sleep(5)
-    end = _host()
-    check_quiet(start, end)
-    return dict(start=start, end=end)
+    return dict(start=start, end=_host())
 
 
 def final_check(start):

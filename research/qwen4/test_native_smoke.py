@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import native_headroom as pressure
+import native_reserve as reserve
 import run_native_smoke as smoke
 
 
@@ -238,6 +239,69 @@ class HeadroomTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'during admission'):
                     pressure.check_quiet(start, changed)
                 self.assertFalse(pressure.final_check(start)['clean'])
+
+
+class ReserveTest(unittest.TestCase):
+    def test_only_a_whole_cached_interior_away_from_live_or_special_pages(self):
+        pages = 8192
+        status = bytearray(pages)
+        cache = bytearray([1])*pages
+        status[1024] = 0x80  # present
+        status[3072] = 0x40  # swapped
+        status[4096] = 0x04  # guard
+        cache[6272] = 0
+        lo, count = reserve._extent(status, cache, pages*4096-1, 0)
+        self.assertEqual((lo, count), (5120, 1024))
+        self.assertEqual(status[lo:lo+count], bytes(count))
+        self.assertEqual(cache[lo:lo+count], b'\x01'*count)
+        self.assertIsNone(reserve._extent(status, bytes(pages), pages*4096, 0))
+        self.assertIsNone(reserve._extent(status, cache, pages*4096, 4 << 30))
+        with self.assertRaisesRegex(RuntimeError, 'incomplete'):
+            reserve._extent(status, cache[:-1], pages*4096, 0)
+
+    def test_extent_budget_and_retention_are_per_page_not_just_counts(self):
+        pages = 1 << 20
+        cached, status = b'\x01'*pages, bytes(pages)
+        self.assertEqual(reserve._extent(status, cached, pages*4096, 0), (512, 524288))
+        self.assertEqual(reserve._extent(status, cached, pages*4096, 3 << 30), (512, 131072))
+        self.assertEqual(reserve._retained(b'\x81\x00', b'\xa1\x00')['pages'], 1)
+        with self.assertRaisesRegex(RuntimeError, 'page set'):
+            reserve._retained(b'\x81\x00', b'\x00\x81')
+        with self.assertRaisesRegex(RuntimeError, 'page set'):
+            reserve._retained(b'\x81\x00', b'\x81')
+
+    def test_predecessor_cannot_be_substituted_or_spent(self):
+        with self.assertRaisesRegex(RuntimeError, 'incomplete native history'):
+            smoke._study(Path('first'), None, Path('third'))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = {'before': {}, 'after': {}}
+            first = dict(repeat={'scope': ['terminal']})
+            previous = dict(repeat=dict(parent=smoke.PAGING_PLAN, scope=['terminal'],
+                                        preparation=smoke.guard.digest(data)))
+            with (patch.object(smoke, '_prior', return_value=previous),
+                  patch.object(smoke, '_match_previous'), patch.object(smoke, '_sealed', return_value=data)):
+                for name in ('attempt.json', 'native-cli.jsonl', 'comparison', 'recovery'):
+                    path = root/name
+                    path.touch()
+                    with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, 'unattempted'):
+                        smoke._reserve_parent(None, root, first, {})
+                    path.unlink()
+
+    def test_failed_reserve_is_recorded_before_any_interruption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            plan = dict(issue=197, inputs={})
+            before = dict(free=2 << 30, available=32 << 30)
+            failed = dict(start=before, end=dict(before, free=(2 << 30)-1))
+            modules = {'deep256_campaign_window': SimpleNamespace(Window=None, operator=lambda: None),
+                       'deep256_isolation': SimpleNamespace()}
+            with (patch.dict(sys.modules, modules), patch.object(pressure, 'quiet', return_value=failed),
+                  self.assertRaisesRegex(RuntimeError, 'physical headroom')):
+                smoke._execute(None, run, plan)
+            self.assertEqual(json.loads((run/'admission.json').read_text()), failed)
+            self.assertFalse((run/'attempt.json').exists())
+            self.assertFalse((run/'recovery').exists())
 
 
 class RecoveryTest(unittest.TestCase):
