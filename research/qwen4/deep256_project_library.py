@@ -175,13 +175,13 @@ def lib_reconcile_returns(loans, scans):
 def lib_checkout_new(active, scans):
     remaining = max(0, 4 - active)
     accepted = []
-    seen = set()
+    seen = {}
     for copy, status in scans:
         if len(accepted) == remaining:
             break
         if copy in seen:
             continue
-        seen.add(copy)
+        seen[copy] = True
         if status == "available":
             accepted.append(copy)
     return accepted
@@ -190,12 +190,12 @@ def lib_checkout_new(active, scans):
 def lib_checkout_new(active, scans):
     remaining = max(0, 2 - active)
     accepted = []
-    seen = set()
+    seen = {}
     for copy, status in scans:
         if len(accepted) == remaining:
             break
         if status == "available" and copy not in seen:
-            seen.add(copy)
+            seen[copy] = True
             accepted.append(copy)
     return accepted
 ''',
@@ -212,12 +212,12 @@ def lib_checkout_new(active, scans):
 def lib_checkout_new(active, scans):
     remaining = max(0, 4 - active)
     accepted = []
-    seen = set()
+    seen = {}
     for copy, status in scans:
         if len(accepted) == remaining:
             break
         if status == "available" and copy not in seen:
-            seen.add(copy)
+            seen[copy] = True
             accepted.append(copy)
     return accepted
 '''),
