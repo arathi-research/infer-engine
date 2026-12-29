@@ -112,6 +112,7 @@
 | [Public 134 · Native full-backing source integrity](epochs/public-134.md) | 120 tensor ranges and 120 sampled blobs matched exactly; live backing still unproven. |
 | [Public 135 · Cold escalation budget on twelve harder repairs](epochs/public-135.md) | 8,192 fixed routing assignments: the three-extra-call prompt screen passed in each domain. |
 | [Public 136 · Recompute adaptive admissions with full RAM backing](epochs/public-136.md) | The blocking selector kept identical maps and removed both writer groups’ return transfers. Automatic scheduling remains unmeasured. |
+| [Public 137 · Short-first repairs on a harder mirrored panel](epochs/public-137.md) | Both fresh runs solved 9/12. The second needed insurance on the regression; timing rejected at return. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
