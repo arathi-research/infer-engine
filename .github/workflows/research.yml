@@ -59,6 +59,8 @@ jobs:
           test_deep256_arena_schedule
           test_deep256_dual_build test_deep256_hard_panel
           test_deep256_hard_score test_deep256_campaign_hard
+          test_deep256_arena_native test_deep256_arena_score
+          test_deep256_campaign_arena
           test_deep256_shared_writer test_deep256_fixed_trace test_deep256_iq4_screen
           test_deep256_iq4_gate test_deep256_nano_panel test_deep256_nano_guard
           test_deep256_nano_profiles test_deep256_agent_archive test_deep256_agent_panel
