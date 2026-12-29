@@ -95,6 +95,7 @@
 | [Public 102 · An extra GPU tier for repeated CPU experts](epochs/public-102.md) | An extra 128 MiB covered over a third of CPU rows but needed more fills than jobs saved. Retain the current cache |
 | [Public 103 · RAM backing for evicted GPU experts](epochs/public-103.md) | 2 GiB of incremental backing missed 960 cold evictions. Test retaining original weight backing at load, not a larger FIFO |
 | [Public 104 · What native cache counters say about long requests](epochs/public-104.md) | No 240K+ rows among 887 observations. No estimate of warm coverage or engine latency ratio |
+| [Public 105 · Calibrating independent checks on fresh repository repairs](epochs/public-105.md) | 12/12 reference repairs passed. Disjoint cases caught every partial repair missed by primary checks |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
