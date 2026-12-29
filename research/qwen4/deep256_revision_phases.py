@@ -10,10 +10,7 @@ import deep256_paging_fences as fences
 from deep256_panel import _json, digest, need
 
 
-_PHASES = ('stock', 'drained', 'S1-ready', 'S1-graded', 'S1-released',
-           'S2-ready', 'S2-graded', 'S2-released', 'returned')
-_GAPS = ('drain', 'startup', 'graded', 'release', 'startup', 'graded', 'release', 'restore')
-_READY = (2, 5)
+_REVISION = ('S1', 'S2')
 
 
 def _owner(raw, parent):
@@ -96,14 +93,24 @@ def analyze(source: Path) -> dict:
     """Account for nine scans and eight disjoint gaps. Observed counts cover known spans only."""
     try:
         raw = (source/'phase-fences.jsonl').read_bytes()
-        receipts = [(source/'comparison'/arm/'owner.json').read_bytes() for arm in ('S1', 'S2')]
+        receipts = [(source/'comparison'/arm/'owner.json').read_bytes() for arm in _REVISION]
     except OSError:
         return dict(available=False)
+    return account(raw, receipts, _REVISION)
+
+
+def account(raw, receipts, order):
+    """Attribute only disjoint, owner-bound gaps in the supplied worker order."""
+    need(len(order) == len(receipts) == len(set(order)) > 0, 'ambiguous phase order')
+    stages = ('ready', 'graded', 'released')
+    phases = ('stock', 'drained', *(arm+'-'+stage for arm in order for stage in stages), 'returned')
+    names = ('drain', *('startup', 'graded', 'release') * len(order), 'restore')
+    ready = range(2, len(phases)-1, 3)
     lines = raw.split(b'\n')
-    need(len(lines) == len(_PHASES)+1 and not lines[-1], 'incomplete phase journal')
+    need(len(lines) == len(phases)+1 and not lines[-1], 'incomplete phase journal')
     samples = []
     previous = 0
-    for phase, line in zip(_PHASES, lines):
+    for phase, line in zip(phases, lines):
         row = _json(line)
         need(isinstance(row, dict) and row.keys() == {'at', 'phase', 'sample'} and row['phase'] == phase
              and type(row['at']) in (int, float) and previous < row['at'] < math.inf, 'wrong phase sequence')
@@ -111,8 +118,8 @@ def analyze(source: Path) -> dict:
         samples.append(row['sample'])
     stock = samples[0].get('worker') if isinstance(samples[0], dict) else None
     need(isinstance(stock, str) and fences._STOCK.fullmatch(stock), 'invalid stock worker target')
-    owners = {i: _owner(r, stock.rpartition('/')[0]) for i, r in zip(_READY, receipts)}
-    need(all(len({o[k] for o in owners.values()}) == 2 for k in ('unit', 'invocation')), 'reused phase owner')
+    owners = {i: _owner(r, stock.rpartition('/')[0]) for i, r in zip(ready, receipts, strict=True)}
+    need(all(len({o[k] for o in owners.values()}) == len(order) for k in ('unit', 'invocation')), 'reused phase owner')
     for i, sample in enumerate(samples):
         owner = owners.get(i) or owners.get(i-1)
         target = owner['group'] if owner else stock
@@ -122,7 +129,7 @@ def analyze(source: Path) -> dict:
         if owner:
             need(stock not in sample['before']['groups'] and stock not in sample['after']['groups'],
                  'unexpected stock group during trial')
-        elif i in (1, 4, 7):
+        elif 0 < i < len(phases)-1:
             need(all(e['groups'][stock] is None and e['members'] is None and not e['listed']
                      for e in (sample['before'], sample['after'])) and sample['memory_stat_pages'][stock] is None,
                  'unexpected stock observation during drain')
@@ -134,12 +141,12 @@ def analyze(source: Path) -> dict:
     gaps = [_host(a['after'], b['before']) for a, b in pairwise(samples)]
     top = [_cut(a, b, d) for (a, b), d in zip(pairwise(samples), gaps)]
     top_deltas = [d if isinstance(cut, dict) else cut for d, cut in zip(gaps, top)]
-    workers = [_cut(samples[i], samples[i+1], gaps[i], owners[i]) for i in _READY]
-    rest = [None if isinstance(w, str) else fences._delta(w, gaps[i]) for i, w in zip(_READY, workers)]
+    workers = [_cut(samples[i], samples[i+1], gaps[i], owners[i]) for i in ready]
+    rest = [None if isinstance(w, str) else fences._delta(w, gaps[i]) for i, w in zip(ready, workers)]
     return dict(available=True, evidence_sha256=digest([hashlib.sha256(b).hexdigest() for b in (raw, *receipts)]),
                 stock_boundaries_observed=stock_observed, global_pages=_pages(scans + gaps),
                 in_scan=_pages(scans), between_scans=_pages(gaps),
                 gaps=[dict(phase=phase, pswpin_pages=d[0] if d else None, pswpout_pages=d[1] if d else None,
                            top_level_pages=cut if isinstance(cut, dict) else None)
-                      for phase, d, cut in zip(_GAPS, gaps, top)],
+                      for phase, d, cut in zip(names, gaps, top, strict=True)],
                 top_level=_summary(top_deltas), live_worker=_summary(workers), live_rest=_pages(rest))
