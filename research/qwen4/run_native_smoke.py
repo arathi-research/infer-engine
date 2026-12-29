@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+"""Freeze or consume the single issue #189 standalone inference smoke window."""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+
+import deep256_campaign_guard as guard
+from deep256_campaign_profile import Profile
+import deep256_panel as panel
+import native_worker
+
+ISSUE, TRACK, BRANCH = 189, guard.NATIVE_CLI, 'epoch/189-native-engine'
+STOCK_SHA = '154007b88ddd2f0751fd56f3b9aafe11fc94f6f8722a5b30b42b3a4705b608d3'
+TRUNK_SHA = '2d1d1cd54a2020ada6740f8b629ab2a82348f710751d67750ba477958e6fe7f7'
+PLE_SHA = '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4'
+STOCK_ARM = 'mtp1-sp4-kvk8v4-vr2048-pw13-pleram'
+CONTEXT, WORKERS, SLOTS = 262144, 13, 4096
+MINIMUM_S = 201  # Leave time for the stock ten-sample drain before the 185 s worker gate.
+VOCAB, STOPS = 248320, (248044, 248046)
+CASES = (
+    ('Add 17 and 25. Reply using the exact format "The sum is N", replacing N with the result. '
+     'Do not add punctuation or explain.', 'The sum is 42'),
+    ('Inventory: A17 = copper bell; B23 = violet lantern. What is the item for B23? '
+     'Return only the two words naming the item, with no punctuation.', 'violet lantern'),
+)
+TOKENIZER_FILES = ('chat_template.jinja', 'merges.txt', 'vocab.json', 'tokenizer.json', 'token_type.json')
+PUBLIC_PROMPT, PUBLIC_ANSWER = 'Reply with exactly these two words and no punctuation: picker ready', 'picker ready'
+
+
+def requests():
+    return [*(dict(prompt=prompt, max_tokens=24) for prompt, _ in (*CASES, CASES[0])),
+            dict(prompt=CASES[0][0], max_tokens=1)]
+
+
+def worker_args(run, cfg):
+    def path(flag):
+        args = cfg['args']
+        guard.require(args.count(flag) == 1 and args.index(flag) + 1 < len(args), 'unbound stock model input')
+        p = Path(args[args.index(flag) + 1])
+        guard.require(p.is_absolute(), 'stock model input is not absolute')
+        return str(p)
+
+    return ['--pack', path('--pack'), '--native', path('--native'), '--ple-gguf', path('--ple-gguf'),
+            '--context', str(CONTEXT), '--workers', str(WORKERS), '--expert-slots', str(SLOTS),
+            '--requests-file', str(run/'requests.json'), '--guarded']
+
+
+def _ids(value):
+    return isinstance(value, list) and bool(value) and all(type(i) is int and 0 <= i < VOCAB for i in value)
+
+
+def validate_rows(rows, expected):
+    need = panel.need
+    fields = {'text', 'ids', 'prompt_tokens', 'completion_tokens', 'finish_reason', 'stop_id'}
+    all_requests = requests()
+    need(isinstance(rows, list) and len(rows) == len(expected) == len(all_requests), 'wrong native case count')
+    for i, (row, want, request) in enumerate(zip(rows, expected, all_requests, strict=True)):
+        need(isinstance(row, dict) and row.keys() == fields, f'native case {i + 1}: invalid output schema')
+        ids, n, k = row['ids'], row['prompt_tokens'], row['completion_tokens']
+        need(_ids(ids) and all(token not in STOPS for token in ids) and type(n) is type(k) is int and
+             n == want['prompt_tokens'] and 0 < n < CONTEXT and k == len(ids),
+             f'native case {i + 1}: invalid token ids or counts')
+        need(ids == want['ids'] and row['text'] == want['text'], f'native case {i + 1}: exact answer mismatch')
+        if request['max_tokens'] > 1:
+            need(row['finish_reason'] == 'stop' and type(row['stop_id']) is int and row['stop_id'] in STOPS and
+                 1 < k < request['max_tokens'], f'native case {i + 1}: missing multi-token EOS completion')
+        else:
+            need(row['finish_reason'] == 'length' and row['stop_id'] is None and k == 1 and
+                 ids == rows[0]['ids'][:1] and n == rows[0]['prompt_tokens'], 'native length control mismatch')
+    need(rows[0]['ids'] != rows[1]['ids'] and rows[0]['text'] != rows[1]['text'], 'independent results are not distinct')
+    need(rows[2] == rows[0], 'repeated native completion or EOS changed after the independent request')
+
+
+def validate_plan(saved, current, sha, now):
+    guard.require(guard.digest(saved) == sha == guard.digest(current), 'native smoke plan or input drift')
+    at = saved['at']
+    guard.require(guard._time(at) and at <= now <= at + guard.LIFETIME - guard.limit(TRACK),
+                  'stale native smoke plan or boot clock rollback')
+
+
+def _durable(path, data):
+    text = json.dumps(data, sort_keys=True, allow_nan=False) + '\n'
+    with path.open('x') as out:
+        os.fchmod(out.fileno(), 0o400)
+        out.write(text)
+        out.flush()
+        os.fsync(out.fileno())
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _sealed(path):
+    guard.owned(path, mode=0o400)
+    return panel._json(path.read_text())
+
+
+def _freeze_requests(run):
+    path = run/'requests.json'
+    if os.path.lexists(path):
+        guard.require(guard.digest(_sealed(path)) == guard.digest(requests()), 'unsealed or different native requests')
+    else:
+        _durable(path, requests())
+
+
+@contextmanager
+def _registration(run, root, *, freeze):
+    guard.private(run, root, ISSUE)
+    # Serialize registration across all issue directories, not only the requested one.
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        names = ('attempt.json', TRACK+'.json', TRACK+'.jsonl', 'comparison', 'recovery', 'decision.json')
+        for sibling in root.glob(f'public-{ISSUE}-????????'):
+            for name in ('plan.json', *names):
+                if os.path.lexists(sibling/name):
+                    guard.require(sibling == run and not freeze and name == 'plan.json',
+                                  'native smoke already registered or attempted')
+        yield
+    finally:
+        os.close(fd)
+
+
+class SmokeLedger(guard.Ledger):
+    total = guard.limit(TRACK)
+    caps = {TRACK: total}
+
+    def __init__(self, run, attempt, plan):
+        super().__init__(run/(TRACK+'.jsonl'), plan['boot'], [guard.initial(plan['boot'], plan['at'])])
+        self.attempt = attempt
+        self.prev = guard.digest(attempt)
+
+    def reserve(self, issue, track, plan):
+        guard.require((issue, track, plan) == (ISSUE, TRACK, self.attempt['plan']), 'wrong native reservation scope')
+        # The interruption starts before the pollers are paused. Charge that time too.
+        guard.require(self.attempt['at'] <= guard.clock() < self.attempt['at'] + self.total - guard.RESERVE,
+                      'native interruption exhausted before reservation')
+        return self._append('reserve', self.attempt['at'], issue=issue, track=track, plan=plan, seconds=self.total)
+
+
+def _stamp(path):
+    resolved = path.resolve(strict=True)
+    st = resolved.stat()
+    guard.require(stat.S_ISREG(st.st_mode) and st.st_size > 0, 'invalid native smoke input')
+    return [str(resolved), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def _bindings(h, paths):
+    result = {}
+    for path in sorted(paths):
+        before = _stamp(path)
+        sha = h.guard.sha(path)
+        guard.require(before == _stamp(path), 'native smoke input changed while hashing')
+        result[str(path)] = dict(stamp=before, sha=sha)
+    return result
+
+
+def _unchanged(plan):
+    guard.require(all(_stamp(Path(path)) == binding['stamp'] for path, binding in plan['inputs'].items()),
+                  'native smoke inputs changed after hashing')
+
+
+def _reference(terminal, tokenizer):
+    frontend = panel._local('serve.frontend', terminal)
+    version = f'python{sys.version_info.major}.{sys.version_info.minor}'
+    sys.path.append(str(terminal.parents[1]/'pack-venv/lib'/version/'site-packages'))
+    try:
+        ref = panel._local('strata_tokenizer', terminal/'tools')
+    finally:
+        sys.path.pop()
+    template = frontend.ChatTemplate(tokenizer/'chat_template.jinja')
+    vocab = json.loads((tokenizer/'vocab.json').read_text())
+    tokens = [None] * len(vocab)
+    for token, index in vocab.items():
+        tokens[index] = token
+    cfg = json.loads((tokenizer/'tokenizer.json').read_text())
+    tok = ref.Tokenizer(tokens, (tokenizer/'merges.txt').read_text().split('\n'),
+                        json.loads((tokenizer/'token_type.json').read_text()), cfg['pre'],
+                        cfg.get('special_ids') or None, normalizer=cfg.get('normalizer'))
+    prompt_ids, expected = [], []
+    def render(prompt):
+        return template.render([dict(role='user', content=prompt)], reasoning_effort='off')
+
+    sentinel = 'NATIVE SMOKE USER FIELD'
+    reference = render(sentinel)
+    guard.require(reference.count(sentinel) == 1, 'ambiguous reference prompt span')
+    start = reference.index(sentinel)
+    prefix, suffix = reference[:start], reference[start + len(sentinel):]
+    for prompt, answer in CASES:
+        rendered = render(prompt)
+        guard.require(rendered == prefix + prompt + suffix, 'unexpected reference chat rendering')
+        ids = tok.encode(rendered, parse_special=True, plain=[(start, start + len(prompt))])
+        answer_ids = tok.encode(answer)
+        guard.require(_ids(ids) and _ids(answer_ids) and len(answer_ids) > 1 and tok.decode(answer_ids) == answer,
+                      'invalid installed reference tokenization')
+        prompt_ids.append(ids)
+        expected.append(dict(prompt_tokens=len(ids), ids=answer_ids, text=answer))
+    first = expected[0]['ids'][:1]
+    return [*prompt_ids, prompt_ids[0], prompt_ids[0]], [
+        *expected, expected[0], dict(prompt_tokens=len(prompt_ids[0]), ids=first, text=tok.decode(first))]
+
+
+def _preflight(binary, argv, terminal):
+    pack = Path(argv[1])
+    prompt_ids, expected = _reference(terminal, pack/'tokenizer')
+    proc = subprocess.run([str(binary), '--tokenize', '--pack', str(pack), '--requests-file', argv[-2]],
+                          env={'PATH': '/usr/bin:/bin', 'CUDA_VISIBLE_DEVICES': ''}, timeout=30,
+                          stdin=subprocess.DEVNULL, capture_output=True, check=False)
+    guard.require(proc.returncode == 0 and not proc.stderr, 'native tokenizer preflight failed')
+    rows = [panel._json(line) for line in proc.stdout.splitlines()]
+    guard.require(len(rows) == len(prompt_ids) and all(
+        isinstance(row, dict) and row.keys() == {'ids', 'text'} and isinstance(row['text'], str) and
+        _ids(row['ids']) and row['ids'] == ids for row, ids in zip(rows, prompt_ids)),
+        'native tokenizer differs from installed reference')
+    return dict(prompt_ids=guard.digest(prompt_ids), expected=expected)
+
+
+def _plan(h, run, at, owner_sha, binary_sha):
+    from deep256_retry_manifest import RELEASE, RELEASE_SHA
+
+    def git(*args):
+        return subprocess.check_output(['git', '-C', h.R.parents[1], *args], text=True, timeout=10).strip()
+
+    guard.require(git('branch', '--show-current') == BRANCH and
+                  not git('status', '--porcelain', '--untracked-files=all'), 'unapproved branch or dirty smoke source')
+    revision = git('rev-parse', 'HEAD')
+    guard.require(shutil.disk_usage(run).free >= 16 << 30 and h.guard.sha(RELEASE) == RELEASE_SHA and
+                  h.native.qwen4_strata_selected_arm(h.MODEL) == STOCK_ARM, 'disk reserve or sealed stock drift')
+    cfg = h.control()
+    boot = h.rt.boot_id()
+    binary = run/'infer-engine'
+    guard.owned(binary)
+    guard.require(os.access(binary, os.X_OK), 'native binary is not executable')
+    argv = worker_args(run, cfg)
+    pack, trunk, ple = map(Path, (argv[1], argv[3], argv[5]))
+    terminal = h.S/'repo/terminal'
+    external = {Path(m.__file__) for m in (h.rt, h.coord)}
+    sealed = {h.APP/'scripts'/name: binding['sha256'] for name, binding in h.guard.load(RELEASE)['files'].items()}
+    files = {binary, run/'requests.json', Path(cfg['exe']), Path(sys.executable), RELEASE, trunk, ple,
+             *(pack/name for name in ('dense.bin', 'index.txt', 'native_experts.txt', 'expert-profile-40x256.bin')),
+             *(pack/'tokenizer'/name for name in TOKENIZER_FILES),
+             *(terminal/name for name in ('tools/strata_tokenizer.py', 'serve/__init__.py',
+                                          'serve/frontend.py', 'serve/toolformat.py')),
+             *(Path(cfg['lib_dirs'][0])/lib for lib in ('libcudart.so.12', 'libcublas.so.12', 'libcublasLt.so.12')),
+             Path('/usr/bin/systemd-run'), Path('/usr/bin/env'),
+             *(Path.home()/'dev/infer-deploy/bin'/name for name in ('status', 'verify-sealed-sync')), *external, *sealed}
+    bindings = _bindings(h, files)
+    guard.require(all(bindings[str(path)]['sha'] == sha for path, sha in sealed.items()) and
+                  bindings[str(binary)]['sha'] == binary_sha and bindings[cfg['exe']]['sha'] == STOCK_SHA and
+                  bindings[str(trunk)]['sha'] == TRUNK_SHA and bindings[str(ple)]['sha'] == PLE_SHA and
+                  guard.digest(_sealed(run/'requests.json')) == guard.digest(requests()),
+                  'unpinned native executable, stock, model weights, or requests')
+    tokens = _preflight(binary, argv, terminal)
+    with h.guard.locks(shared_switch=False):
+        guard.Lane(h.coord, run, h.MODEL).check(idle=True)
+        row, owner = h.admit()
+        h.attest(row, cfg, STOCK_SHA, profile=Profile.SOLO)
+        router = h._router_owner()
+    guard.require(guard.digest(owner) == owner_sha and owner['boot'] == boot == h.rt.boot_id(),
+                  'unexpected stock owner or boot')
+    return dict(schema=1, run=str(run), issue=ISSUE, track=TRACK, at=at, boot=boot, predecessor=owner,
+                owner_sha256=owner_sha, router=router, revision=revision, cfg=cfg, binary=STOCK_SHA,
+                profile=Profile.SOLO.name, seconds=guard.limit(TRACK), recovery=guard.RESERVE, minimum_s=MINIMUM_S,
+                native_binary=str(binary), binary_sha256=binary_sha, argv=argv, inputs=bindings, tokens=tokens)
+
+
+def _public_result(response, models):
+    need = guard.require
+    need(isinstance(response, dict) and response.get('model') in models, 'wrong public smoke model')
+    choices, usage = response.get('choices'), response.get('usage')
+    need(isinstance(choices, list) and len(choices) == 1 and isinstance(choices[0], dict) and
+         isinstance(usage, dict), 'invalid public smoke response')
+    choice = choices[0]
+    message = choice.get('message')
+    count, output, total = (usage.get(k) for k in ('prompt_tokens', 'completion_tokens', 'total_tokens'))
+    need(isinstance(message, dict) and message.get('role') == 'assistant' and message.get('content') == PUBLIC_ANSWER and
+         choice.get('finish_reason') == 'stop' and type(count) is type(output) is type(total) is int and
+         0 < count < CONTEXT and 0 < output < 16 and total == count + output, 'public stock generation failed')
+    return dict(model=response['model'], prompt_tokens=count, completion_tokens=output,
+                finish_reason='stop', answer_sha256=guard.digest(PUBLIC_ANSWER))
+
+
+def _verify_window_return(window, owner, router):
+    plan, work = window.plan, window.work
+    old_owner, old_router = plan['predecessor'], plan['router']
+    guard.require(window.pending_unit is None, 'native trial remains bound')
+    restarted = owner != old_owner
+    verified = work/'verified.json'
+    if os.path.lexists(verified):
+        guard.require(window.restored and _sealed(verified) == dict(owner=owner, restarted=restarted, idle=True),
+                      'unverified native stock return')
+    else:
+        # A failed admission can create comparison/ without ever stopping stock.
+        guard.require(not restarted and not any(os.path.lexists(work/name) for name in
+                      ('release.jsonl', 'recovery-settle.jsonl', 'restored.json')), 'unverified native stock return')
+    if restarted:
+        guard.require(_sealed(work/'restored.json') == owner and owner['boot'] == plan['boot'] and
+                      owner['invocation'] != old_owner['invocation'], 'unverified stock restart')
+
+    before, after = work/'router-before.json', work/'router-after.json'
+    closed = os.path.lexists(work/'router-closed.json')
+    if os.path.lexists(before):
+        guard.require(_sealed(before) == old_router, 'unverified picker predecessor')
+    if os.path.lexists(after):
+        guard.require(os.path.lexists(before) and _sealed(after) == router and
+                      router['invocation'] != old_router['invocation'] and (not restarted or closed),
+                      'unverified picker restart')
+    else:
+        guard.require(not restarted and router == old_router and not closed, 'unverified picker return')
+
+
+def _recover(h, isolation, operator, window, recovery, until):
+    def budget():
+        left = until - guard.clock()
+        guard.require(left > 0, 'native smoke recovery exceeded cap')
+        return left
+
+    # Chat requires the router to obtain a shared switch lease. Keep the
+    # campaign lock exclusive and reattest both owners after the request.
+    with h.guard.locks():
+        window.lane.check(idle=True)
+        row, owner = h.admit(returning=True)
+        plan = window.plan
+        h.attest(row, plan['cfg'], STOCK_SHA, profile=Profile.SOLO)
+        router = h._router_owner()
+        _verify_window_return(window, owner, router)
+        pollers = _sealed(recovery/'pollers.json')
+        guard.require(pollers['after'] == isolation._running(h) and
+                      all(pollers['before'][key]['invocation'] != pollers['after'][key]['invocation']
+                          for key in isolation.POLLERS), 'unverified polling collector return')
+        h.save(recovery/'stock.json', dict(owner=owner, router=router, alias=h.ALIAS, lane='idle'))
+        response = h.request(8090, '/v1/chat/completions', h.live_key(), timeout=min(30, budget()),
+                             body=dict(model=h.ALIAS, messages=[dict(role='user', content=PUBLIC_PROMPT)],
+                                       reasoning_effort='off', chat_template_kwargs={'enable_thinking': False},
+                                       temperature=0, seed=189, max_tokens=16, cache_prompt=False))
+        public = _public_result(response, (h.ALIAS, h.MODEL))
+        row, current = h.admit(returning=True)
+        h.attest(row, plan['cfg'], STOCK_SHA, profile=Profile.SOLO)
+        guard.require(current == owner and h._router_owner() == router, 'stock or picker changed during public smoke')
+        window.lane.check(idle=True)
+        operator()
+        budget()
+        h.save(recovery/'verified.json', dict(owner=owner, router=router, alias=h.ALIAS, public=public, at=guard.clock()))
+
+
+def _execute(h, run, plan):
+    from deep256_campaign_window import Window, operator
+    import deep256_isolation as isolation
+
+    digest = guard.digest(plan)
+    operator()
+    _unchanged(plan)
+    at = guard.clock()
+    validate_plan(plan, plan, digest, at)
+    attempt = dict(plan=digest, issue=ISSUE, track=TRACK, boot=plan['boot'], at=at, seconds=guard.limit(TRACK))
+    recovery = run/'recovery'
+    _durable(run/'attempt.json', attempt)
+    recovery.mkdir(mode=0o700)
+    ledger = SmokeLedger(run, attempt, plan)
+    window = Window(run, plan, ledger)
+
+    def compare(win):
+        isolation.paused(h)
+        h._router_closed()
+        guard.require(_sealed(win.work/'router-before.json') == plan['router'], 'picker changed before native smoke')
+        _unchanged(plan)
+        rows = native_worker.run_worker(win, Path(plan['native_binary']), plan['argv'], plan['binary_sha256'],
+                                        len(requests()))
+        isolation.paused(h)
+        h._router_closed()
+        h.save(win.work/'native-rows.json', rows)
+        validate_rows(rows, plan['tokens']['expected'])
+        return guard.digest(rows)
+
+    failure = None
+    old_handlers = {sig: signal.signal(sig, lambda *_: h.cancelled.set())
+                    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        try:
+            with isolation.suspend(h, run, recovery, track=TRACK):
+                try:
+                    rows_sha = window.execute(compare)
+                except BaseException as exc:
+                    # Let suspend record normal poller return even when local quality fails.
+                    failure = exc
+            if failure is not None:
+                raise failure
+        finally:
+            _recover(h, isolation, operator, window, recovery, at + guard.limit(TRACK))
+        guard.require(window.restored and window.pending_unit is None and ledger.pending is None and
+                      _sealed(window.work/'verified.json')['restarted'], 'missing completed native reservation')
+        receipt = dict(plan_sha256=digest, journal_sha256=h.guard.sha(ledger.path), native_rows_sha256=rows_sha,
+                       public_smoke_sha256=h.guard.sha(recovery/'verified.json'), native_processes=1,
+                       independent_prompts=len(CASES), session_repeats=1, length_controls=1,
+                       result='passed', deployment=False)
+        _durable(run/'decision.json', receipt)
+        return receipt
+    finally:
+        for sig, handler in old_handlers.items():
+            signal.signal(sig, handler)
+
+
+def _sha_arg(value):
+    if not re.fullmatch('[a-f0-9]{64}', value):
+        raise argparse.ArgumentTypeError('expected a lowercase SHA-256 digest')
+    return value
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    actions = cli.add_subparsers(dest='action', required=True)
+    freeze = actions.add_parser('freeze')
+    freeze.add_argument('run', type=Path)
+    freeze.add_argument('--owner-sha256', type=_sha_arg, required=True)
+    freeze.add_argument('--binary-sha256', type=_sha_arg, required=True)
+    execute = actions.add_parser('execute')
+    execute.add_argument('run', type=Path)
+    execute.add_argument('--plan-sha256', type=_sha_arg, required=True)
+    args = cli.parse_args()
+
+    os.umask(0o077)
+    guard.require(not any(k.startswith(('STRATA_', 'QWEN4_')) for k in os.environ) and
+                  not any(os.environ.get(k) for k in ('CUDA_VISIBLE_DEVICES', 'PYTHONPATH', 'LD_LIBRARY_PATH',
+                                                      'LD_PRELOAD', 'LD_AUDIT')),
+                  'clear inherited experiment settings')
+    import deep256_host as h
+    import gpu_data_root
+    gpu_data_root.require_shared_data_root()
+
+    run = args.run
+    freezing = args.action == 'freeze'
+    with _registration(run, h.D, freeze=freezing):
+        path = run/'plan.json'
+        if freezing:
+            _freeze_requests(run)
+            plan = _plan(h, run, guard.clock(), args.owner_sha256, args.binary_sha256)
+            _unchanged(plan)
+            _durable(path, plan)
+            print(guard.digest(plan))
+        else:
+            saved = _sealed(path)
+            guard.require(guard.digest(saved) == args.plan_sha256 and saved['boot'] == h.rt.boot_id(),
+                          'wrong native smoke plan digest or boot')
+            validate_plan(saved, saved, args.plan_sha256, guard.clock())
+            current = _plan(h, run, saved['at'], saved['owner_sha256'], saved['binary_sha256'])
+            validate_plan(saved, current, args.plan_sha256, guard.clock())
+            print(json.dumps(_execute(h, run, current), sort_keys=True, allow_nan=False))
+
+
+if __name__ == '__main__':
+    main()
