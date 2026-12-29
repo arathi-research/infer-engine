@@ -129,7 +129,7 @@ jobs:
           test_deep256_minimum_exposure test_deep256_minimum_score
           test_deep256_forced_taps test_deep256_forced_picks test_deep256_campaign_frontier
           test_deep256_worker test_deep256_worker_state test_deep256_worker_io
-          test_native_smoke test_native_worker
+          test_native_smoke test_native_worker test_native_paging
 
   epoch:
     if: github.event_name == 'pull_request' && (startsWith(github.head_ref, 'epoch/') || contains(github.event.pull_request.labels.*.name, 'epoch'))

@@ -28,9 +28,12 @@ def _counters():
 
 class Host:
     """One host window across admission, both blocking switches and the panel."""
-    def __init__(self, pager, boot_id):
+    def __init__(self, pager, boot_id, *, trace=None):
         self.boot_id = boot_id
         self.paging = pager(_counters())
+        self.trace = trace
+        if trace is not None:
+            trace.observe(self.paging.base)
         self.samples = self.warnings = self.max_elapsed_ns = 0
         self.violations = []
         self.interrupt = None
@@ -64,6 +67,8 @@ class Host:
         self.max_elapsed_ns = max(self.max_elapsed_ns, event['elapsed_ns'])
         for reason in event['violations']:
             self._fail(reason)
+        if self.trace is not None:
+            self.trace.observe(row)
 
     def _watch(self):
         # Latch failures, but continue observing through recovery. Always take

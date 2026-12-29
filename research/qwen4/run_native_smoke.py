@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -168,11 +169,28 @@ def _stamp(path):
     return [str(resolved), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
 
 
+def _stream_sha(path, size):
+    # Linux 6.14+ RWF_DONTCACHE. Unlike FADV_DONTNEED, leave pre-existing
+    # hot pages alone. Fail preflight on unsupported filesystems or short EOF.
+    flags = getattr(os, 'RWF_DONTCACHE', 0x80)
+    block = memoryview(bytearray(1 << 20))
+    digest = hashlib.sha256()
+    with path.open('rb', buffering=0) as stream:
+        offset = 0
+        while offset < size:
+            n = os.preadv(stream.fileno(), [block[:size-offset]], offset, flags)
+            guard.require(n > 0, 'truncated native smoke input')
+            digest.update(block[:n])
+            offset += n
+    return digest.hexdigest()
+
+
 def _bindings(h, paths):
     result = {}
     for path in sorted(paths):
         before = _stamp(path)
-        sha = h.guard.sha(path)
+        size = before[3]
+        sha = _stream_sha(path, size) if size >= 64 << 20 else h.guard.sha(path)
         guard.require(before == _stamp(path), 'native smoke input changed while hashing')
         result[str(path)] = dict(stamp=before, sha=sha)
     return result
