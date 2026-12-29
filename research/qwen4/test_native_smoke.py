@@ -100,6 +100,45 @@ class PlanTest(unittest.TestCase):
                         with smoke._registration(run, root, freeze=freeze):
                             self.fail('spent run admitted')
 
+    def test_paging_study_cannot_reopen_either_ticket(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(smoke.guard, 'private'):
+            root = Path(tmp)
+            old, new, extra = (root/name for name in
+                               ('public-189-AAAAAAAA', 'public-191-BBBBBBBB', 'public-191-CCCCCCCC'))
+            for folder in (old, new, extra):
+                folder.mkdir()
+            smoke._durable(old/'attempt.json', {'spent': True})
+            with smoke._registration(new, root, freeze=True, issue=191):
+                smoke._durable(new/'plan.json', {'frozen': True})
+            with smoke._registration(new, root, freeze=False, issue=191):
+                smoke._durable(new/'attempt.json', {'spent': True})
+            for folder, issue in ((new, 191), (extra, 191), (old, 189), (extra, 193)):
+                with self.subTest(issue=issue), self.assertRaises(RuntimeError):
+                    with smoke._registration(folder, root, freeze=True, issue=issue):
+                        self.fail('unexpected native ticket')
+
+    def test_repeat_requires_same_inputs_and_restored_generation(self):
+        def recipe(run):
+            return dict(run=run, predecessor='restored', router='new-router', boot='same',
+                        cfg={'model': 'qwen4'}, binary='stock', binary_sha256='native', tokens={'ids': [1]},
+                        argv=['--context', '262144', '--requests-file', run+'/requests.json'],
+                        inputs={run+'/infer-engine': {'sha': 'native'}, run+'/requests.json': {'sha': 'requests'},
+                                '/weights': {'sha': 'trunk'}})
+        old, new = recipe('/previous'), recipe('/current')
+        returned = dict(owner='restored', router='new-router')
+        smoke._match_previous(new, old, returned)
+        for key, value in (('predecessor', 'replacement'), ('router', 'replacement'), ('boot', 'rebooted'),
+                           ('binary_sha256', 'other'), ('tokens', {'ids': [2]}),
+                           ('argv', ['--context', '128', '--requests-file', '/current/requests.json']),
+                           ('argv', old['argv'])):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                smoke._match_previous(dict(new, **{key: value}), old, returned)
+        for path in new['inputs']:
+            candidate = copy.deepcopy(new)
+            candidate['inputs'][path]['sha'] = 'changed'
+            with self.subTest(path=path), self.assertRaisesRegex(RuntimeError, 'workload'):
+                smoke._match_previous(candidate, old, returned)
+
     def test_ledger_charges_poller_time_and_binds_the_exact_attempt(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -142,6 +181,37 @@ class RecoveryTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'unverified native stock return'):
                 smoke._verify_window_return(window, stock, router)
 
+    def test_terminal_evidence_and_public_recovery_fail_independently(self):
+        class Window:
+            def __init__(self, run, plan, ledger):
+                self.work = run/'comparison'
+
+            def execute(self, compare):
+                raise smoke.panel.Invalid('host paging')
+
+        @contextmanager
+        def suspend(*args, **kwargs):
+            yield
+
+        modules = {'deep256_campaign_window': SimpleNamespace(Window=Window, operator=lambda: None),
+                   'deep256_isolation': SimpleNamespace(suspend=suspend)}
+        host = SimpleNamespace(save=smoke._durable, cancelled=None)
+        before, after = dict(oom=0, pswpin=1), dict(oom=0, pswpin=3)
+        plan = dict(issue=191, boot='boot', at=200, inputs={}, repeat={'scope': ['terminal']})
+        for closing, error in ((after, 'busy public slot'), (RuntimeError('lost scope'), 'lost scope')):
+            with (self.subTest(error=error), tempfile.TemporaryDirectory() as tmp,
+                  patch.dict(sys.modules, modules), patch.object(smoke.guard, 'clock', return_value=201),
+                  patch.object(smoke, '_scope_sample', side_effect=[before, closing]),
+                  patch.object(smoke, '_recover', side_effect=RuntimeError(error) if closing is after else None) as recover):
+                run = Path(tmp)
+                with self.assertRaisesRegex(RuntimeError, error):
+                    smoke._execute(host, run, plan)
+                recover.assert_called_once()
+                self.assertFalse((run/'decision.json').exists())
+                if closing is after:
+                    self.assertEqual(json.loads((run/'recovery/terminal.json').read_text()), after)
+                    self.assertEqual(json.loads((run/'attempt.json').read_text())['terminal'], before)
+
     def test_quality_rejection_restores_pollers_and_does_not_issue_success(self):
         rows, expected = cases()
         rows[1]['text'] = 'wrong item'
@@ -168,7 +238,7 @@ class RecoveryTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp)
-            plan = dict(boot='boot', at=200, inputs={}, native_binary=str(run/'infer-engine'), router={'identity': 'router'},
+            plan = dict(issue=189, boot='boot', at=200, inputs={}, native_binary=str(run/'infer-engine'), router={'identity': 'router'},
                         argv=['--guarded'], binary_sha256='0'*64, tokens={'expected': expected})
             host = SimpleNamespace(_router_closed=lambda: None, cancelled=None,
                                    save=lambda *_: events.append('private rows'))

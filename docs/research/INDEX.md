@@ -4,7 +4,7 @@
 
 **Decision: keep `qwen4-256k` on the adaptive Dec 7 draft.** The combined CUDA changes improve long-context decode, but the adaptive build did not reproduce the original answers. The measurements below are experiments, not advertised picker speeds.
 
-**Native runtime:** [The standalone Qwen4 CLI](epochs/public-189.md) generated four exact short completions without the Strata executable. A host paging warning rejected the window. The [checkpoint and CUDA replay roadmap](native-replay.md) covers the separate question of state parity before shared scheduling.
+**Native runtime:** [The standalone Qwen4 CLI](epochs/public-189.md) generated four exact short completions without the Strata executable. [The same binary repeated all four](epochs/public-191.md), but both host windows saw swap-ins. Neither supports a speed claim. See the [checkpoint and CUDA replay roadmap](native-replay.md) for state parity before shared scheduling.
 
 ## Tracked epochs
 
@@ -135,6 +135,7 @@
 | [Public 172 · Unrelated source growth did not grow the selected prompts](epochs/public-172.md) | 4,063 versus 159,086 tokens at 16× inventory; all 24 ambiguous or broken requests fell back to full. |
 | [Public 173 · Choose a better first call, not a blanket retry](epochs/public-173.md) | Keep full first: no tested retry policy met both solve preservation and the work limits. |
 | [Public 189 · Generate text from our own Qwen4 executable](epochs/public-189.md) | Four exact short results in one process. One host swap-in before launch rejected the window; keep the original serving preset. |
+| [Public 191 · Repeat native generation after scoped swap prevention](epochs/public-191.md) | All four outputs were byte-identical. Three host swap-ins, none charged to the native worker. Timing rejected; stock verified. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
