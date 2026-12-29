@@ -126,6 +126,7 @@
 | [Public 163 · All five model inputs were cached](epochs/public-163.md) | 30.522 GiB resident in both passes; zero observed storage reads during either sweep. |
 | [Public 164 · Twelve cross-file repair controls](epochs/public-164.md) | All twelve dependency oracles and 72 final isolated control grades passed after one fixture correction. |
 | [Public 165 · A matched 9,379-slot loader comparison](epochs/public-165.md) | Both 9,379-slot plans fit historical bounds; a separate clean launch is still required. |
+| [Public 166 · Context cost before the first answer](epochs/public-166.md) | 4,063 versus 10,532 cold input tokens; two full fallbacks per project still save at least 27%. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
