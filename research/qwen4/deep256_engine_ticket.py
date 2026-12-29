@@ -14,7 +14,8 @@ from deep256_panel import need
 
 def ticket(run, source):
     need((source.ISSUE, source.TRACK) in ((89, guard.ENGINE), (91, guard.VERIFIER),
-                                         (93, guard.PREFILL), (95, guard.STEP), (113, guard.REVISION)),
+                                         (93, guard.PREFILL), (95, guard.STEP), (113, guard.REVISION),
+                                         (137, guard.HARD)),
          'unknown engine study')
     return run.parent/f'public-{source.ISSUE}-{source.TRACK}.ticket'
 
