@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 
 namespace strata::core {
 struct ModelGeometry;
@@ -25,6 +26,9 @@ public:
     static void dispatch(void* user, const float* x, const std::int32_t* ids, std::int64_t n_tok,
                          std::int64_t k, float* out, std::int64_t layer) noexcept;
     void check() const;
+
+    void start_routes();
+    std::span<const std::uint16_t> finish_routes();
 
 private:
     struct Impl;

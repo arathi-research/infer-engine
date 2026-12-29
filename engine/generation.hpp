@@ -4,53 +4,155 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
+#include <utility>
 
 namespace infer {
 
-// run(tokens, position, outputs) must execute one verifier window and commit it.
+// A logical enqueued cursor, not proof of device completion.
+struct GenerationProgress {
+    std::int64_t committed = 0;
+    std::int32_t pending = -1;
+};
+
+namespace generation_detail {
+
+inline constexpr int verifier_width = 8;
+
+inline bool valid_token(std::int32_t id) {
+    return id >= 0 && id < vocabulary_size;
+}
+
+inline bool stop_token(std::int32_t id) {
+    return id == end_of_text || id == end_of_turn;
+}
+
+struct IgnoreWindow {
+    void operator()(std::int64_t, std::span<const std::int32_t>,
+                    std::span<const std::int32_t>) const {}
+};
+
+template <class Run, class Observe = IgnoreWindow>
+auto checked_step(Run& run, Observe observe = {}) {
+    return [&run, observe](std::span<const std::int32_t> tokens, std::int64_t position,
+                          std::span<std::int32_t> out) {
+        std::fill(out.begin(), out.end(), -1);
+        if (run(tokens, position, out) != tokens.size())
+            throw std::runtime_error("verifier enqueued the wrong window width");
+        for (auto id : out)
+            if (!valid_token(id))
+                throw std::runtime_error("missing or out-of-vocabulary verifier pick");
+        observe(position, tokens, std::span<const std::int32_t>(out));
+    };
+}
+
+template <class Step>
+std::int32_t consume(GenerationProgress& cursor, const Step& step) {
+    // Never retry a token whose window might have been enqueued before failure.
+    const auto at = std::exchange(cursor, {});
+    std::int32_t pick;
+    step(std::span<const std::int32_t>(&at.pending, 1), at.committed,
+         std::span<std::int32_t>(&pick, 1));
+    cursor.committed = at.committed + 1;
+    return pick;
+}
+
+class Request {
+public:
+    Request(std::span<const std::int32_t> prompt, int max_tokens, int context) : prompt_(prompt) {
+        if (context <= 0 || context > max_context || prompt.empty() ||
+            prompt.size() >= static_cast<std::size_t>(context) || max_tokens <= 0)
+            throw std::runtime_error("invalid prompt, context, or generation limit");
+        for (auto id : prompt)
+            if (!valid_token(id))
+                throw std::runtime_error("prompt token outside vocabulary");
+        limit_ = std::min(max_tokens, context - static_cast<int>(prompt.size()));
+        context_limited_ = limit_ < max_tokens;
+    }
+
+    template <class Step>
+    Completion drive(const Step& step, GenerationProgress* progress) const {
+        GenerationProgress cursor;
+        Completion result;
+        result.finish_reason = context_limited_ ? "context" : "length";
+
+        std::array<std::int32_t, verifier_width> out;
+        for (auto left = prompt_; !left.empty();) {
+            const auto count = std::min(out.size(), left.size());
+            step(left.first(count), cursor.committed, std::span(out).first(count));
+            cursor.committed += static_cast<std::int64_t>(count);
+            left = left.subspan(count);
+        }
+
+        auto next = out[(prompt_.size() - 1) % out.size()];
+        for (int i = 0; i < limit_; ++i) {
+            if (stop_token(next)) {
+                result.finish_reason = "stop";
+                result.stop_id = next;
+                break;
+            }
+            result.ids.push_back(next);
+            cursor.pending = next;
+            if (i + 1 < limit_) next = consume(cursor, step);
+        }
+        if (progress) *progress = cursor;
+        return result;
+    }
+
+private:
+    std::span<const std::int32_t> prompt_;
+    int limit_;
+    bool context_limited_;
+};
+
+// Share the publication ordering and failure latch with the portable harness.
+template <class Session>
+Completion run_session(std::span<const std::int32_t> prompt, int max_tokens, int context,
+                       bool& failed, Session& session) {
+    const Request request(prompt, max_tokens, context);
+    if (failed) throw std::runtime_error("runtime cannot be reused after inference failure");
+    try {
+        session.wait();
+        session.begin(max_tokens, prompt.size());
+        auto run = [&session](auto tokens, auto pos, auto out) { return session.run(tokens, pos, out); };
+        const auto step = checked_step(run, [&session](auto pos, auto tokens, auto picks) {
+            session.window(pos, tokens, picks);
+        });
+        GenerationProgress progress;
+        auto result = request.drive(step, &progress);
+        session.wait();
+        session.fence(result, progress);
+        return result;
+    } catch (...) {
+        failed = true;
+        throw;
+    }
+}
+
+}  // namespace generation_detail
+
+// run(tokens, position, outputs) returns the successfully enqueued width.
 // Outputs are the greedy successor of each input token, not the inputs themselves.
 template <class Run>
 Completion drive_generation(std::span<const std::int32_t> prompt, int max_tokens,
-                            int context, Run&& run) {
-    if (context <= 0 || context > max_context || prompt.empty() ||
-        prompt.size() >= static_cast<std::size_t>(context) || max_tokens <= 0)
-        throw std::runtime_error("invalid prompt, context, or generation limit");
-    for (auto id : prompt)
-        if (id < 0 || id >= vocabulary_size)
-            throw std::runtime_error("prompt token outside vocabulary");
+                            int context, Run&& run, GenerationProgress* progress = nullptr) {
+    if (progress) *progress = {};
+    return generation_detail::Request(prompt, max_tokens, context)
+        .drive(generation_detail::checked_step(run), progress);
+}
 
-    const int limit = std::min(max_tokens, context - static_cast<int>(prompt.size()));
-    Completion result;
-    result.finish_reason = limit < max_tokens ? "context" : "length";
-    std::array<std::int32_t, 8> out{};
-    std::size_t position = 0;
-    while (position < prompt.size()) {
-        const auto count = std::min(out.size(), prompt.size() - position);
-        run(prompt.subspan(position, count), static_cast<std::int64_t>(position),
-            std::span<std::int32_t>(out.data(), count));
-        position += count;
-    }
-    auto next = out[(prompt.size() - 1) % out.size()];
-    for (int i = 0; i < limit; ++i) {
-        if (next < 0 || next >= vocabulary_size)
-            throw std::runtime_error("generated token outside vocabulary");
-        if (next == end_of_text || next == end_of_turn) {
-            result.finish_reason = "stop";
-            result.stop_id = next;
-            break;
-        }
-        result.ids.push_back(next);
-        if (i + 1 == limit) break;
-        const std::int32_t token = next;
-        run(std::span<const std::int32_t>(&token, 1), static_cast<std::int64_t>(position),
-            std::span<std::int32_t>(out.data(), 1));
-        ++position;
-        next = out[0];
-    }
-    return result;
+// Feed the visible tail into the existing cursor explicitly. The returned pick
+// is not visible or pending; the caller must decide whether to expose it.
+template <class Run>
+std::int32_t consume_pending(GenerationProgress& progress, int context, Run&& run) {
+    using namespace generation_detail;
+    if (context <= 0 || context > max_context || progress.committed <= 0 ||
+        progress.committed >= context || !valid_token(progress.pending) || stop_token(progress.pending))
+        throw std::runtime_error("no valid pending token to consume");
+    return consume(progress, checked_step(run));
 }
 
 }  // namespace infer

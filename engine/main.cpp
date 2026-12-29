@@ -1,3 +1,4 @@
+#include "boundary.hpp"
 #include "config.hpp"
 #include "runtime.hpp"
 #include "tokenizer.hpp"
@@ -10,15 +11,20 @@
 #include <climits>
 #include <cctype>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <linux/openat2.h>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -31,6 +37,7 @@ struct Options {
     int max_tokens = 128;
     bool raw = false, json = false, tokenize = false, guarded = false;
     std::string prompt, prompt_file, requests_file;
+    std::string boundary_file, boundary_id;
     std::set<std::string> seen;
 };
 
@@ -44,6 +51,23 @@ int number(std::string_view value, int minimum, int maximum, const std::string& 
     return result;
 }
 
+// Read-only preflight. The writer repeats the no-symlink lookup and creates
+// the file exclusively after the grants, even if the path changes meanwhile.
+void check_boundary_path(const std::filesystem::path& path) {
+    if (!path.has_filename()) fail("--boundary-file requires a filename");
+    const auto parent = path.parent_path();
+    const auto name = path.filename();
+    open_how how{};
+    how.flags = O_PATH | O_DIRECTORY | O_CLOEXEC;
+    how.resolve = RESOLVE_NO_SYMLINKS;
+    const int fd = static_cast<int>(::syscall(SYS_openat2, AT_FDCWD, parent.empty() ? "." : parent.c_str(),
+                                              &how, sizeof(how)));
+    if (fd < 0) fail("--boundary-file requires an existing parent directory without symlinks");
+    struct stat status;
+    const bool missing = ::fstatat(fd, name.c_str(), &status, AT_SYMLINK_NOFOLLOW) == -1 && errno == ENOENT;
+    if (::close(fd) != 0 || !missing) fail("--boundary-file must name a new file");
+}
+
 Options parse(int argc, char** argv) {
     Options o;
     for (int i = 1; i < argc; ++i) {
@@ -51,7 +75,7 @@ Options parse(int argc, char** argv) {
         if (!o.seen.insert(key).second) fail("duplicate option: " + key);
         if (key == "--help") {
             if (argc != 2) fail("--help cannot be combined with other options");
-            std::cout << "Usage: infer-engine --pack PATH [--native PATH --ple-gguf PATH] [--context N] [--max-tokens N] [--workers N] [--expert-slots N] [--raw] [--prompt TEXT | --prompt-file PATH | --requests-file PATH] [--json] [--tokenize] [--guarded]\n";
+            std::cout << "Usage: infer-engine --pack PATH [--native PATH --ple-gguf PATH] [--context N] [--max-tokens N] [--workers N] [--expert-slots N] [--raw] [--prompt TEXT | --prompt-file PATH | --requests-file PATH] [--json] [--tokenize] [--guarded [--boundary-file PATH --boundary-id HEX]]\n";
             return o;
         }
         if (key == "--raw") o.raw = true;
@@ -62,7 +86,8 @@ Options parse(int argc, char** argv) {
             if (key != "--pack" && key != "--native" && key != "--ple-gguf" &&
                 key != "--context" && key != "--max-tokens" && key != "--workers" &&
                 key != "--expert-slots" && key != "--prompt" && key != "--prompt-file" &&
-                key != "--requests-file") fail("unknown option: " + key);
+                key != "--requests-file" && key != "--boundary-file" && key != "--boundary-id")
+                fail("unknown option: " + key);
             if (++i == argc) fail("missing value for " + key);
             std::string value = argv[i];
             if (key == "--pack") o.config.pack = value;
@@ -74,13 +99,22 @@ Options parse(int argc, char** argv) {
             else if (key == "--expert-slots") o.config.expert_slots = number(value, 0, 40 * 256, key);
             else if (key == "--prompt") o.prompt = value;
             else if (key == "--prompt-file") o.prompt_file = value;
-            else o.requests_file = value;
+            else if (key == "--requests-file") o.requests_file = value;
+            else if (key == "--boundary-file") o.boundary_file = value;
+            else o.boundary_id = value;
         }
     }
     int sources = o.seen.count("--prompt") + o.seen.count("--prompt-file") + o.seen.count("--requests-file");
     if (sources > 1) fail("prompt sources are mutually exclusive");
     if (o.seen.count("--requests-file") && (o.raw || o.seen.count("--max-tokens"))) fail("requests-file disallows raw and max-tokens");
     if (o.guarded && (!o.seen.count("--requests-file") || o.tokenize)) fail("guarded requires inference with requests-file");
+    if (o.seen.count("--boundary-file") || o.seen.count("--boundary-id")) {
+        if (!o.guarded || o.boundary_file.empty() || o.boundary_id.empty())
+            fail("boundary capture requires --guarded, --boundary-file and --boundary-id");
+        if (o.boundary_id.size() != 64 || o.boundary_id.find_first_not_of("0123456789abcdef") != std::string::npos)
+            fail("--boundary-id must be 64 lowercase hexadecimal digits");
+        check_boundary_path(o.boundary_file);
+    }
     if (o.config.pack.empty() || !std::filesystem::is_directory(o.config.pack)) fail("pack must be an existing directory");
     if (o.tokenize) {
         if (o.seen.count("--native") || o.seen.count("--ple-gguf")) fail("tokenize does not accept model paths");
@@ -216,17 +250,20 @@ int run(int argc, char** argv) {
     cuda_check(cudaFree(nullptr));
     if (o.guarded) grant('G');
     {
+        std::optional<infer::BoundaryFile> boundary;
+        if (!o.boundary_file.empty()) boundary.emplace(o.boundary_file, o.boundary_id);
         infer::Runtime runtime(o.config);
         for (size_t i = 0; i < count; ++i) {
             auto ids = batch ? tokenizer.encode(prompt_at(i), o.raw) : std::move(single_ids);
             int limit = batch ? request_limit(json_object_array_get_idx(batch.get(), i)) : o.max_tokens;
-            auto completion = runtime.generate(ids, limit);
+            auto completion = runtime.generate(ids, limit, boundary ? &*boundary : nullptr);
             std::string text = tokenizer.decode(completion.ids);
             if (o.json || batch) print_json(completion.ids, text, &completion, ids.size());
             else { std::cout << text; if (!std::cout) fail("stdout write failed"); }
         }
         std::cout.flush();
         if (!std::cout) fail("stdout flush failed");
+        if (boundary) boundary->close();
         if (o.guarded) grant('D');
     }
     return 0;

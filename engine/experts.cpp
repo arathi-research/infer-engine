@@ -1,6 +1,7 @@
 #include "experts.hpp"
 
 #include "config.hpp"
+#include "routes.hpp"
 #include "strata/core/expert_cache.hpp"
 #include "strata/core/expert_source.hpp"
 #include "strata/core/geometry.hpp"
@@ -45,6 +46,12 @@ struct Experts::Impl {
     core::ExpertDispatch work;
     core::VerifyHits hits;
     std::exception_ptr callback_error;
+    std::unique_ptr<RouteWindow> routes;
+
+    RouteWindow::Counters counters() const noexcept {
+        return {work.cache_hits, work.multi_entries, work.multi_misses,
+                work.offload_entries, work.tail_skipped};
+    }
 
     Impl(const Config& cfg, const core::ModelGeometry& g) {
         const auto& layout = cpu::expert_layout();
@@ -147,6 +154,24 @@ void Experts::bind(core::Verifier& verifier) {
     impl_->work.plan = verifier.plan_sink();
 }
 
+void Experts::start_routes() {
+    auto& p = *impl_;
+    const auto& w = p.work;
+    if (!w.plan || w.n_expert != 256 || w.host_res != p.residency.data() ||
+        w.pcie_num || w.pcie_model.on || w.peer || w.remote_count || w.fs || w.res_mut ||
+        core::tail_skip_rank() != 0) {
+        throw std::runtime_error("route recording requires static local expert placement");
+    }
+    if (!p.routes) p.routes = std::make_unique<RouteWindow>(p.residency, p.hits.n_slots);
+    p.routes->start(p.counters());
+}
+
+std::span<const std::uint16_t> Experts::finish_routes() {
+    if (!impl_->routes) throw std::runtime_error("no expert route window");
+    check();
+    return impl_->routes->finish();
+}
+
 void Experts::dispatch(void* user, const float* x, const std::int32_t* ids, std::int64_t n_tok,
                        std::int64_t k, float* out, std::int64_t layer) noexcept {
     auto& p = *static_cast<Experts*>(user)->impl_;
@@ -161,6 +186,14 @@ void Experts::dispatch(void* user, const float* x, const std::int32_t* ids, std:
     // Let the verifier finish its host/device handshake before propagating a callback failure.
     try {
         core::expert_pool_dispatch_multi(p.work, x, ids, n_tok, k, out);
+        // Inside the callback, after the pool returns but before the verifier releases
+        // this ring slot (and can reset cpu_jobs). Never interrupt the flag handshake.
+        if (p.routes && p.routes->active() && !p.work.failed) {
+            const auto& plan = *p.work.plan;
+            p.routes->record(layer, n_tok, k, ids, p.counters(),
+                             {plan.cap, plan.cpu_jobs, plan.device_hits_only,
+                              plan.counts, plan.dst, plan.tok});
+        }
     } catch (...) {
         p.callback_error = std::current_exception();
         p.work.failed = true;
@@ -170,7 +203,10 @@ void Experts::dispatch(void* user, const float* x, const std::int32_t* ids, std:
 
 void Experts::check() const {
     const auto& p = *impl_;
-    if (!p.work.failed) return;
+    if (!p.work.failed) {
+        if (p.routes && p.routes->active()) p.routes->check();
+        return;
+    }
     auto message = "expert dispatch failed at layer " + std::to_string(p.work.fail_layer);
     if (p.work.fail_expert != -1) message += ", expert " + std::to_string(p.work.fail_expert);
     if (p.callback_error) {

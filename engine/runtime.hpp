@@ -8,6 +8,8 @@
 
 namespace infer {
 
+struct BoundarySink;
+
 class Runtime {
 public:
     explicit Runtime(const Config& config);
@@ -15,7 +17,8 @@ public:
     Runtime(const Runtime&) = delete;
     Runtime& operator=(const Runtime&) = delete;
 
-    Completion generate(std::span<const std::int32_t> prompt, int max_tokens);
+    Completion generate(std::span<const std::int32_t> prompt, int max_tokens,
+                        BoundarySink* trace = nullptr);
 
 private:
     struct Impl;

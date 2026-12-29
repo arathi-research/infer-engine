@@ -9,11 +9,13 @@ endif
 
 out := $(abspath $(OUT))
 makefile := $(lastword $(MAKEFILE_LIST))
-units := main runtime model ple experts tokenizer
+units := main runtime model ple experts tokenizer boundary
 objects := $(addprefix $(out)/,$(addsuffix .o,$(units)))
 binary := $(out)/infer-engine
 map := $(binary).map
-cpu_test := $(out)/test_generation
+cpu_tests := test_generation test_routes test_boundary test_boundary_bridge
+cpu_binaries := $(addprefix $(out)/,$(cpu_tests))
+cpu_objects := $(addprefix $(out)/cpu/,$(addsuffix .o,$(cpu_tests) boundary))
 
 cuda_target := $(CUDA_ROOT)/targets/x86_64-linux
 cuda_lib := $(CUDA_ROOT)/lib64
@@ -54,15 +56,23 @@ $(objects): $(out)/%.o: $(CURDIR)/%.cpp $(makefile) $(geometry_header) | $(out) 
 check-geometry: $(geometry_header)
 	@grep -q '/q4_lite\.hpp"$$' '$<' || { printf '%s\n' 'STRATA_BUILD must select q4_lite geometry' >&2; exit 1; }
 
-$(out):
+$(out) $(out)/cpu:
 	mkdir -p '$@'
 
-test: $(cpu_test)
-	'$(cpu_test)'
+test: $(cpu_binaries)
+	'$(out)/test_generation'
+	'$(out)/test_routes'
+	'$(out)/test_boundary'
+	python3 -B '$(CURDIR)/../research/qwen4/test_native_bridge.py' '$(out)/test_boundary_bridge'
 
-$(cpu_test): $(CURDIR)/test_generation.cpp $(makefile) | $(out)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(common_cxxflags) -MMD -MP -MF '$@.d' \
-		$(LDFLAGS) '$<' -o '$@' $(LDLIBS)
+$(cpu_binaries): $(out)/%: $(out)/cpu/%.o
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ -o '$@' $(LDLIBS)
+
+$(out)/test_boundary $(out)/test_boundary_bridge: $(out)/cpu/boundary.o
+
+$(cpu_objects): $(out)/cpu/%.o: $(CURDIR)/%.cpp $(makefile) | $(out)/cpu
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(common_cxxflags) -MMD -MP -MF '$(@:.o=.d)' \
+		-c '$<' -o '$@'
 
 # Export the production compile recipe as argv arrays, without compiling.
 compdb: | $(out)
@@ -70,4 +80,4 @@ compdb: | $(out)
 		'$(CURDIR)' $(foreach u,$(units),--entry '$(CURDIR)/$(u).cpp' $(call compile,$(out)/$(u).o,$(CURDIR)/$(u).cpp)) \
 		> '$(out)/compile_commands.json'
 
--include $(objects:.o=.d) $(cpu_test).d
+-include $(objects:.o=.d) $(cpu_objects:.o=.d)
