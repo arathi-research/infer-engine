@@ -29,6 +29,8 @@ jobs:
           test_deep256_panel.Decisions test_deep256_examples test_deep256_productivity
           test_deep256_retry_stats test_deep256_retry test_deep256_repeat test_deep256_history test_deep256_split
           test_deep256_prefix_gate test_deep256_prefix_repairs test_deep256_prefix_audit test_deep256_local_edit
+          test_deep256_lazy_boundary test_deep256_lazy_inputs test_deep256_lazy_sources
+          test_deep256_lazy_policy test_deep256_lazy_score
           test_deep256_shared_writer test_deep256_fixed_trace test_deep256_iq4_screen
           test_deep256_iq4_gate test_deep256_nano_panel test_deep256_nano_guard
           test_deep256_nano_profiles test_deep256_agent_archive test_deep256_agent_panel

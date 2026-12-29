@@ -512,6 +512,22 @@ For #39, run `python3 -B run_deep256_prefix.py "$run"` from this directory with 
 
 The same prefix runner accepts `epoch41-XXXXXXXX` for pins limited to shared jobs, not private branch conversations. `epoch43-XXXXXXXX` adds [hidden checks](deep256_hidden_cases.py) for all four tasks whose submissions differed, including retries, and a [second coding workload](deep256_transfer_cases.py). Both use the same release and guarded handoff. A historical result requires the matching arm, task, attempt, prompt and answer hashes. Hidden checks count towards elapsed time but never steer retries. The two repositories have separate solve counts and throughput; neither can compensate for a regression in the other.
 
+### Lazy repository loading · public 97
+
+Run `python3 -B deep256_lazy_repository.py "$FULL_43" "$DIRECT_89"` here with
+the original historical 43 and public 89 run directories. Set `INFER_DATA_DIR`
+as above for the installed chat template and tokenizer. This is offline: no
+service calls, new generations or GPU reservation.
+
+Each task already contains its public contract and broken function. Start with
+that task alone. Only a failed primary check can request the full repository,
+using a fresh first writer rather than a retry conditioned on another answer.
+Independent checks never choose the route. The screen compares every pairing
+of the two stock controls from each study, separately for the 16 original and
+six transfer tasks. It also checks whether an existing native checkpoint could
+cover shared text without adding a split. `advance` means the estimates justify
+testing the policy live, not that any projected gain has been measured.
+
 ### Localized retries · epoch 45
 
 Run the prefix screen in a fresh private `epoch45-XXXXXXXX` directory. All arms use the scoped pins from epoch 43 B. Only the candidate changes the failed writer’s retry to [one exact edit](deep256_local_edit.py) against the original broken function. The same sandbox grades the reconstructed submission. A malformed edit consumes the retry. Compare verified rates per repository only when the first attempts match and both controls reproduce.
