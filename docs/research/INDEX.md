@@ -100,6 +100,7 @@
 | [Public 107 · Which subagent should run first on one slot?](epochs/public-107.md) | Scheduling alone falls below 10% even with a duration oracle; prompt order delays the first transfer fix |
 | [Public 108 · Is a cached answer equivalent to rerunning the same repair?](epochs/public-108.md) | 6/28 changed answer fingerprints; one substitution direction lost three previously solved tasks |
 | [Public 109 · One SM86 launch for two shared Q8 projections](epochs/public-109.md) | One grid, 40 registers, no spills, same bytes and six-block ceiling; advance only to isolated GPU parity |
+| [Public 110 · The IQ4_XS signed-byte compatibility edge](epochs/public-110.md) | Widened VNNI matched scalar but diverged from AVX2 on the injected −128 edge. No dispatch change |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
