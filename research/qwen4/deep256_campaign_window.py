@@ -10,7 +10,7 @@ import threading
 
 import deep256_agent_qwen as qwen
 from deep256_campaign_guard import (ENGINE, RESERVE, REVISION, HARD, ARENA, PROJECT, MATCHED, TRACE,
-                                    VERIFIER_TRACKS, Lane, clock, digest, limit)
+                                    NATIVE_CLI, VERIFIER_TRACKS, Lane, clock, digest, limit)
 from deep256_campaign_profile import Profile
 import deep256_host as h
 from deep256_host import guard, need, now, save
@@ -390,7 +390,11 @@ class Window:
             self.owner = stock(self.plan)
             if 'after_paging' in self.plan or 'predecessor' in self.plan:
                 need(self.owner == self.plan['predecessor'], 'stock generation changed between windows')
-        self.host = safety.Host(h.pager, h.rt.boot_id)
+        trace = None
+        if self.plan['track'] == NATIVE_CLI:
+            from native_paging import Trace
+            trace = Trace()
+        self.host = safety.Host(h.pager, h.rt.boot_id, trace=trace)
         need(self.owner['boot'] == self.host.paging.base['boot'] == self.ledger.boot, 'boot changed')
         self.work.mkdir()
         self.host.thread.start()
@@ -422,6 +426,8 @@ class Window:
                 usable = complete and not paging['warning']
                 outcome = 'unsafe' if unsafe else 'completed' if usable else 'rejected'
                 self.ledger.finish(self.restored, outcome)
+            if trace is not None and not paging['violations']:
+                save(self.work/'native-paging.json', trace.report(paging))
         need(not paging['violations'], 'host paging violation')
         # Include warnings first seen in the final observer sample. Never
         # expose a decision for a bracket contaminated outside the arm.
