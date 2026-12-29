@@ -120,6 +120,7 @@
 | [Public 142 · Resident charges versus GPU expert capacity](epochs/public-142.md) | All charge deltas fit the 8 GiB cap; GPU expert capacity fell by 30.875 MiB on each candidate. |
 | [Public 143 · When fallback alone exhausts the retry budget](epochs/public-143.md) | All 24 orders checked. Settlement exceeded its limit even without optional feedback. Retain the original service. |
 | [Public 159 · Cold writes began before the worker was ready](epochs/public-159.md) | One B1 startup interval; 2,328 outbound pages unresolved below the user slice. |
+| [Public 160 · Branch count missed the expensive retries](epochs/public-160.md) | Neither control-flow complexity nor a 512-token cutoff cleared both projects. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
