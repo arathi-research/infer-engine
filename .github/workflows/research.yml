@@ -65,6 +65,7 @@ jobs:
           test_deep256_arena_break_even
           test_deep256_escalation_tail
           test_deep256_arena_residency
+          test_deep256_budget_frontier
           test_deep256_shared_writer test_deep256_fixed_trace test_deep256_iq4_screen
           test_deep256_iq4_gate test_deep256_nano_panel test_deep256_nano_guard
           test_deep256_nano_profiles test_deep256_agent_archive test_deep256_agent_panel
