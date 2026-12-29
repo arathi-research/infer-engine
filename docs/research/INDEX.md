@@ -137,6 +137,7 @@
 | [Public 189 · Generate text from our own Qwen4 executable](epochs/public-189.md) | Four exact short results in one process. One host swap-in before launch rejected the window; keep the original serving preset. |
 | [Public 191 · Repeat native generation after scoped swap prevention](epochs/public-191.md) | All four outputs were byte-identical. Three host swap-ins, none charged to the native worker. Timing rejected; stock verified. |
 | [Public 193 · Trace residual paging and limit verification cache growth](epochs/public-193.md) | Two new bursts were charged to the terminal. Same-byte verification added zero cold pages in the small control. Keep the host veto and stock service. |
+| [Public 195 · Closed loader files as a native memory reserve](epochs/public-195.md) | Freed 931 MiB without reducing active mapped weights. Request contention and a subsequent physical reserve failure prevented admission; no interruption. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
