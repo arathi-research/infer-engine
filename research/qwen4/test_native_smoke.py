@@ -1,6 +1,8 @@
 import copy
 from contextlib import contextmanager
 import json
+import mmap
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -8,6 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import native_headroom as pressure
 import run_native_smoke as smoke
 
 
@@ -117,6 +120,25 @@ class PlanTest(unittest.TestCase):
                     with smoke._registration(folder, root, freeze=True, issue=issue):
                         self.fail('unexpected native ticket')
 
+    def test_pressure_requires_both_predecessors_and_does_not_reopen_them(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(smoke.guard, 'private'):
+            root = Path(tmp)
+            original, paging, current = [root/f'public-{n}-AAAAAAAA' for n in (189, 191, 195)]
+            with self.assertRaisesRegex(RuntimeError, 'both prior'):
+                smoke._study(None, paging)
+            for path in (original, paging, current):
+                path.mkdir()
+            for old in (original, paging):
+                smoke._durable(old/'attempt.json', {'spent': True})
+            with smoke._registration(current, root, freeze=True, issue=smoke._study(original, paging)):
+                smoke._durable(current/'plan.json', {'frozen': True})
+            with smoke._registration(current, root, freeze=False, issue=195):
+                smoke._durable(current/'attempt.json', {'spent': True})
+            for path, issue in ((original, 189), (paging, 191), (current, 195), (root/'public-195-BBBBBBBB', 195)):
+                with self.subTest(issue=issue), self.assertRaisesRegex(RuntimeError, 'attempted'):
+                    with smoke._registration(path, root, freeze=False, issue=issue):
+                        self.fail('spent native ticket')
+
     def test_repeat_requires_same_inputs_and_restored_generation(self):
         def recipe(run):
             return dict(run=run, predecessor='restored', router='new-router', boot='same',
@@ -159,6 +181,63 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(start['seconds'] - smoke.guard.RESERVE, 240)
             self.assertEqual(end['elapsed'], 191)
             self.assertEqual(json.loads((root/(smoke.TRACK+'.json')).read_text()), start)
+
+
+class HeadroomTest(unittest.TestCase):
+    def setUp(self):
+        self.row = dict(host=dict(free=2 << 30, available=18 << 30, pswpin=1, pswpout=2,
+                                  pgscan_direct=3, pgscan_kswapd=4, oom_kill=0),
+                        mapped=[100, 200], inactive=4 << 30, file=6 << 30, mapped_file=2 << 30,
+                        dirty=0, shmem=0, writes=2)
+
+    def test_worker_mmap_is_in_use_even_after_original_descriptor_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'dense.bin'
+            path.write_bytes(b'a'*4096)
+            ids = {(path.stat().st_dev, path.stat().st_ino)}
+            self.assertTrue(pressure._unused(os.getpid(), ids))
+            with path.open('rb') as stream:
+                self.assertFalse(pressure._unused(os.getpid(), ids))
+                mapping = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ)
+            with mapping, patch.object(Path, 'iterdir', return_value=iter(())):
+                self.assertFalse(pressure._unused(os.getpid(), ids))
+            self.assertTrue(pressure._unused(os.getpid(), ids))
+
+    def test_replaced_loader_and_weight_paths_cannot_receive_cache_advice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'dense.bin'
+            path.write_bytes(b'original')
+            stamp = smoke._stamp(path)
+            with path.open('rb') as stream:
+                self.assertEqual(pressure._check_file(path, stream.fileno(), stamp), tuple(stamp[1:3]))
+                replacement = path.with_suffix('.tmp')
+                replacement.write_bytes(b'replaced')
+                replacement.replace(path)
+                with self.assertRaisesRegex(RuntimeError, 'identity'):
+                    pressure._check_file(path, stream.fileno(), stamp)
+            weights = path.with_suffix('.gguf')
+            path.rename(weights)
+            with weights.open('rb') as stream, self.assertRaisesRegex(RuntimeError, 'identity'):
+                pressure._check_file(weights, stream.fileno(), smoke._stamp(weights))
+
+    def test_one_model_mapping_loss_cannot_hide_behind_another_growing(self):
+        pressure._progress(self.row, dict(self.row, mapped=[100, 210]))
+        with self.assertRaisesRegex(RuntimeError, 'residency'):
+            pressure._progress(self.row, dict(self.row, mapped=[99, 210]))
+        with self.assertRaisesRegex(RuntimeError, 'pressure'):
+            pressure._progress(self.row, dict(self.row, writes=3))
+
+    def test_single_swap_read_or_concurrent_reclaim_invalidates_quiet_start_and_late_return(self):
+        start = self.row['host']
+        pressure.check_quiet(start, dict(start))
+        with self.assertRaisesRegex(RuntimeError, 'physical'):
+            pressure.check_quiet(start, dict(start, free=(2 << 30)-1))
+        for key in ('pswpin', 'pswpout', 'pgscan_direct', 'pgscan_kswapd', 'oom_kill'):
+            changed = dict(start, **{key: start[key]+1})
+            with self.subTest(key=key), patch.object(pressure, '_host', return_value=changed):
+                with self.assertRaisesRegex(RuntimeError, 'during admission'):
+                    pressure.check_quiet(start, changed)
+                self.assertFalse(pressure.final_check(start)['clean'])
 
 
 class RecoveryTest(unittest.TestCase):
