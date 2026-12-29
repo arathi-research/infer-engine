@@ -90,6 +90,7 @@
 | [Public 95 · Qwen4 verifier timing rejected by host paging](epochs/public-95.md) | All six workers matched stock. The host read 580 pages from swap, mostly during drains. No valid timing decision. Attribute page-ins before another comparison |
 | [Public 97 · Lazy repository loading](epochs/public-97.md) | All eight offline projections cleared both cost gates, but two lost the same repair that stock fixed on retry. Retain stock |
 | [Public 99 · Warm 240K siblings versus direct repairs](epochs/public-99.md) | Both controls solved one more task at 240K but missed the four-batch throughput target. Retain direct repairs by default |
+| [Public 100 · A one-round draft brake](epochs/public-100.md) | Cutting the next draft after a miss risked 2.15–2.59% of accepted positions. Retain the current schedule |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
