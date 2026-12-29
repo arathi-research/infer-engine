@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import deep256_campaign_guard as guard
-import deep256_campaign_verifier as study
+from deep256_campaign_verifier import VERIFIER as study
 from deep256_engine_ticket import Ticket
 from deep256_panel import Invalid
 import deep256_verifier_evidence as audit
@@ -87,9 +87,9 @@ class FixedVerifier(unittest.TestCase):
         run = Path('/private/public-91-12345678')
         stock = dict(exe='/stock', extra_env={})
         pins = dict(A='a'*64, B='b'*64)
-        plan = dict(run=str(run), cfg=stock, track=study.TRACK, issue=91, spec=dict(binaries=pins),
+        plan = dict(run=str(run), cfg=stock, track=study.build.TRACK, issue=91, spec=dict(binaries=pins),
                     inputs={study.config(stock, run, k+'1')['exe']: dict(sha=v) for k, v in pins.items()})
-        with patch.object(study.build, 'pins', return_value=pins):
+        with patch.object(type(study.build), 'pins', return_value=pins):
             a = study.config(stock, run, 'A1')
             b = study.config(stock, run, 'B1')
             self.assertEqual(study.arm_digest(plan, 'A1', a), pins['A'])
@@ -102,11 +102,11 @@ class FixedVerifier(unittest.TestCase):
     def test_private_witness_survives_loss_of_journal_and_excludes_other_studies(self):
         with TemporaryDirectory() as name:
             run = Path(name)
-            grant = dict(run=name, issue=91, track=study.TRACK, boot='same', at=guard.clock())
+            grant = dict(run=name, issue=91, track=study.build.TRACK, boot='same', at=guard.clock())
             ticket = Ticket(run, 'same', grant, study.build)
             with self.assertRaises(Invalid):
                 ticket.reserve(89, guard.ENGINE, 'b'*64)
-            start = ticket.reserve(91, study.TRACK, 'a'*64)
+            start = ticket.reserve(91, study.build.TRACK, 'a'*64)
             self.assertEqual(start['seconds']-guard.RESERVE, 300)
             ticket.path.unlink()
             with self.assertRaises(Invalid):

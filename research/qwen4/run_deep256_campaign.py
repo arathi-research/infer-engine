@@ -98,9 +98,9 @@ def revalidate(plan):
     elif plan['track'] == policy.ENGINE:
         import deep256_campaign_engine as engine
         engine.verify(plan)
-    elif plan['track'] == policy.VERIFIER:
-        import deep256_campaign_verifier as verifier
-        verifier.verify(plan)
+    elif plan['track'] in (policy.VERIFIER, policy.PREFILL):
+        from deep256_campaign_verifier import STUDIES
+        STUDIES[plan['track']].verify(plan)
 
 
 def freeze(run, issue, track, directory, handler, *, after_paging=None, history=()):

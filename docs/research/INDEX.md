@@ -86,6 +86,7 @@
 | [Public 87 · Single-kernel Q8 projections and transfer bandwidth](epochs/public-87.md) | The 256-thread kernel matched stock bit for bit and cut time by 5.77% at rotating N512 and 13.93% at N8192. Advance to an isolated engine test, not deployment |
 | [Public 89 · CTA256 in the Qwen4 verifier](epochs/public-89.md) | Both widths ran at short and 240K+ contexts. CTA256 solved 14/22 twice versus stock 15/22 and 12/22. No matched draft workload or qualifying rate gain. Retain stock |
 | [Public 91 · Fixed-input Qwen4 verifier](epochs/public-91.md) | Stock runs first differed at layer 9 on the last prompt row. The only changed pick was in a rejected tail. CTA256 did not run. Isolate CPU sharing during prefill |
+| [Public 93 · Prompt sharing and Qwen4 verifier repeatability](epochs/public-93.md) | With CPU work disabled only during prefill, three stock and two CTA256 runs matched exactly on the same input. Time complete verifier steps under that control; retain stock |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 

@@ -13,7 +13,8 @@ from deep256_panel import need
 
 
 def ticket(run, source):
-    need((source.ISSUE, source.TRACK) in ((89, guard.ENGINE), (91, guard.VERIFIER)), 'unknown engine study')
+    need((source.ISSUE, source.TRACK) in ((89, guard.ENGINE), (91, guard.VERIFIER), (93, guard.PREFILL)),
+         'unknown engine study')
     return run.parent/f'public-{source.ISSUE}-{source.TRACK}.ticket'
 
 
@@ -113,8 +114,11 @@ def run_once(args, study):
         os.close(lock)
 
 
-def main(study):
+def main(study, *alternatives):
     parser = argparse.ArgumentParser(description=study.__doc__)
+    if alternatives:
+        studies = {s.build.TRACK: s for s in (study, *alternatives)}
+        parser.add_argument('--track', choices=studies, default=study.build.TRACK)
     actions = parser.add_subparsers(dest='action', required=True)
     for name in ('build', 'freeze', 'execute', 'replay'):
         sub = actions.add_parser(name)
@@ -128,6 +132,8 @@ def main(study):
             sub.add_argument('--journal-sha256', required=True)
             sub.add_argument('--evidence-sha256', required=True)
     args = parser.parse_args()
+    if alternatives:
+        study = studies[args.track]
     os.umask(0o077)
     if args.action == 'build':
         print(json.dumps(study.build.build(args.run), sort_keys=True))

@@ -257,6 +257,34 @@ each measured window. The final string is scripted; it cannot establish
 quality or throughput. For CPU-only checks run
 `python3 -B -m unittest test_deep256_verifier_rows test_deep256_campaign_verifier`.
 
+### Prompt CPU sharing · public 93
+
+Use the public 91 commands with `--track prefill-share` **before** the
+action and a fresh private directory. For example:
+
+```sh
+python3 -B deep256_campaign_verifier.py --track prefill-share build "$RUN93"
+python3 -B deep256_campaign_verifier.py --track prefill-share replay "$RUN93" \
+  --journal-sha256 "$JOURNAL" --evidence-sha256 "$EVIDENCE"
+```
+
+The 480-second ticket includes a 180-second return reserve. This experiment
+adds an observation at the synchronized prompt handoff. It records actual
+expert assignments and compares all 192 final residual rows before looking
+at the 85 verifier rows. The raw prompt and verifier captures are temporary;
+keep the reduced position fingerprints private too.
+
+D1 and D2 use stock prompt sharing. A1 and A2 use the same binary with
+`STRATA_PREFILL_CPU_SHARE=0`. CPU work on decode misses stays enabled.
+Different answers between settings are not repeat drift. Only proceed
+to CTA256 (B1 and B2) and a closing stock control (A3) if both defaults
+used CPU experts and the two disabled-share controls match exactly.
+Keep sharing off for the whole projection comparison. Stop on its first
+mismatch. Neither a forced answer nor a match qualifies a deployment.
+
+CPU-only checks:
+`python3 -B -m unittest test_deep256_prefill_series test_deep256_campaign_prefill`.
+
 ### Replaying completed T6 comparisons · public 84 and 87
 
 Use the published journal and evidence hashes for the corresponding run.

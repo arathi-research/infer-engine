@@ -34,7 +34,8 @@ SCALE_CAP = 420
 ENGINE = 'cta-engine'
 ENGINE_CAP = 780
 VERIFIER = 'fixed-verifier'
-ENGINE_CAPS = {ENGINE: ENGINE_CAP, VERIFIER: 480}
+PREFILL = 'prefill-share'
+ENGINE_CAPS = {ENGINE: ENGINE_CAP, VERIFIER: 480, PREFILL: 480}
 
 
 def limit(track):
