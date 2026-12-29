@@ -54,6 +54,7 @@ jobs:
           test_deep256_retry_insurance
           test_deep256_victim_prior
           test_deep256_public_probes
+          test_deep256_arena_integrity
           test_deep256_shared_writer test_deep256_fixed_trace test_deep256_iq4_screen
           test_deep256_iq4_gate test_deep256_nano_panel test_deep256_nano_guard
           test_deep256_nano_profiles test_deep256_agent_archive test_deep256_agent_panel
