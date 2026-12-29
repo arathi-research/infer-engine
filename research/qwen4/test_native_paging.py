@@ -1,7 +1,9 @@
 """Portable paging diagnostics and native file verification. No real swap or GPU."""
 import errno
 import hashlib
+import json
 import os
+import struct
 from pathlib import Path
 import sys
 import tempfile
@@ -111,15 +113,41 @@ Swap: 4 kB'''
     def test_stale_witness_cannot_select_a_reused_pid(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'proof'
-            path.write_text('{"pid":%d,"start":123}' % os.getpid())
+            path.write_text(json.dumps([dict(pid=os.getpid(), start=123)]))
             path.chmod(0o400)
-            with (patch.object(warm.os, 'getuid', return_value=42),
-                  patch.object(warm.os, 'geteuid', return_value=42),
-                  patch.object(warm.Path, 'lstat', return_value=os.stat_result(
-                      (0o100400, 1, 1, 1, 42, 42, 50, 0, 0, 0))),
-                  patch.object(warm, '_target', return_value=dict(pid=os.getpid(), start=124)),
-                  self.assertRaisesRegex(ValueError, 'generation changed')):
+            error = 'generation changed' if os.getuid() else 'not as root'
+            with (patch.object(warm, '_target', return_value=dict(pid=os.getpid(), start=124)),
+                  self.assertRaisesRegex(ValueError, error)):
                 warm.warm(path, apply=True)
+
+    def test_swapped_runs_exclude_guards_and_present_pages_across_block_boundary(self):
+        swap, guard_marker, present = 1 << 62, (1 << 62) | (1 << 58), 1 << 63
+        page = warm._PAGE
+        with tempfile.TemporaryFile() as pm:
+            pm.seek(8190*8)
+            pm.write(struct.pack('=8Q', present, swap, swap, guard_marker, swap, 0, swap, swap))
+            pm.flush()
+            mappings = [(0, 8198*page, 20)]
+            self.assertEqual(list(warm._swapped(pm.fileno(), mappings)),
+                             [(8191*page, 2*page), (8194*page, page), (8196*page, 2*page)])
+            pm.truncate(8197*8)
+            with self.assertRaisesRegex(ValueError, 'incomplete page map'):
+                list(warm._swapped(pm.fileno(), mappings))
+
+    def test_duplicate_target_refused_before_any_hint(self):
+        if not os.getuid():
+            self.skipTest('coordinator tool refuses root')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'proof'
+            bound = dict(pid=os.getpid(), start=123, group_inode=456)
+            path.write_text(json.dumps([bound, bound]))
+            path.chmod(0o400)
+            with (patch.object(warm, '_target', return_value=bound),
+                  patch.object(warm, '_ranges', return_value=[]),
+                  patch.object(warm, '_advise') as advice,
+                  self.assertRaisesRegex(ValueError, 'duplicate')):
+                warm.warm(path, apply=True)
+            advice.assert_not_called()
 
 
 class FileVerification(unittest.TestCase):
