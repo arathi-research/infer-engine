@@ -98,6 +98,7 @@
 | [Public 105 · Calibrating independent checks on fresh repository repairs](epochs/public-105.md) | 12/12 reference repairs passed. Disjoint cases caught every partial repair missed by primary checks |
 | [Public 106 · How many full-context revisions fit?](epochs/public-106.md) | At most three of six escalations preserve 25% input savings against eager first attempts alone in both panels |
 | [Public 107 · Which subagent should run first on one slot?](epochs/public-107.md) | Scheduling alone falls below 10% even with a duration oracle; prompt order delays the first transfer fix |
+| [Public 108 · Is a cached answer equivalent to rerunning the same repair?](epochs/public-108.md) | 6/28 changed answer fingerprints; one substitution direction lost three previously solved tasks |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
