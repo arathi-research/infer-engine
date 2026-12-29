@@ -1,0 +1,224 @@
+"""Exclusive, bounded execution of the standalone guarded inference binary."""
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import subprocess
+
+MAX_OUTPUT = 4 << 20
+TRIAL_SECONDS = 145
+PROPERTIES = ('Type=exec', 'KillMode=control-group', 'RuntimeMaxSec=145s',
+              'TimeoutStopSec=5s', 'MemoryMax=53G', 'MemorySwapMax=0',
+              'TasksMax=512', 'LimitCORE=0', 'UMask=0077', 'Restart=no')
+
+
+def _rows(payload, count):
+    if not payload.endswith(b'\n') or payload.count(b'\n') != count:
+        raise ValueError('incorrect native output row count')
+    def reject_constant(value):
+        raise ValueError('nonfinite native JSON')
+    def unique_object(pairs):
+        obj = {}
+        for key, value in pairs:
+            if key in obj:
+                raise ValueError('duplicate native JSON key')
+            obj[key] = value
+        return obj
+    result = [json.loads(line, parse_constant=reject_constant, object_pairs_hook=unique_object)
+              for line in payload.splitlines()]
+    if len(result) != count or any(not isinstance(row, dict) for row in result):
+        raise ValueError('native output must contain JSON objects')
+    return result
+
+
+def _receive(proc, marker, limit, rows, deadline, observe, now):
+    data = bytearray()
+    while True:
+        observe()
+        left = deadline - now()
+        if left <= 0:
+            raise TimeoutError('native handshake expired')
+        if not select.select([proc.stdout], [], [], min(.25, left))[0]:
+            continue
+        chunk = os.read(proc.stdout.fileno(), min(65536, limit + 2 - len(data)))
+        if not chunk:
+            raise EOFError('native worker exited before handshake')
+        data.extend(chunk)
+        if len(data) > limit + 1:
+            raise ValueError('native output exceeds bound')
+        if marker != b'D':
+            if data != marker:
+                raise ValueError('invalid native checkpoint')
+            return b''
+        if data.endswith(b'\nD'):
+            payload = bytes(data[:-1])
+            _rows(payload, rows)
+            return payload
+
+
+def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int) -> list[dict]:
+    # Imports are deferred so independent framing checks remain portable.
+    import deep256_campaign_device as device
+    import deep256_host as h
+    import deep256_nano_guard as safety
+
+    need, now, guard = h.need, h.now, h.guard
+    binary = Path(binary)
+    need(binary.is_absolute() and binary.resolve() == binary and binary.is_file(), 'invalid native binary')
+    need(type(rows) is int and rows > 0 and isinstance(argv, list) and
+         all(isinstance(arg, str) for arg in argv) and argv.count('--guarded') == 1 and
+         argv.count('--requests-file') == 1, 'invalid native invocation')
+    index = argv.index('--requests-file')
+    need(index + 1 < len(argv) and Path(argv[index + 1]).is_absolute(), 'invalid requests path')
+    need(guard.sha(binary) == binary_sha, 'native binary drift')
+    window.budget(185)
+    h.hr.assert_switch_lease(h.rt, retained=True)
+    window.lane.check()
+    h.unowned(h.rt)
+    h.clients()
+    api = h.TrialRuntime()
+    unit = api.LOCAL_UNIT
+    h.unowned(api)
+    need(api.unit_info(unit)['LoadState'] == 'not-found', 'native unit collision')
+    before = h.rt.memory_sample()
+    need(before['gpu_free_mib'] >= 1536 and before['mem_available_bytes'] >= 8 << 30 and
+         shutil.disk_usage(window.work).free >= 16 << 30, 'native admission floor')
+    folder = window.work / 'native-worker'
+    folder.mkdir(mode=0o700)
+    env = {'HOME': str(folder), 'PATH': '/usr/bin:/bin', 'CUDA_VISIBLE_DEVICES': '0',
+           'CUDA_DEVICE_ORDER': 'PCI_BUS_ID'}
+    command = ['systemd-run', '--user', '--quiet', '--pipe', '--collect', '--wait', '--unit='+unit,
+               '--working-directory='+str(folder), *('--property='+p for p in PROPERTIES),
+               '/usr/bin/env', '-i', *(k+'='+v for k, v in env.items()), str(binary), *argv]
+    h.save(folder/'request.json', dict(command=command, before=before, binary_sha256=binary_sha))
+    started = now()
+    owner = identity = None
+    executable_stat = None
+    last = started
+    marker = b'R'
+    acknowledged_done = False
+    proc = None
+
+    def observe(phase=None):
+        nonlocal last, executable_stat
+        window.budget()
+        window.lane.check()
+        h.hr.assert_switch_lease(h.rt, retained=True)
+        h.clients()
+        if phase is None and now()-last < 1:
+            return
+        if owner is None:
+            mem = h.rt.memory_sample()
+            need(h.rt.boot_id() == window.owner['boot'] and h.hr.inventory(h.rt) == ([], []) and
+                 mem['gpu_free_mib'] >= 1536 and mem['mem_available_bytes'] >= 8 << 30 and
+                 shutil.disk_usage(window.work).free >= 16 << 30, 'unsafe native startup')
+            observed = now()
+            need(observed-last <= 3, 'native observation gap')
+            h.append(folder/'safety.jsonl', phase='startup', memory=mem, observed=observed)
+            last = observed
+            return
+        info = api.unit_info(unit)
+        h.same_owner(info, owner)
+        pid = identity['pid']
+        need(h.rt.boot_id() == owner['boot'] == window.owner['boot'] and
+             int(info['MainPID']) == pid and h.rt.identity(pid) == identity and
+             h.rt.cgroup_members(owner['group']) == [pid] and guard.pidgroup(pid) == owner['group'],
+             'native process identity changed')
+        path = Path('/proc')/str(pid)
+        status = dict(line.split(':', 1) for line in (path/'status').read_text().splitlines() if ':' in line)
+        need(all(int(value) == os.getuid() for value in status['Uid'].split()) and
+             all(int(value) == os.getgid() for value in status['Gid'].split()),
+             'native worker user or group changed')
+        exe = path/'exe'
+        stat = exe.stat()
+        current_stat = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        if phase == 'R':
+            need(guard.sha(exe) == binary_sha, 'native executable hash changed')
+            after = exe.stat()
+            need(current_stat == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns),
+                 'native executable changed during hashing')
+            executable_stat = current_stat
+        need(executable_stat is not None and current_stat == executable_stat and exe.resolve() == binary and
+             (path/'cwd').resolve() == folder and
+             (path/'cmdline').read_bytes().decode().rstrip('\0').split('\0') == [str(binary), *argv] and
+             sorted((path/'environ').read_bytes().decode().rstrip('\0').split('\0')) ==
+             sorted(k+'='+v for k, v in env.items()), 'native process command changed')
+        group = guard.cgpath(owner['group'])
+        need((group/'memory.max').read_text().strip() == str(53 << 30), 'native memory limit changed')
+        cg = h.hr.group_stat(owner['group'], owner['invocation'], local_sandbox=True)
+        safety.worker(cg, owner)
+        mem = h.rt.memory_sample()
+        h.floors(mem, cg)
+        need(shutil.disk_usage(window.work).free >= 16 << 30, 'native disk floor')
+        sockets, pids = h.hr.inventory(h.rt)
+        stage = phase or ('initializing' if marker == b'G' else 'running')
+        allowed = ([], [pid]) if stage == 'initializing' else (([],) if stage == 'R' else ([pid],))
+        need(not sockets and pids in allowed, 'unattributed native device or listener')
+        observed = now()
+        need(observed-last <= 3, 'native observation gap')
+        h.append(folder/'safety.jsonl', phase=stage, memory=mem, cg=cg, pids=pids, observed=observed)
+        last = observed
+
+    def drain():
+        h.hr.assert_switch_lease(h.rt, retained=True)
+        device._drain(window, api, owner, folder)
+
+    with (folder/'stderr.log').open('xb') as log:
+        window.begin_unit(unit)
+        try:
+            proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, bufsize=0)
+        except BaseException:
+            try:
+                drain()
+            except BaseException:
+                window.unsafe = True
+                raise
+            raise
+        try:
+            for marker in (b'R', b'G', b'D'):
+                payload = _receive(proc, marker, MAX_OUTPUT if marker == b'D' else 0, rows,
+                                   started+TRIAL_SECONDS, observe, now)
+                if marker == b'R':
+                    info = guard.units(unit)[unit]
+                    owner = dict(guard.binding(info), boot=h.rt.boot_id())
+                    identity = h.rt.identity(int(info['MainPID']))
+                    need(api.unit_info(unit)['Transient'] == 'yes' and owner['boot'] == window.owner['boot'],
+                         'wrong native transient or boot')
+                    h.save(folder/'owner.json', dict(owner=owner, identity=identity))
+                observe(marker.decode())
+                need(now() < started+TRIAL_SECONDS and proc.stdin.write(marker) == 1, 'incomplete native grant')
+                if marker == b'D':
+                    acknowledged_done = True
+        finally:
+            proc.stdin.close()
+            observation_error = None
+            while True:
+                left = started+TRIAL_SECONDS+6-now()
+                if left <= 0:
+                    window.unsafe = True
+                    raise h.Blocked('native process did not exit; unit remains bound')
+                try:
+                    rc = proc.wait(timeout=min(.25, left))
+                    break
+                except subprocess.TimeoutExpired:
+                    if not acknowledged_done and observation_error is None:
+                        try:
+                            observe()
+                        except BaseException as exc:
+                            observation_error = exc
+            try:
+                drain()
+            except BaseException:
+                window.unsafe = True
+                raise
+            if observation_error is not None:
+                raise observation_error
+        need(rc == 0 and not proc.stdout.read(1), 'native worker failed or emitted trailing output')
+    result = _rows(payload, rows)
+    with os.fdopen(os.open(folder/'output.jsonl', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as out:
+        out.write(payload)
+        out.flush()
+        os.fsync(out.fileno())
+    h.save(folder/'receipt.json', dict(rc=rc, elapsed_s=now()-started, bytes=len(payload), rows=len(result)))
+    return result

@@ -1,8 +1,43 @@
 # infer-engine
 
-OpenAI-compatible inference on **infer** (RTX 3090, 24 GiB VRAM, 64 GiB RAM). The picker serves one model at a time. The boot preset is **`qwen4-256k`**, a single 262,144-token Strata session with Qwen4 35B-A3B IQ4_XS and an MTP draft.
+`engine/` is a standalone command-line inference engine for Qwen4 35B-A3B IQ4_XS. It tokenizes locally and runs inference directly using Strata's low-level libraries. It does not launch a server, invoke the Strata executable, or change the separately managed serving setup.
 
-## Use the server
+## Build and run the standalone engine
+
+Use Linux x86-64, GNU Make 4.3+, a C++20 compiler supported by CUDA 12.8, and an NVIDIA driver for an SM86 GPU (such as the RTX 3090). The engine also needs json-c and PCRE2 headers and the `libjson-c.so.5` and `libpcre2-8.so.0` runtime libraries.
+
+Check out [Strata at `3c7556d8b940b6547927767161afed78926ca7e6`](https://github.com/arathi-research/Strata/tree/3c7556d8b940b6547927767161afed78926ca7e6), including its submodules. Use matching Release CUDA archives and headers from that checkout: `q4_lite` geometry, SM86, eight-token verifier windows, native experts and Strata CPU quantization. If you don't already have them, build just the library targets with CMake and Ninja. Set `STRATA_SRC` to the checkout root and `STRATA_BUILD`, `CUDA_ROOT` and `OUT` to absolute paths:
+
+```bash
+cmake -S "$STRATA_SRC/engine" -B "$STRATA_BUILD" -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DCMAKE_CUDA_COMPILER="$CUDA_ROOT/bin/nvcc" -DCUDAToolkit_ROOT="$CUDA_ROOT" \
+  -DCMAKE_CUDA_ARCHITECTURES=86 -DSTRATA_GEOMETRY=q4_lite \
+  -DSTRATA_ENABLE_CUDA=ON -DSTRATA_ENABLE_HIP=OFF -DSTRATA_BUILD_TESTS=OFF \
+  -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_OWN_CPU_QUANT=ON \
+  -DSTRATA_Q6K_EXPERTS=ON -DSTRATA_WINDOW_MAX_T=8
+cmake --build "$STRATA_BUILD" --target strata_prefill strata_pf_own
+
+make -C engine OUT="$OUT" STRATA_SRC="$STRATA_SRC" \
+  STRATA_BUILD="$STRATA_BUILD" CUDA_ROOT="$CUDA_ROOT"
+```
+
+Use the same host compiler for both builds. If dependency headers are outside the standard include paths, pass `CPPFLAGS="-I/path/to/deps/usr/include"` to Make. The default output directory is `engine/build/`; use a separate `OUT` for each build configuration. The build writes `infer-engine` and `infer-engine.map`. Add `compdb` to the same Make invocation to export `compile_commands.json` instead of building, then point clangd at `--compile-commands-dir="$OUT"`. `make -C engine test` exercises the generation boundaries on the CPU without Strata, CUDA or model files.
+
+Bring the matching prepared `q4_lite` pack directory (including its tokenizer and expert profile), native `trunk40.gguf`, and the source GGUF shard containing the PLE tensors. These files are not included. Supply all three paths for inference:
+
+```bash
+"$OUT/infer-engine" --pack "$PACK" --native "$NATIVE_GGUF" --ple-gguf "$PLE_GGUF" \
+  --prompt "What is a prime number?" --max-tokens 64
+```
+
+Omit `--prompt` to read stdin; use `--json` for token IDs and stop metadata. `--tokenize` only needs the pack and does not initialize CUDA. See `--help` for the other options.
+
+The engine is text-only, greedy and single-session, with up to 262,144 tokens of context and no MTP or draft decoding. `--requests-file` runs independent prompts sequentially, not as one conversation. `--expert-slots 0` puts experts on the CPU but still requires the GPU for the rest of the model. This is not a serving preset, and it makes no throughput or long-context quality claim.
+
+## Use the separately managed server
+
+OpenAI-compatible inference on **infer** (RTX 3090, 24 GiB VRAM, 64 GiB RAM). The picker serves one model at a time. The boot preset is **`qwen4-256k`**, a single 262,144-token Strata session with Qwen4 35B-A3B IQ4_XS and an MTP draft.
 
 1. Open the picker on [this host](http://127.0.0.1:8090/) or at `http://<your-tailnet-host>:8090/`, substituting your own host. Check the active preset before sending work.
 2. Use the matching alias in your client. For OpenAI-compatible clients append `/v1` to the picker URL and configure the bearer in the client's credential store. Don't connect directly to the private backend on `:8080`.
@@ -27,7 +62,7 @@ omp --model infer/qwen4-256k --thinking high
 
 ## Work on the project
 
-This is the host-specific source tree, **not** a standalone installer. Keep the checkout at `~/dev/infer-server`. Deployment is separately managed and is not included in this repository; editing this checkout does not update a running copy.
+The links below describe the host-specific serving and research setup. Deployment is separately managed and is not included in this repository; editing this checkout does not update a running copy.
 
 | Area | Start here |
 | --- | --- |

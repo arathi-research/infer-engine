@@ -10,7 +10,8 @@ models/
 *.strata
 *.safetensors.index.json
 
-# Keep local CUDA builds, profiler exports and private campaign data off Git.
+# Keep local builds, profiler exports and private campaign data off Git.
+/engine/build/
 *.cubin
 *.o
 *.ncu-rep

@@ -1,0 +1,34 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+
+namespace strata::core {
+struct ModelGeometry;
+struct VerifyHits;
+class Verifier;
+}  // namespace strata::core
+
+namespace infer {
+
+struct Config;
+
+class Experts {
+public:
+    Experts(const Config& cfg, const strata::core::ModelGeometry& geometry);
+    ~Experts();
+    Experts(const Experts&) = delete;
+    Experts& operator=(const Experts&) = delete;
+
+    const strata::core::VerifyHits& hits() const;
+    void bind(strata::core::Verifier& verifier);
+    static void dispatch(void* user, const float* x, const std::int32_t* ids, std::int64_t n_tok,
+                         std::int64_t k, float* out, std::int64_t layer) noexcept;
+    void check() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace infer

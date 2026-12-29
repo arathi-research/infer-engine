@@ -1,0 +1,239 @@
+#include "config.hpp"
+#include "runtime.hpp"
+#include "tokenizer.hpp"
+
+#include <cuda_runtime_api.h>
+#include <json-c/json.h>
+
+#include <cerrno>
+#include <charconv>
+#include <climits>
+#include <cctype>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+namespace {
+using Json = std::unique_ptr<json_object, decltype(&json_object_put)>;
+
+struct Options {
+    infer::Config config;
+    int max_tokens = 128;
+    bool raw = false, json = false, tokenize = false, guarded = false;
+    std::string prompt, prompt_file, requests_file;
+    std::set<std::string> seen;
+};
+
+[[noreturn]] void fail(const std::string& message) { throw std::runtime_error(message); }
+
+int number(std::string_view value, int minimum, int maximum, const std::string& name) {
+    int result = 0;
+    auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), result);
+    if (value.empty() || error != std::errc{} || end != value.data() + value.size() ||
+        result < minimum || result > maximum) fail("invalid " + name);
+    return result;
+}
+
+Options parse(int argc, char** argv) {
+    Options o;
+    for (int i = 1; i < argc; ++i) {
+        std::string key = argv[i];
+        if (!o.seen.insert(key).second) fail("duplicate option: " + key);
+        if (key == "--help") {
+            if (argc != 2) fail("--help cannot be combined with other options");
+            std::cout << "Usage: infer-engine --pack PATH [--native PATH --ple-gguf PATH] [--context N] [--max-tokens N] [--workers N] [--expert-slots N] [--raw] [--prompt TEXT | --prompt-file PATH | --requests-file PATH] [--json] [--tokenize] [--guarded]\n";
+            return o;
+        }
+        if (key == "--raw") o.raw = true;
+        else if (key == "--json") o.json = true;
+        else if (key == "--tokenize") o.tokenize = true;
+        else if (key == "--guarded") o.guarded = true;
+        else {
+            if (key != "--pack" && key != "--native" && key != "--ple-gguf" &&
+                key != "--context" && key != "--max-tokens" && key != "--workers" &&
+                key != "--expert-slots" && key != "--prompt" && key != "--prompt-file" &&
+                key != "--requests-file") fail("unknown option: " + key);
+            if (++i == argc) fail("missing value for " + key);
+            std::string value = argv[i];
+            if (key == "--pack") o.config.pack = value;
+            else if (key == "--native") o.config.native = value;
+            else if (key == "--ple-gguf") o.config.ple_gguf = value;
+            else if (key == "--context") o.config.context = number(value, 1, infer::max_context, key);
+            else if (key == "--max-tokens") o.max_tokens = number(value, 1, INT_MAX, key);
+            else if (key == "--workers") o.config.workers = number(value, 1, INT_MAX, key);
+            else if (key == "--expert-slots") o.config.expert_slots = number(value, 0, 40 * 256, key);
+            else if (key == "--prompt") o.prompt = value;
+            else if (key == "--prompt-file") o.prompt_file = value;
+            else o.requests_file = value;
+        }
+    }
+    int sources = o.seen.count("--prompt") + o.seen.count("--prompt-file") + o.seen.count("--requests-file");
+    if (sources > 1) fail("prompt sources are mutually exclusive");
+    if (o.seen.count("--requests-file") && (o.raw || o.seen.count("--max-tokens"))) fail("requests-file disallows raw and max-tokens");
+    if (o.guarded && (!o.seen.count("--requests-file") || o.tokenize)) fail("guarded requires inference with requests-file");
+    if (o.config.pack.empty() || !std::filesystem::is_directory(o.config.pack)) fail("pack must be an existing directory");
+    if (o.tokenize) {
+        if (o.seen.count("--native") || o.seen.count("--ple-gguf")) fail("tokenize does not accept model paths");
+    } else if (o.config.native.empty() || o.config.ple_gguf.empty() ||
+               !std::filesystem::is_regular_file(o.config.native) || !std::filesystem::is_regular_file(o.config.ple_gguf)) {
+        fail("native and ple-gguf must be existing files");
+    }
+    return o;
+}
+
+std::string read_stream(std::istream& in) {
+    std::string data{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    if (in.bad()) fail("failed to read input");
+    return data;
+}
+std::string read_file(const std::string& path) {
+    if (!std::filesystem::is_regular_file(path)) fail("input must be an existing regular file");
+    std::ifstream in(path, std::ios::binary);
+    if (!in) fail("cannot open input file");
+    return read_stream(in);
+}
+
+Json requests(const std::string& path, bool allow_empty) {
+    std::string data = read_file(path);
+    if (data.size() >= static_cast<size_t>(INT_MAX)) fail("requests file is too large");
+    std::unique_ptr<json_tokener, decltype(&json_tokener_free)> tok(json_tokener_new(), json_tokener_free);
+    if (!tok) fail("cannot allocate JSON parser");
+    json_tokener_set_flags(tok.get(), JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+    Json root(json_tokener_parse_ex(tok.get(), data.c_str(), static_cast<int>(data.size()) + 1), json_object_put);
+    if (json_tokener_get_error(tok.get()) != json_tokener_success || !root) fail("invalid requests JSON");
+    size_t end = json_tokener_get_parse_end(tok.get());
+    while (end < data.size() && std::isspace(static_cast<unsigned char>(data[end]))) ++end;
+    if (end != data.size() || !json_object_is_type(root.get(), json_type_array) || json_object_array_length(root.get()) == 0) fail("requests must be a nonempty JSON array");
+    for (size_t i = 0; i < json_object_array_length(root.get()); ++i) {
+        json_object* item = json_object_array_get_idx(root.get(), i);
+        json_object *prompt = nullptr, *limit = nullptr;
+        if (!json_object_is_type(item, json_type_object) || json_object_object_length(item) != 2 ||
+            !json_object_object_get_ex(item, "prompt", &prompt) || !json_object_is_type(prompt, json_type_string) ||
+            !json_object_object_get_ex(item, "max_tokens", &limit) || !json_object_is_type(limit, json_type_int) ||
+            json_object_get_int64(limit) < 1 || json_object_get_int64(limit) > INT_MAX) fail("invalid request object");
+        if (!allow_empty && json_object_get_string_len(prompt) == 0) fail("prompt must not be empty");
+    }
+    return root;
+}
+
+std::string_view request_prompt(json_object* item) {
+    json_object* value = nullptr;
+    json_object_object_get_ex(item, "prompt", &value);
+    return {json_object_get_string(value), static_cast<size_t>(json_object_get_string_len(value))};
+}
+int request_limit(json_object* item) {
+    json_object* value = nullptr;
+    json_object_object_get_ex(item, "max_tokens", &value);
+    return static_cast<int>(json_object_get_int64(value));
+}
+
+void grant(char marker) {
+    char byte = marker;
+    ssize_t n;
+    do { n = ::write(STDOUT_FILENO, &byte, 1); } while (n < 0 && errno == EINTR);
+    if (n != 1) fail("guard marker write failed");
+    do { n = ::read(STDIN_FILENO, &byte, 1); } while (n < 0 && errno == EINTR);
+    if (n != 1 || byte != marker) fail("guard grant missing or invalid");
+}
+void cuda_check(cudaError_t result) {
+    if (result != cudaSuccess) fail(std::string("CUDA startup: ") + cudaGetErrorString(result));
+}
+
+Json ids_json(const std::vector<std::int32_t>& ids) {
+    Json array(json_object_new_array(), json_object_put);
+    if (!array) fail("cannot allocate JSON array");
+    for (auto id : ids) json_object_array_add(array.get(), json_object_new_int(id));
+    return array;
+}
+void print_json(const std::vector<std::int32_t>& ids, const std::string& text,
+                const infer::Completion* completion, size_t prompt_tokens) {
+    if (text.size() > static_cast<size_t>(INT_MAX)) fail("output too large for JSON");
+    Json result(json_object_new_object(), json_object_put);
+    if (!result) fail("cannot allocate JSON object");
+    json_object_object_add(result.get(), "text", json_object_new_string_len(text.data(), static_cast<int>(text.size())));
+    auto array = ids_json(ids);
+    json_object_object_add(result.get(), "ids", array.release());
+    if (completion) {
+        json_object_object_add(result.get(), "prompt_tokens", json_object_new_int64(static_cast<int64_t>(prompt_tokens)));
+        json_object_object_add(result.get(), "completion_tokens", json_object_new_int64(static_cast<int64_t>(ids.size())));
+        json_object_object_add(result.get(), "finish_reason", json_object_new_string(completion->finish_reason.c_str()));
+        json_object_object_add(result.get(), "stop_id", completion->stop_id < 0 ? nullptr : json_object_new_int(completion->stop_id));
+    }
+    std::cout << json_object_to_json_string_ext(result.get(), JSON_C_TO_STRING_PLAIN) << '\n';
+    if (!std::cout) fail("stdout write failed");
+}
+
+int run(int argc, char** argv) {
+    Options o = parse(argc, argv);
+    if (o.seen.count("--help")) return 0;
+    Json batch(nullptr, json_object_put);
+    std::string single;
+    if (o.seen.count("--requests-file")) batch = requests(o.requests_file, o.tokenize);
+    else if (o.seen.count("--prompt")) single = o.prompt;
+    else if (o.seen.count("--prompt-file")) single = read_file(o.prompt_file);
+    else single = read_stream(std::cin);
+    if (!batch && single.empty() && !o.tokenize) fail("prompt must not be empty");
+
+    infer::Tokenizer tokenizer(o.config.pack);
+    size_t count = batch ? json_object_array_length(batch.get()) : 1;
+    auto prompt_at = [&](size_t i) -> std::string_view {
+        return batch ? request_prompt(json_object_array_get_idx(batch.get(), i)) : std::string_view(single);
+    };
+    if (o.tokenize) {
+        // Validate the entire batch before output, retaining only bounded token IDs.
+        constexpr size_t batch_token_limit = 4 * static_cast<size_t>(infer::max_context);
+        std::vector<std::vector<std::int32_t>> encoded;
+        size_t total = 0;
+        for (size_t i = 0; i < count; ++i) {
+            auto ids = tokenizer.encode(prompt_at(i), o.raw);
+            if (ids.size() >= static_cast<size_t>(o.config.context)) fail("prompt does not fit context");
+            if (ids.size() > batch_token_limit - total) fail("tokenize batch exceeds total token limit");
+            total += ids.size();
+            encoded.push_back(std::move(ids));
+        }
+        for (const auto& ids : encoded) print_json(ids, tokenizer.decode(ids), nullptr, 0);
+        return 0;
+    }
+    // Validate every request before acquiring a GPU or loading model weights. Do not retain batch token vectors.
+    std::vector<std::int32_t> single_ids;
+    for (size_t i = 0; i < count; ++i) {
+        auto ids = tokenizer.encode(prompt_at(i), o.raw);
+        if (ids.empty() || ids.size() >= static_cast<size_t>(o.config.context)) fail("prompt does not fit context");
+        if (!batch) single_ids = std::move(ids);
+    }
+    if (o.guarded) grant('R');
+    cuda_check(cudaSetDevice(0));
+    cuda_check(cudaFree(nullptr));
+    if (o.guarded) grant('G');
+    {
+        infer::Runtime runtime(o.config);
+        for (size_t i = 0; i < count; ++i) {
+            auto ids = batch ? tokenizer.encode(prompt_at(i), o.raw) : std::move(single_ids);
+            int limit = batch ? request_limit(json_object_array_get_idx(batch.get(), i)) : o.max_tokens;
+            auto completion = runtime.generate(ids, limit);
+            std::string text = tokenizer.decode(completion.ids);
+            if (o.json || batch) print_json(completion.ids, text, &completion, ids.size());
+            else { std::cout << text; if (!std::cout) fail("stdout write failed"); }
+        }
+        std::cout.flush();
+        if (!std::cout) fail("stdout flush failed");
+        if (o.guarded) grant('D');
+    }
+    return 0;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    try { return run(argc, argv); }
+    catch (const std::exception& e) { std::cerr << "infer-engine: " << e.what() << '\n'; return 1; }
+}

@@ -1,0 +1,190 @@
+import copy
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import run_native_smoke as smoke
+
+
+def cases():
+    a = dict(ids=[5, 6, 7, 8], text='The sum is 42', prompt_tokens=37)
+    b = dict(ids=[9, 10], text='violet lantern', prompt_tokens=40)
+    short = dict(ids=[5], text='The', prompt_tokens=37)
+    expected = [a, b, copy.deepcopy(a), short]
+    rows = [dict(copy.deepcopy(row), completion_tokens=len(row['ids']),
+                 finish_reason='length' if i == 3 else 'stop', stop_id=None if i == 3 else 248046)
+            for i, row in enumerate(expected)]
+    return rows, expected
+
+
+class QualityTest(unittest.TestCase):
+    def test_exact_independent_and_repeat_completions(self):
+        rows, expected = cases()
+        smoke.validate_rows(rows, expected)
+        for index, field, value in ((1, 'text', 'copper bell'), (1, 'ids', [5, 6]),
+                                    (0, 'prompt_tokens', 40), (0, 'completion_tokens', True),
+                                    (0, 'ids', [248046, 6, 7, 8]), (0, 'stop_id', None),
+                                    (2, 'stop_id', 248044), (2, 'finish_reason', 'length'),
+                                    (3, 'ids', [6]), (3, 'text', 'sum'), (3, 'stop_id', 248046),
+                                    (3, 'finish_reason', 'context')):
+            with self.subTest(index=index, field=field, value=value):
+                changed = copy.deepcopy(rows)
+                changed[index][field] = value
+                with self.assertRaises(smoke.panel.Invalid):
+                    smoke.validate_rows(changed, expected)
+        with self.assertRaisesRegex(smoke.panel.Invalid, 'case count'):
+            smoke.validate_rows(rows[:3], expected)
+
+    def test_public_stock_requires_actual_correct_stop(self):
+        response = dict(model='qwen4-256k', usage=dict(prompt_tokens=31, completion_tokens=2, total_tokens=33),
+                        choices=[dict(message=dict(role='assistant', content='picker ready'), finish_reason='stop')])
+        result = smoke._public_result(response, ('qwen4-256k',))
+        self.assertEqual(result['completion_tokens'], 2)
+        with self.assertRaisesRegex(RuntimeError, 'model'):
+            smoke._public_result(response, ('different-model',))
+        response['choices'][0]['message']['content'] = 'picker not ready'
+        with self.assertRaisesRegex(RuntimeError, 'generation failed'):
+            smoke._public_result(response, ('qwen4-256k',))
+
+
+class PlanTest(unittest.TestCase):
+    def test_wrong_digest_drift_expiry_and_rollback(self):
+        plan = dict(boot='boot', at=200, argv=['--context', '262144'], inputs={'trunk': {'sha': '1'}},
+                    predecessor={'invocation': 'stock'})
+        sha = smoke.guard.digest(plan)
+        now = 200 + smoke.guard.LIFETIME - smoke.guard.limit(smoke.TRACK)
+        smoke.validate_plan(plan, copy.deepcopy(plan), sha, now)
+        for key, value in (('boot', 'next-boot'), ('argv', ['--context', '4096']), ('inputs', {'trunk': {'sha': '2'}}),
+                           ('predecessor', {'invocation': 'different'})):
+            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, 'drift'):
+                smoke.validate_plan(plan, dict(plan, **{key: value}), sha, now)
+        with self.assertRaisesRegex(RuntimeError, 'drift'):
+            smoke.validate_plan(plan, plan, '0'*64, now)
+        for invalid_now in (199, now + 1):
+            with self.subTest(invalid_now=invalid_now), self.assertRaisesRegex(RuntimeError, 'stale'):
+                smoke.validate_plan(plan, plan, sha, invalid_now)
+
+    def test_freeze_can_resume_only_with_identical_sealed_requests(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(smoke.guard, 'owned'):
+            run = Path(tmp)
+            path = run/'requests.json'
+            smoke._freeze_requests(run)
+            old_inode = path.stat().st_ino
+            smoke._freeze_requests(run)
+            self.assertEqual(path.stat().st_ino, old_inode)
+            self.assertEqual(json.loads(path.read_text()), smoke.requests())
+            with patch.object(smoke, 'requests', return_value=[dict(prompt='changed', max_tokens=1)]):
+                with self.assertRaisesRegex(RuntimeError, 'different native requests'):
+                    smoke._freeze_requests(run)
+            self.assertEqual(json.loads(path.read_text()), smoke.requests())
+
+    def test_spent_witness_blocks_same_or_sibling_run_without_journal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first, second = root/'public-189-AAAAAAAA', root/'public-189-BBBBBBBB'
+            first.mkdir()
+            second.mkdir()
+            # Filesystem ownership policy is tested by the existing guard suite.
+            with patch.object(smoke.guard, 'private'):
+                with smoke._registration(first, root, freeze=True):
+                    smoke._durable(first/'plan.json', {'frozen': True})
+                with smoke._registration(first, root, freeze=False):
+                    smoke._durable(first/'attempt.json', {'started': True})
+                for run, freeze in ((first, False), (first, True), (second, False), (second, True)):
+                    with self.subTest(run=run.name, freeze=freeze), self.assertRaisesRegex(RuntimeError, 'attempted'):
+                        with smoke._registration(run, root, freeze=freeze):
+                            self.fail('spent run admitted')
+
+    def test_ledger_charges_poller_time_and_binds_the_exact_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            at, sha = 200, 'a'*64
+            attempt = dict(at=at, plan=sha, boot='boot', track=smoke.TRACK, issue=189, seconds=420)
+            plan = dict(at=at - 1, boot='boot')
+            with patch.object(smoke.guard, 'clock', return_value=at + 19):
+                ledger = smoke.SmokeLedger(root, attempt, plan)
+                with self.assertRaisesRegex(RuntimeError, 'scope'):
+                    ledger.reserve(188, smoke.TRACK, sha)
+                with self.assertRaisesRegex(RuntimeError, 'scope'):
+                    ledger.reserve(189, smoke.TRACK, 'b'*64)
+                start = ledger.reserve(189, smoke.TRACK, sha)
+            with patch.object(smoke.guard, 'clock', return_value=at + 191):
+                end = ledger.finish(True, 'rejected')
+            self.assertEqual(start['at'], at)
+            self.assertEqual(start['prev'], smoke.guard.digest(attempt))
+            self.assertEqual(start['seconds'] - smoke.guard.RESERVE, 240)
+            self.assertEqual(end['elapsed'], 191)
+            self.assertEqual(json.loads((root/(smoke.TRACK+'.json')).read_text()), start)
+
+
+class RecoveryTest(unittest.TestCase):
+    def test_pre_stop_failure_needs_no_restart_but_changed_owners_need_witnesses(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(smoke.guard, 'owned'):
+            work = Path(tmp)
+            stock, router = {'invocation': 'stock', 'boot': 'boot'}, {'invocation': 'router'}
+            plan = dict(predecessor=stock, router=router, boot=stock['boot'])
+            window = SimpleNamespace(work=work, plan=plan, pending_unit=None, restored=False)
+            smoke._durable(work/'router-before.json', router)
+            smoke._verify_window_return(window, stock, router)
+            with self.assertRaisesRegex(RuntimeError, 'unverified native stock return'):
+                smoke._verify_window_return(window, dict(stock, invocation='unverified'), router)
+            smoke._durable(work/'router-closed.json', {})
+            with self.assertRaisesRegex(RuntimeError, 'unverified picker return'):
+                smoke._verify_window_return(window, stock, router)
+            with self.assertRaisesRegex(RuntimeError, 'unverified picker return'):
+                smoke._verify_window_return(window, stock, dict(invocation='unverified'))
+            smoke._durable(work/'restored.json', stock)
+            with self.assertRaisesRegex(RuntimeError, 'unverified native stock return'):
+                smoke._verify_window_return(window, stock, router)
+
+    def test_quality_rejection_restores_pollers_and_does_not_issue_success(self):
+        rows, expected = cases()
+        rows[1]['text'] = 'wrong item'
+        events = []
+
+        @contextmanager
+        def suspend(*args, **kwargs):
+            events.append('paused')
+            yield
+            events.append('resumed')
+
+        def recover(*args):
+            events.append('verified stock')
+
+        class Window:
+            def __init__(self, run, plan, ledger):
+                self.work, self.plan = run/'comparison', plan
+
+            def execute(self, compare):
+                try:
+                    return compare(self)
+                finally:
+                    events.append('window drained')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            plan = dict(boot='boot', at=200, inputs={}, native_binary=str(run/'infer-engine'), router={'identity': 'router'},
+                        argv=['--guarded'], binary_sha256='0'*64, tokens={'expected': expected})
+            host = SimpleNamespace(_router_closed=lambda: None, cancelled=None,
+                                   save=lambda *_: events.append('private rows'))
+            modules = {'deep256_campaign_window': SimpleNamespace(Window=Window, operator=lambda: None),
+                       'deep256_isolation': SimpleNamespace(suspend=suspend, paused=lambda _: None)}
+            with (patch.dict(sys.modules, modules), patch.object(smoke, '_recover', side_effect=recover),
+                  patch.object(smoke, '_sealed', return_value=plan['router']),
+                  patch.object(smoke.guard, 'clock', return_value=201),
+                  patch.object(smoke.native_worker, 'run_worker', return_value=rows) as worker,
+                  self.assertRaisesRegex(smoke.panel.Invalid, 'exact answer mismatch')):
+                smoke._execute(host, run, plan)
+            self.assertEqual(events, ['paused', 'private rows', 'window drained', 'resumed', 'verified stock'])
+            self.assertEqual(worker.call_count, 1)
+            self.assertTrue((run/'attempt.json').is_file())
+            self.assertFalse((run/'decision.json').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()
