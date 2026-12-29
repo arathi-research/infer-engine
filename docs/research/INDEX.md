@@ -133,6 +133,7 @@
 | [Public 170 · Seven dependency rescues and one silent miss](epochs/public-170.md) | Seven repeated policy-file rescues, one transitive miss versus full; only 2/12 shorter outputs twice. |
 | [Public 171 · Draft work diverges from writer one](epochs/public-171.md) | Fixed capacity still changed drafts on 22/22 crossed writers and left six tasks unstable. |
 | [Public 172 · Unrelated source growth did not grow the selected prompts](epochs/public-172.md) | 4,063 versus 159,086 tokens at 16× inventory; all 24 ambiguous or broken requests fell back to full. |
+| [Public 173 · Choose a better first call, not a blanket retry](epochs/public-173.md) | Keep full first: no tested retry policy met both solve preservation and the work limits. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
