@@ -1,0 +1,52 @@
+--- generate.cpp
++++ generate.cpp
+@@ -1,5 +1,9 @@
+ #include "strata/core/logit_bias.hpp"
+-#include "deep256_verifier_tape.hpp"
++#include "step_tape.hpp"
++#include <chrono>
++
++extern "C" void deep256_step_begin(unsigned, unsigned);
++extern "C" void deep256_step_end(unsigned, unsigned, unsigned long long);
+ // src/program/generate.cpp - P2.S6: `strata generate`.
+ //
+ // THE DRIVER, and the first program in this project that answers a question.  Everything below it is a
+@@ -19127,7 +19131,7 @@
+                 fixed_tape.require(serial_windows && n_stages == 1 && !multi_gpu && o.batch == 0 && !o.lookup_chain &&
+                                    use_mtp && !use_df2 && !mtp.prob() && !spec_cost && !dc_learning &&
+                                    S >= fixed_tape.width && ver.max_t() >= fixed_tape.width &&
+-                                   ver.vocab() == fixed_tape.vocab && g.n_layers == 40 && g.n_embd == 2048 && ver.tapping(),
++                                   ver.vocab() == fixed_tape.vocab && g.n_layers == 40 && g.n_embd == 2048 && !ver.tapping(),
+                                    "unsupported verifier mode");
+                 fixed_tape.require(!geni && !req_ckpt && !req_pin && !req_prefill_only && req_hold_n < 0 &&
+                                    req_temperature == 0 && !req_bias_present && req_logprobs < 0 &&
+@@ -23155,13 +23159,26 @@
+                 else if (strata::spec::mtp_q_applies(use_mtp, req_df2, use_mtp && mtp.prob(), from_sfx, first_window, T_mtp)) ver.set_spec_q(mtp.spec_q(), T_mtp - 1);   // only candidates the MTP drew
+                 const auto decode_pool_fn = use_mtp && mtp.prob() ? invariant_win_pool_fn : win_pool_fn;
+                 exit_if_gpu_fatal("");   // (the test hook counts windows here)
+-                if (fixed_tape.enabled()) fixed_tape.begin(p, T, window.data(), produced_n);
+-                if (!ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err) || drive.d.failed) {
++                if (fixed_tape.enabled()) {
++                    fixed_tape.begin(p, T, window.data(), produced_n);
++                    deep256_step_begin(fixed_tape.index(), T);
++                }
++                // The serial verifier synchronizes both streams and returns the original picks.
++                // Layer dumping is disabled. Read back the full logits only after stopping the clock.
++                const auto step_start = std::chrono::steady_clock::now();
++                const bool step_ok = ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err);
++                const auto step_stop = std::chrono::steady_clock::now();
++                if (!step_ok || drive.d.failed) {
+                     exit_if_gpu_fatal(drive.d.failed && drive.d.fail ? drive.d.fail : err);
+                     std::printf("ERR %s\n", drive.d.failed && drive.d.fail ? drive.d.fail : err.c_str());
+                     return 1;
+                 }
+-                if (fixed_tape.enabled()) fixed_tape.record(ver, p, T, window.data(), outv.data());
++                if (fixed_tape.enabled()) {
++                    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(step_stop-step_start).count();
++                    fixed_tape.require(ns > 0, "invalid verifier interval");
++                    deep256_step_end(fixed_tape.index(), T, static_cast<unsigned long long>(ns));
++                    fixed_tape.record(ver, p, T, window.data(), outv.data());
++                }
+                 if (aflipped) apply_pending(true);   // 0.1.43: every layer's copies were waited for in the window; the bookkeeping now
+                 // Diagnostics (as in generate): STRATA_DUMP_FIRST_LOGITS=<path> writes the logits of each request's first
+                 // window to <path>.<n>, so the prompt paths (a peer card's share, a split) can be compared by KL

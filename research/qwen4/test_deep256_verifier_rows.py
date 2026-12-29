@@ -55,6 +55,26 @@ class VerifierRows(unittest.TestCase):
         self.assertTrue(compare(result, deepcopy(result))['same'])
         self.assertNotIn(str(TEACHER[-1]), str(result))
 
+    def test_timer_reads_every_logit_but_cannot_supply_a_layer_comparison(self):
+        rows, taps, plan = self.fixture()
+        full = reduce_rows(rows, taps, 0, PROMPT, TEACHER)
+        untapped = reduce_rows(rows, None, None, PROMPT, TEACHER)
+        with self.assertRaises(Invalid):
+            compare(untapped, full)
+        with self.assertRaises(Invalid):
+            validate(full, self.shape(plan), tapped=False)
+        with self.assertRaises(Invalid):
+            reduce_rows(rows, None, 0, PROMPT, TEACHER)
+        for w in full['windows']:
+            for entry in w['rows']:
+                del entry['layer_sha256']
+        full['version'] = 2
+        self.assertEqual(full, untapped)
+        rows.seek(-20, 2)  # last FP32 value of the last, rejected slot
+        rows.write(pack('<f', float('inf')))
+        with self.assertRaises(Invalid):
+            reduce_rows(rows, None, None, PROMPT, TEACHER)
+
     def test_mutated_capture_is_rejected(self):
         rows, taps, plan = self.fixture(prefix=1)
         cases = [(rows, 0, b'BAD!'), (rows, 16, pack('<I', 4)),

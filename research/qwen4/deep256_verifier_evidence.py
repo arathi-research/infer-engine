@@ -11,6 +11,7 @@ import deep256_isolation as isolation
 from deep256_isolation import handoff
 from deep256_panel import need
 import deep256_prefill_series as prefill
+import deep256_step_score as steps
 import deep256_verifier_rows as rows
 
 ORDER = ('A1', 'A2', 'B1', 'B2', 'A3')
@@ -47,9 +48,9 @@ def dispatch(text, shape, candidate):
     return len(shape)-1 if candidate else 0
 
 
-def validate_tape(receipt, tape):
+def validate_tape(receipt, tape, *, tapped=True):
     """Recompute both acceptance totals from private equality labels, not the emitted string."""
-    rows.validate(receipt, tape['shape'])
+    rows.validate(receipt, tape['shape'], tapped=tapped)
     actual = []
     cursor = 0
     for w in receipt['windows']:
@@ -80,11 +81,20 @@ def _prefill(lines, mode):
                 streamed=streamed, dma=dma, readings=readings)
 
 
-def native(text, row, binding, tape, receipt, candidate, *, prompt_mode=None):
-    validate_tape(receipt, tape)
+def native(text, row, binding, tape, receipt, candidate, *, prompt_mode=None, step_label=None):
+    validate_tape(receipt, tape, tapped=step_label is None)
     panel._receipt(row, binding, limit=tape['deadline_s'])
     shape = tape['shape']
-    launches = dispatch(text, shape, candidate)
+    if step_label is not None:
+        need(prompt_mode == 'off' and candidate == step_label.startswith('B') and
+             'STRATA_TAP_FILE' not in text, 'different step mode or active layer dump')
+        timing = steps.parse(text, shape, step_label)
+        need(sum(timing['ns']) <= row['reply_s']*1e9 and
+             sum(timing['ns'][1:]) <= (row['native']['predicted_ms']+1)*1e6,
+             'verifier time exceeds enclosing request')
+        launches = timing['projections'] if candidate else 0
+    else:
+        launches = dispatch(text, shape, candidate)
     tokens, offered = len(tape['teacher']), (len(shape)-1)*5
     accepted = tokens-len(shape)
     counts = (binding['n'], 0, binding['n'], tokens, accepted, offered)
@@ -104,6 +114,8 @@ def native(text, row, binding, tape, receipt, candidate, *, prompt_mode=None):
          'different packed loader or decode work')
     proof = dict(expert_slots=profile['expert_slots'], hits=hits, lookups=total, t6_launches=launches,
                  matched=receipt['matched'], would_accept=receipt['would_accept'], digest=guard.digest(receipt))
+    if step_label is not None:
+        proof['timing'] = timing
     if prompt_mode is not None:
         proof['prefill'] = _prefill(lines, prompt_mode)
     else:
@@ -116,12 +128,62 @@ def compare(reference, observed, baseline, current):
     return rows.compare(reference, observed)
 
 
+def order(track):
+    return {guard.VERIFIER: ORDER, guard.PREFILL: prefill.ORDER, guard.STEP: steps.ORDER}[track]
+
+
+def comparison(plan):
+    if plan['track'] == guard.STEP:
+        return StepComparison(plan['spec']['reference'])
+    return Comparison(plan['track'])
+
+
+class StepComparison:
+    """A timing sample is usable only after equivalence to the prior control."""
+    order = steps.ORDER
+    raw = (*RAW, PROMPT)
+
+    def __init__(self, reference):
+        self.reference = reference
+        self.arms = {}
+        self.stopped = None
+        self.changed = []
+
+    def add(self, label, text, writer, binding, tape, receipt, prompt):
+        need(not self.stopped and len(self.arms) < len(self.order) and label == self.order[len(self.arms)],
+             'unexpected timed verifier arm')
+        proof = native(text, writer, binding, tape, receipt, label.startswith('B'),
+                       prompt_mode='off', step_label=label)
+        proof['prompt_sha256'] = guard.digest(prompt)
+        self.arms[label] = proof
+        # The first timed stock image drops the layer dump. Check it against
+        # #93 as well as requiring identical placement on the six new starts.
+        self.changed = [k for k in ('digest', 'prompt_sha256') if proof[k] != self.reference[k]]
+        self.changed.extend(k for k in ('expert_slots', 'prefill', 'hits', 'lookups')
+                            if proof[k] != self.arms['A1'][k])
+        if self.changed:
+            self.stopped = label
+        return bool(self.stopped)
+
+    def result(self, tape):
+        need(self.stopped or tuple(self.arms) == self.order, 'incomplete timing bracket')
+        timing = None if self.stopped else steps.score({k: a['timing'] for k, a in self.arms.items()})
+        return _result(tape, self.arms, status='mismatch' if self.stopped else 'matched',
+                       stopped=self.stopped, changed=self.changed, timing=timing)
+
+
+def _result(tape, arms, **verdict):
+    return dict(passed=False, **verdict, order=list(arms), arms=arms,
+                tokens=len(tape['teacher']), rows=sum(w['t'] for w in tape['shape']),
+                forced_accepted=len(tape['teacher'])-len(tape['shape']), offers=5*(len(tape['shape'])-1))
+
+
 class Comparison:
     """Apply exactly the same prefix and stop rules live and on sealed replay."""
 
     def __init__(self, track):
         self.series = prefill.Series() if track == guard.PREFILL else None
-        self.order = prefill.ORDER if self.series else ORDER
+        self.order = order(track)
         self.raw = (*RAW, PROMPT) if self.series else RAW
         self.arms = {}
         self.comparisons = {}
@@ -155,9 +217,7 @@ class Comparison:
             status = ('identical' if not self.stopped else
                       'stock_drift' if self.stopped.startswith('A') else 'candidate_difference')
             verdict = dict(status=status, stopped=self.stopped, comparisons=self.comparisons)
-        return dict(passed=False, **verdict, order=list(self.arms), arms=self.arms,
-                    tokens=len(tape['teacher']), rows=sum(w['t'] for w in tape['shape']),
-                    forced_accepted=len(tape['teacher'])-len(tape['shape']), offers=5*(len(tape['shape'])-1))
+        return _result(tape, self.arms, **verdict)
 
 
 def _panel(saved):
@@ -174,17 +234,20 @@ def review(evidence, plan, start, finish, digest):
     owners = {before['invocation'], after['invocation']}
     work = evidence.run/'comparison'
     labels = {p.name for p in work.iterdir() if p.is_dir()}
-    comparison = Comparison(plan['track'])
-    order = comparison.order[:len(labels)]
-    need(len(order) >= 2 and labels == set(order) and not os.path.lexists(work/FORCE),
+    trial = comparison(plan)
+    order = trial.order[:len(labels)]
+    need(len(order) >= (1 if plan['track'] == guard.STEP else 2) and
+         labels == set(order) and not os.path.lexists(work/FORCE),
          'unexpected replay prefix or continuation residue')
     tape = plan['spec']['tape']
     for label in order:
-        need(not any(os.path.lexists(work/label/n) for n in comparison.raw), 'retained raw captures')
+        need(not any(os.path.lexists(work/label/n) for n in trial.raw), 'retained raw captures')
         saved, text, safety = cta.released(evidence, plan, label, digest, host, owners, _panel)
+        if plan['track'] == guard.STEP:
+            need(saved['ready'] is None, 'timed worker had layer taps')
         receipt = evidence.sealed(f'comparison/{label}/fingerprints.json')
-        prompt = evidence.sealed(f'comparison/{label}/prompt.json') if comparison.series else None
-        stop = comparison.add(label, text, saved['writer'], plan['cases'][1], tape, receipt, prompt)
+        prompt = evidence.sealed(f'comparison/{label}/prompt.json') if PROMPT in trial.raw else None
+        stop = trial.add(label, text, saved['writer'], plan['cases'][1], tape, receipt, prompt)
         need(not stop or label == order[-1], 'continued past the stop condition')
-        comparison.arms[label].update(safety)
-    return comparison.result(tape)
+        trial.arms[label].update(safety)
+    return trial.result(tape)

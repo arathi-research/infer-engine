@@ -285,6 +285,28 @@ mismatch. Neither a forced answer nor a match qualifies a deployment.
 CPU-only checks:
 `python3 -B -m unittest test_deep256_prefill_series test_deep256_campaign_prefill`.
 
+### Matched verifier timing · public 95
+
+Use `python3 -B deep256_campaign_verifier.py --track verifier-step` with
+the same `build`, `freeze`, `execute` and `replay` arguments as public 93.
+Use a fresh private directory and the verified public 93 handback. One
+480-second ticket includes the 180-second recovery reserve.
+
+A1/B1/B2/A2 are fresh stock/CTA256/CTA256/stock workers with CPU sharing
+disabled only for prompt processing. Time the synchronous verifier call,
+not a whole reply. Disable layer dumps and collect original picks and
+full logits **after** the clock stops. Compare them, including discarded
+rows, to public 93 before scoring. The primary total covers windows 2–14;
+report the single-row call and first six-row call separately.
+
+Only A3/B3 add device timestamps around both projection widths. Their
+interval union counts overlapping work once. These probes change graph
+scheduling, so neither their times nor their coverage are speedup estimates.
+A timing lead on this forced continuation does not qualify a serving change.
+
+CPU-only checks:
+`python3 -B -m unittest test_deep256_step_score test_deep256_campaign_step test_deep256_verifier_rows`.
+
 ### Replaying completed T6 comparisons · public 84 and 87
 
 Use the published journal and evidence hashes for the corresponding run.
