@@ -80,7 +80,11 @@ def _cut(a, b, host, owner=None):
     root = changes.pop('/')
     if root != host or tuple(map(sum, zip(*changes.values()))) != root:
         return 'unreconciled'
-    return host
+    # Only a balanced cut makes the remainder the sum of the other top-level siblings.
+    user = changes['/user.slice']
+    system = changes.get('/system.slice', (0, 0))
+    return dict(user=list(user), system=list(system),
+                other=[root[i] - user[i] - system[i] for i in (0, 1)])
 
 
 def _summary(results):
@@ -129,11 +133,13 @@ def analyze(source: Path) -> dict:
     scans = [_host(s['before'], s['after']) for s in samples]
     gaps = [_host(a['after'], b['before']) for a, b in pairwise(samples)]
     top = [_cut(a, b, d) for (a, b), d in zip(pairwise(samples), gaps)]
+    top_deltas = [d if isinstance(cut, dict) else cut for d, cut in zip(gaps, top)]
     workers = [_cut(samples[i], samples[i+1], gaps[i], owners[i]) for i in _READY]
     rest = [None if isinstance(w, str) else fences._delta(w, gaps[i]) for i, w in zip(_READY, workers)]
     return dict(available=True, evidence_sha256=digest([hashlib.sha256(b).hexdigest() for b in (raw, *receipts)]),
                 stock_boundaries_observed=stock_observed, global_pages=_pages(scans + gaps),
                 in_scan=_pages(scans), between_scans=_pages(gaps),
-                gaps=[dict(phase=phase, pswpin_pages=d[0] if d else None, pswpout_pages=d[1] if d else None)
-                      for phase, d in zip(_GAPS, gaps)],
-                top_level=_summary(top), live_worker=_summary(workers), live_rest=_pages(rest))
+                gaps=[dict(phase=phase, pswpin_pages=d[0] if d else None, pswpout_pages=d[1] if d else None,
+                           top_level_pages=cut if isinstance(cut, dict) else None)
+                      for phase, d, cut in zip(_GAPS, gaps, top)],
+                top_level=_summary(top_deltas), live_worker=_summary(workers), live_rest=_pages(rest))

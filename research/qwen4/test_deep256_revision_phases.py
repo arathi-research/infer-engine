@@ -86,6 +86,33 @@ class PhaseAccounting(unittest.TestCase):
         for name in (USER, BOOT, self.one['unit'], 'screen', 'quiet_preflight'):
             self.assertNotIn(name, json.dumps(result))
 
+    def test_top_level_classes_are_disjoint_and_directional(self):
+        other = '/machine.slice'
+        for sample in self.samples:
+            for side in ('before', 'after'):
+                sample[side]['groups'][other] = [7, 42]
+            sample['memory_stat_pages'][other] = [20, 30]
+        self.movement(3, TOP, 3, 5)
+        self.movement(3, PEER, 2, 1)
+        self.movement(3, other, 1, 4)
+        self.save()
+        gaps = analyze(self.run)['gaps']
+        self.assertEqual(gaps[2]['top_level_pages'], dict(user=[2, 1], system=[3, 5], other=[1, 4]))
+        self.assertEqual(gaps[7]['top_level_pages'], dict(user=[0, 0], system=[0, 0], other=[0, 0]))
+        self.assertNotIn(other, json.dumps(gaps))
+
+    def test_positive_host_pages_do_not_identify_a_class_when_directions_disagree(self):
+        self.movement(8, TOP, 1, 0)
+        pages = self.samples[8]['memory_stat_pages']
+        for name in ('/', TOP):
+            with self.subTest(name=name):
+                pages[name] = [20, 31]
+                self.save()
+                gap = analyze(self.run)['gaps'][-1]
+                self.assertEqual((gap['pswpin_pages'], gap['pswpout_pages']), (1, 0))
+                self.assertIsNone(gap['top_level_pages'])
+                pages[name] = [21, 30]
+
     def test_in_scan_and_late_reads_count_once_but_are_not_attributed(self):
         self.movement(3, TOP, 1, 0)
         self.samples[2]['after']['vmstat_pages'][0] += 1
@@ -96,6 +123,7 @@ class PhaseAccounting(unittest.TestCase):
         self.assertEqual(result['in_scan']['observed_pswpin_pages'], 5)
         self.assertEqual(result['between_scans']['observed_pswpin_pages'], 0)
         self.assertEqual(result['top_level']['unknown_intervals'], 3)
+        self.assertIsNone(result['gaps'][-1]['top_level_pages'])
         self.assertEqual(result['live_worker']['unknown_intervals'], 1)
 
     def test_lost_generation_or_lower_level_churn_does_not_spoil_top_cut(self):
@@ -125,6 +153,7 @@ class PhaseAccounting(unittest.TestCase):
         result = analyze(self.run)
         self.assertEqual(result['global_pages']['unknown_intervals'], 2)
         self.assertEqual(result['top_level']['unknown_causes'], {'global_or_skew': 2, 'churn': 2})
+        self.assertIsNone(result['gaps'][2]['top_level_pages'])
         self.assertEqual(result['live_worker']['unknown_intervals'], 1)
 
     def test_trial_requires_exact_binding_and_canonical_unit(self):
@@ -141,7 +170,8 @@ class PhaseAccounting(unittest.TestCase):
     def test_zero_duration_scan_is_invalid_and_reset_gap_is_not_zero(self):
         self.samples[2]['before']['vmstat_pages'][0] = 599
         self.save()
-        self.assertEqual(analyze(self.run)['gaps'][1], dict(phase='startup', pswpin_pages=None, pswpout_pages=None))
+        self.assertEqual(analyze(self.run)['gaps'][1], dict(phase='startup', pswpin_pages=None,
+                                                            pswpout_pages=None, top_level_pages=None))
         self.samples[2]['end_ns'] = self.samples[2]['start_ns']
         self.save()
         with self.assertRaises(Invalid):
