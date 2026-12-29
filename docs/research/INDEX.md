@@ -129,6 +129,7 @@
 | [Public 166 · Context cost before the first answer](epochs/public-166.md) | 4,063 versus 10,532 cold input tokens; two full fallbacks per project still save at least 27%. |
 | [Public 167 · Dependency selection missed a hidden repair](epochs/public-167.md) | Selected verified 11/12 versus full 12/12 twice; 72 requests, no paging, no default change. |
 | [Public 168 · Equal capacity and no paging, but unequal work](epochs/public-168.md) | Zero paging with equal 9,379-slot capacity, but differing answers and draft work exclude timing. |
+| [Public 169 · Low free RAM without observed reclaim](epochs/public-169.md) | Only 1.207 GiB free at first full-arena ready, with no reclaim or paging across either new window. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
