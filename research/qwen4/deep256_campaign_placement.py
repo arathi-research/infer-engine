@@ -65,12 +65,20 @@ def _one(lines, prefix, pattern):
     return match
 
 
-def _common_profile(lines, *, default_hits, fixed, prompt_cpu=True):
-    sizing = _one(lines, _AUTO, _FIXED_AUTO_SLOTS if fixed else _AUTO_SLOTS)
-    entries = [line for line in lines if line.startswith('strata generate: expert cache ') and line != sizing[0]]
+def _common_profile(lines, *, default_hits, fixed, prompt_cpu=True, explicit_slots=None):
+    if explicit_slots is None:
+        sizing = _one(lines, _AUTO, _FIXED_AUTO_SLOTS if fixed else _AUTO_SLOTS)
+        expected = sizing[1]
+        entries = [line for line in lines if line.startswith('strata generate: expert cache ') and line != sizing[0]]
+    else:
+        need(type(explicit_slots) is int and explicit_slots > 0 and not fixed and
+             not any(line.startswith(_AUTO) or 'shrinking the expert cache' in line for line in lines),
+             'unexpected cache sizing mode')
+        expected = str(explicit_slots)
+        entries = [line for line in lines if line.startswith('strata generate: expert cache ')]
     need(len(entries) == 1, 'missing or duplicate cache evidence')
     cache = _CACHE.fullmatch(entries[0])
-    need(cache and cache[1] == sizing[1], 'mismatched auto cache capacity')
+    need(cache and cache[1] == expected, 'mismatched cache capacity')
     banner = 'prefill: the CPU share is ON by default'
     if prompt_cpu:
         share_on = _one(lines, banner, _FIXED_SHARE_ON if fixed else _SHARE_ON)
@@ -97,8 +105,9 @@ def _common_profile(lines, *, default_hits, fixed, prompt_cpu=True):
     return dict(expert_slots=int(cache[1]), pool_workers=13, prefill_max=prefill_max)
 
 
-def _profile(lines, gpu_misses, *, prompt_cpu=True):
-    values = _common_profile(lines, default_hits=not gpu_misses, fixed=False, prompt_cpu=prompt_cpu)
+def _profile(lines, gpu_misses, *, prompt_cpu=True, explicit_slots=None):
+    values = _common_profile(lines, default_hits=not gpu_misses, fixed=False, prompt_cpu=prompt_cpu,
+                             explicit_slots=explicit_slots)
     probe = _one(lines, 'strata generate: PCIe probe:', _PROBE)
     link, fraction = map(float, probe.groups())
     if not prompt_cpu:

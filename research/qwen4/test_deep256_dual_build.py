@@ -42,3 +42,26 @@ class EvidenceTests(unittest.TestCase):
             ticket(Path('/private/public-113-12345678'), SimpleNamespace(ISSUE=113, TRACK=guard.HARD))
         self.assertEqual(guard.limit(guard.REVISION)-guard.RESERVE, 600)
         self.assertEqual(guard.limit(guard.HARD)-guard.RESERVE, 720)
+
+
+class HistoricalSource(unittest.TestCase):
+    def test_only_the_terminal_journal_and_complete_frozen_plan_authorize_prior_source(self):
+        import deep256_campaign_down as down
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            path = root/'driver.py'
+            journal = root/(guard.ARENA+'.jsonl')
+            journal.write_bytes(b'{}\n{}\n')
+            journal.chmod(0o600)
+            plan = dict(run=str(root), track=guard.ARENA, inputs={str(path): dict(sha='a'*64)})
+            expected = guard.digest(plan), down._digest(journal)
+            path.write_bytes(b'a later checkout')
+            names = ('driver.py',)
+            self.assertEqual(admission._archived_sources(plan, names, root, expected=expected),
+                             {'driver.py': 'a'*64})
+            with self.assertRaises(Invalid):
+                admission._archived_sources(dict(plan, inputs={}), names, root, expected=expected)
+            journal.write_bytes(b'{}\n')
+            with self.assertRaises(Invalid):
+                admission._archived_sources(plan, names, root, expected=expected)
