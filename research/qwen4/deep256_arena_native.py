@@ -73,7 +73,7 @@ def _requests(text, lines, rows):
                 writer_suffix_offered=writer_suffix, hits=hits, lookups=lookups, offloaded=offloaded)
 
 
-def native(text, rows, *, candidate: bool):
+def native(text, rows, *, candidate: bool, explicit_slots=None):
     need(isinstance(text, str) and type(candidate) is bool, 'invalid native audit inputs')
     lines = [' '.join(line.split()) for line in text.splitlines()]
     result = _requests(text, lines, rows)
@@ -85,7 +85,7 @@ def native(text, rows, *, candidate: bool):
     # prefill share or another native path is a mismatch, not a parsing error
     # that discards the independently reconciled request counters.
     try:
-        profile = placement._profile(lines, gpu_misses=False)
+        profile = placement._profile(lines, gpu_misses=False, explicit_slots=explicit_slots)
         if profile['pool_workers'] != 13 or profile['experts'] != 10240:
             reasons.append('expert geometry or worker policy differs')
     except Invalid:

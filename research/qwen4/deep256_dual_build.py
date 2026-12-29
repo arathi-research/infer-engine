@@ -19,6 +19,26 @@ import deep256_repairs as repairs
 REVISION_RETURN = (113, guard.REVISION, '99cdccffc6378c1a9f09e6ebf3d15e0b715e7cf87bdfb05a896b8718a80fd7f0')
 _STOCK = '12c345891b768e1ed3a6f5e072d8eab6e730149917e0af8b8fae1ed86cc52070'
 
+# Read-only replays name the *measured* source files, not a later checkout.
+# Only an exact published plan plus its already closed journal qualifies.
+_ARCHIVED = {
+    (137, guard.HARD): ('88f78076f5771dc307e2b6ee927287c88b22ebe2a93dc8c45e0d31d8e775262c',
+                        'a0b041f6550a04800e14b811101d5723d151f45bfa1f4916d32fd1a5e8ea734a'),
+    (138, guard.ARENA): ('57a9b38c5032873bc6c308f420380dcda0967d163395a08bda87005dfe3c171a',
+                         'c9dc1b5503672ef775862b0e0cedcc93a0bd66a37b4971149e2ba02a4dee60a6'),
+}
+
+
+def _archived_sources(plan, names, root, *, expected):
+    journal = Path(plan['run']) / (plan['track'] + '.jsonl')
+    need(guard.digest(plan) == expected[0] and guard.owned(journal, mode=0o600).st_size <= 16384 and
+         down._digest(journal) == expected[1], 'different archived plan or journal')
+    return {name: plan['inputs'][str(_location(root, name))]['sha'] for name in names}
+
+
+def _location(root, name):
+    return root.parents[1]/'scripts/quality_sandbox.py' if name == '../../scripts/quality_sandbox.py' else root/name
+
 
 def reservation(evidence, plan, grant, *, outcome):
     issue, track, boot = grant['issue'], grant['track'], grant['boot']
@@ -116,27 +136,32 @@ class Build:
         write(path, (json.dumps(receipt, sort_keys=True, allow_nan=False)+'\n').encode())
         return dict(build_sha256=down._digest(path), stock_sha256=receipt['engine_sha256'])
 
-    def manifest(self, run):
+    def manifest(self, run, *, replay=None):
         guard.owned(run/self.TRACK, directory=True, mode=0o700)
         path = run/self.TRACK/'build.json'
         need(guard.owned(path, mode=0o400).st_size <= 16 << 10, 'oversized build receipt')
         raw = path.read_bytes()
         receipt = down._json(raw)
-        need(down._exact(receipt, self._binding(run)), 'different study, source or gate')
+        binding = self._binding(run)
+        archived = _ARCHIVED.get((self.ISSUE, self.TRACK))
+        if replay is not None and archived and guard.digest(replay[0]) == archived[0]:
+            plan, root = replay
+            binding['source_sha256'] = _archived_sources(plan, binding['source_sha256'], root, expected=archived)
+        need(down._exact(receipt, binding), 'different study, source or gate')
         return receipt, hashlib.sha256(raw).hexdigest()
 
     def verify(self, plan, driver_name, recipe):
         run = Path(plan['run'])
         grant = lease.permit(run, self)
-        receipt, sha = self.manifest(run)
         cfg, inputs = plan['cfg'], plan['inputs']
-        spec = recipe(cfg, sha, plan['spec'].get('bindings'))
-        trial = spec.get('trial', cfg)
         roots = [Path(p).parent for p in inputs if p.endswith('/'+driver_name)]
         need(len(roots) == 1 and roots[0].is_absolute(), 'ambiguous campaign source')
         root = roots[0]
+        receipt, sha = self.manifest(run, replay=(plan, root))
+        spec = recipe(cfg, sha, plan['spec'].get('bindings'))
+        trial = spec.get('trial', cfg)
         for name, value in receipt['source_sha256'].items():
-            path = root.parents[1]/'scripts/quality_sandbox.py' if name.startswith('../') else root/name
+            path = _location(root, name)
             need(inputs.get(str(path), {}).get('sha') == value, 'unbound campaign source or grader')
         need(all(inputs.get(str(p), {}).get('sha') == down._digest(p) for p in self.native_inputs(run)),
              'unbound admission input')
