@@ -462,11 +462,15 @@ def _execute(h, run, plan):
             if failure is not None:
                 raise failure
         finally:
-            _recover(h, isolation, operator, window, recovery, at + guard.limit(TRACK))
-            if plan['issue'] == PAGING_ISSUE:
-                after = _scope_sample(h, plan['repeat']['scope'])
-                h.save(recovery/'terminal.json', after)
-                guard.require(after['oom'] == attempt['terminal']['oom'], 'terminal OOM during handoff')
+            # Close the counter interval before the public answer check: a
+            # reconnect can invalidate its idle proof. Never skip recovery.
+            try:
+                if plan['issue'] == PAGING_ISSUE:
+                    after = _scope_sample(h, plan['repeat']['scope'])
+                    h.save(recovery/'terminal.json', after)
+                    guard.require(after['oom'] == attempt['terminal']['oom'], 'terminal OOM during handoff')
+            finally:
+                _recover(h, isolation, operator, window, recovery, at + guard.limit(TRACK))
         guard.require(window.restored and window.pending_unit is None and ledger.pending is None and
                       _sealed(window.work/'verified.json')['restarted'], 'missing completed native reservation')
         receipt = dict(plan_sha256=digest, journal_sha256=h.guard.sha(ledger.path), native_rows_sha256=rows_sha,

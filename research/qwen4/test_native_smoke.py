@@ -181,6 +181,37 @@ class RecoveryTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'unverified native stock return'):
                 smoke._verify_window_return(window, stock, router)
 
+    def test_terminal_evidence_and_public_recovery_fail_independently(self):
+        class Window:
+            def __init__(self, run, plan, ledger):
+                self.work = run/'comparison'
+
+            def execute(self, compare):
+                raise smoke.panel.Invalid('host paging')
+
+        @contextmanager
+        def suspend(*args, **kwargs):
+            yield
+
+        modules = {'deep256_campaign_window': SimpleNamespace(Window=Window, operator=lambda: None),
+                   'deep256_isolation': SimpleNamespace(suspend=suspend)}
+        host = SimpleNamespace(save=smoke._durable, cancelled=None)
+        before, after = dict(oom=0, pswpin=1), dict(oom=0, pswpin=3)
+        plan = dict(issue=191, boot='boot', at=200, inputs={}, repeat={'scope': ['terminal']})
+        for closing, error in ((after, 'busy public slot'), (RuntimeError('lost scope'), 'lost scope')):
+            with (self.subTest(error=error), tempfile.TemporaryDirectory() as tmp,
+                  patch.dict(sys.modules, modules), patch.object(smoke.guard, 'clock', return_value=201),
+                  patch.object(smoke, '_scope_sample', side_effect=[before, closing]),
+                  patch.object(smoke, '_recover', side_effect=RuntimeError(error) if closing is after else None) as recover):
+                run = Path(tmp)
+                with self.assertRaisesRegex(RuntimeError, error):
+                    smoke._execute(host, run, plan)
+                recover.assert_called_once()
+                self.assertFalse((run/'decision.json').exists())
+                if closing is after:
+                    self.assertEqual(json.loads((run/'recovery/terminal.json').read_text()), after)
+                    self.assertEqual(json.loads((run/'attempt.json').read_text())['terminal'], before)
+
     def test_quality_rejection_restores_pollers_and_does_not_issue_success(self):
         rows, expected = cases()
         rows[1]['text'] = 'wrong item'
