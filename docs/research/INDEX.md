@@ -117,6 +117,7 @@
 | [Public 139 · Public trigger regret on generated first answers](epochs/public-139.md) | No additional reroutes across 48 first answers. No silent failure denominator in either group. |
 | [Public 140 · Cold cost requires matched work](epochs/public-140.md) | No cold-payback estimate: all four pairings failed timing and exposure requirements. |
 | [Public 141 · What the hardest repair costs](epochs/public-141.md) | The insured settlement tail reached 1,365 outputs; one discordant task and no admissible latency comparison. |
+| [Public 142 · Resident charges versus GPU expert capacity](epochs/public-142.md) | All charge deltas fit the 8 GiB cap; GPU expert capacity fell by 30.875 MiB on each candidate. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
