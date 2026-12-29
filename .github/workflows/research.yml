@@ -74,6 +74,7 @@ jobs:
           test_deep256_project_controls
           test_deep256_matched_loader
           test_deep256_project_costs
+          test_deep256_reclaim_edges test_deep256_project_panel test_deep256_project_score test_deep256_reclaim_review test_deep256_campaign_project
           test_deep256_shared_writer test_deep256_fixed_trace test_deep256_iq4_screen
           test_deep256_iq4_gate test_deep256_nano_panel test_deep256_nano_guard
           test_deep256_nano_profiles test_deep256_agent_archive test_deep256_agent_panel
