@@ -116,6 +116,7 @@
 | [Public 138 · Native full expert backing on the 3090](epochs/public-138.md) | Four complete panels, unsafe host write-out during B1 startup, no worker swap or timing claim. |
 | [Public 139 · Public trigger regret on generated first answers](epochs/public-139.md) | No additional reroutes across 48 first answers. No silent failure denominator in either group. |
 | [Public 140 · Cold cost requires matched work](epochs/public-140.md) | No cold-payback estimate: all four pairings failed timing and exposure requirements. |
+| [Public 141 · What the hardest repair costs](epochs/public-141.md) | The insured settlement tail reached 1,365 outputs; one discordant task and no admissible latency comparison. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
