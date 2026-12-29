@@ -17,6 +17,10 @@ BUILD = 'a6f9a749e1de9015404114e0a1c140b1393076524a92f0b99656032f6ca02dfe'
 WRAPPER = 'dbe3846a37796a6b983d6e687fd3d05213ae2af310489d70b99c9d3d0bd1a942'
 GENERATOR = '9946a2316d5f46e31283c8b91fc817bbf0c594d17005cd670fef0da3e4783d22'
 TAPE = '562e7691cb92219529f23b614e1948a705000759d6e812d77a5030e1e1f833d0'
+PREFILL_SOURCE = 'c384f930cc7b92f99a8ff2737d2d2b7a82544e6d975532b7ead30f1245920cca'
+STEP_SOURCE = '9c657c141f1ea5b035b6e4ae4fb2e5d50c03bf6f021f25cdf98eed5bd9961ec4'
+STEP_TAPE = 'ea57a0041d0f680389b218a9798fcb0d2b2018d874fe4b2549210d1b3b683134'
+STAMP = HERE/'deep256_step_stamp.cu'
 
 
 def _dispatch(owner, path):
@@ -27,6 +31,41 @@ def _dispatch(owner, path):
     sampling = b'        if ((serial - 1) % 32 == 0)\n    '
     need(src.count(sampling) == 1, 'unexpected graph sampling condition')
     path.write_bytes(src.replace(sampling, b''))
+
+
+def _step_sources(owner, base, source, wrapper):
+    # Reconstruct the measured #93 source first. Never patch the installed tree.
+    prompt = owner.stage/'prefill.cpp'
+    header = owner.stage/'step_tape.hpp'
+    owner.patch(base, HERE/'deep256_prefill_share.patch', prompt)
+    prompt.chmod(0o400)
+    need(owner.bind(prompt) == PREFILL_SOURCE and owner.bind(cta.WRAPPER) == WRAPPER,
+         'different prefill source or dispatch base')
+    owner.patch(prompt, HERE/'deep256_step_generator.patch', source)
+    owner.patch(HERE/'deep256_verifier_tape.hpp', HERE/'deep256_step_tape.patch', header)
+    header.chmod(0o400)
+    need(owner.bind(header) == STEP_TAPE and down._digest(source) == STEP_SOURCE,
+         'unexpected verifier timing overlay')
+    owner.patch(cta.WRAPPER, HERE/'deep256_step_dispatch.patch', wrapper)
+
+
+def _step_links(owner, wrapper, obj, link, binaries):
+    # Both arms observe their launches. Only B substitutes kernels. Both carry
+    # the same dormant timer stub for the separate, instrumented final pair.
+    stamp = owner.stage/'stamp.o'
+    owner.compile(owner.nvcc[:-4], STAMP, stamp)
+    link = [*link]
+    link.insert(link.index(str(obj)), str(stamp))
+    images = {}
+    for role, binary in binaries.items():
+        owner.compile([*owner.cc[:-4], '-iquote', HERE, '-DDEEP256_STEP_CTA='+str(int(role == 'B'))],
+                      wrapper, obj)
+        down._output_arg(link, binary)
+        owner.call(link)
+        images[role] = down._digest(binary)
+        obj.unlink()
+    stamp.unlink()
+    return images
 
 
 def source_root(manifest):
@@ -65,7 +104,8 @@ class Images:
             if track == guard.ENGINE:
                 import deep256_campaign_engine as study
             else:
-                from deep256_campaign_verifier import VERIFIER as study
+                from deep256_campaign_verifier import STUDIES
+                study = STUDIES[track]
             result = lease.replay(run, self.journal_sha, study)
             need(result['evidence_sha256'] == self.EVIDENCE and result['deployment'] is False and
                  result['result']['passed'] is False, 'different engine predecessor')
@@ -86,14 +126,17 @@ class Images:
             owner.bind(path)
         owner.reproduce(compile_generator=True)
         source, wrapper = stage/'generate.cpp', stage/'dispatch.cpp'
-        base = stage/'fixed.cpp' if self.TRACK == guard.PREFILL else source
+        base = source if self.TRACK == guard.VERIFIER else stage/'fixed.cpp'
         owner.patch(owner.fix/'generate.cpp', PATCH, base)
         base.chmod(0o400)
         need(down._digest(base) == GENERATOR and owner.bind(HERE/'deep256_verifier_tape.hpp') == TAPE,
              'changed fixed-input generator')
-        if self.TRACK == guard.PREFILL:
-            owner.patch(base, HERE/'deep256_prefill_share.patch', source)
-        _dispatch(owner, wrapper)
+        if self.TRACK == guard.STEP:
+            _step_sources(owner, base, source, wrapper)
+        else:
+            if self.TRACK == guard.PREFILL:
+                owner.patch(base, HERE/'deep256_prefill_share.patch', source)
+            _dispatch(owner, wrapper)
         gen, obj = stage/'generate.o', stage/'dispatch.o'
         binaries = {name: stage/('strata-'+name) for name in ('A', 'B')}
         link = owner.link.copy()
@@ -103,12 +146,15 @@ class Images:
         digests = []
         for _ in range(2):
             owner.compile([*owner.cc[:-4], '-iquote', HERE], source, gen)
-            owner.compile(owner.cc[:-4], wrapper, obj)
-            stock = owner.relink(gen, binaries['A'])
-            owner.call(link)
-            digests.append(dict(A=stock, B=down._digest(binaries['B'])))
+            if self.TRACK == guard.STEP:
+                digests.append(_step_links(owner, wrapper, obj, link, binaries))
+            else:
+                owner.compile(owner.cc[:-4], wrapper, obj)
+                stock = owner.relink(gen, binaries['A'])
+                owner.call(link)
+                digests.append(dict(A=stock, B=down._digest(binaries['B'])))
+                obj.unlink()
             gen.unlink()
-            obj.unlink()
         need(digests[0] == digests[1] and len({*digests[0].values(), down.PINS['helpfix']}) == 3,
              'unreproducible or unchanged fixed-work images')
         resources = owner.call([dump, '--dump-resource-usage', '-arch', 'sm_86', binaries['B']])
@@ -145,11 +191,19 @@ class Images:
              m['inputs'][str(root/'deep256_verifier_tape.hpp')]['sha256'] == TAPE and
              set(m['outputs']) == {str(stage/name) for name in ('strata-A', 'strata-B', 'generate.cpp', 'dispatch.cpp')},
              'unapproved verifier build')
-        if self.TRACK == guard.PREFILL:
+        if self.TRACK in (guard.PREFILL, guard.STEP):
             need(m['inputs'][str(stage/'fixed.cpp')]['sha256'] == GENERATOR and
                  all(m['inputs'][str(root/name)]['sha256'] == down._digest(HERE/name)
                      for name in ('deep256_prefill_share.patch', 'deep256_prefill_share.hpp')),
                  'different prefill observer')
+        if self.TRACK == guard.STEP:
+            overlays = ('deep256_step_generator.patch', 'deep256_step_tape.patch',
+                        'deep256_step_dispatch.patch', 'deep256_step_dispatch.hpp', STAMP.name)
+            need(m['inputs'][str(stage/'prefill.cpp')]['sha256'] == PREFILL_SOURCE and
+                 m['inputs'][str(stage/'step_tape.hpp')]['sha256'] == STEP_TAPE and
+                 m['outputs'][str(stage/'generate.cpp')]['sha256'] == STEP_SOURCE and
+                 all(m['inputs'][str(root/name)]['sha256'] == down._digest(HERE/name) for name in overlays),
+                 'different step observer')
         for role, pin in approved.items():
             binary = stage/('strata-'+role)
             guard.owned(binary, mode=0o500)
@@ -168,3 +222,8 @@ PREFILL = Images(93, guard.PREFILL, HERE/'deep256_prefill_share.sha256', (91, gu
     'b850960f6a6ddf7fe7f91db0015a1e83155f1b86928230705f8ebdbbb2b3f27d',
     '2f68cc60a44249e00a2d0f72f7cc664ed52ebea33eed56a204250bfb8e2c9e55',
     '46a31e1987cb5226e58569175f1ad328a8ff5b4fb3ef8679586cd6b808ef5b7c')
+STEP = Images(95, guard.STEP, HERE/'deep256_verifier_step.sha256', (93, guard.PREFILL),
+    '206aec9174d1866d08c62862f65aa36e3129ad36f82fbd09eab7d1dd03fe1da5',
+    '2380ccfe64c34e157f74654c96e39313b033239826a4df0ecbe235b14db4f60a',
+    'a450160e2f2d1d9ec0da4b51bacddeb3b60089c26e23811643d7697b93892848',
+    '789069974662bd94285aa776f5d9516c8c721b1a1a83675a7417d1230bf0e23c')

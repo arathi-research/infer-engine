@@ -1,0 +1,23 @@
+--- deep256_verifier_tape.hpp
++++ step_tape.hpp
+@@ -27,6 +27,7 @@
+     ~Tape() { if (file_) std::fclose(file_); }
+ 
+     bool enabled() const { return path_ != nullptr; }
++    unsigned index() const { return static_cast<unsigned>(windows_); }
+ 
+     static void require(bool ok, const char* reason) {
+         if (ok) return;
+@@ -39,9 +40,9 @@
+         const char* fixed = std::getenv("STRATA_SPEC_FIXED");
+         const char* taps = std::getenv("STRATA_TAP_FILE");
+         const char* layers = std::getenv("STRATA_TAP_LAYERS");
+-        require(*path_ && fixed && std::strcmp(fixed, "1") == 0 && taps && *taps && layers &&
+-                std::strcmp(layers, "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38") == 0,
+-                "environment");
++        const char* share = std::getenv("STRATA_PREFILL_CPU_SHARE");
++        require(*path_ && fixed && std::strcmp(fixed, "1") == 0 && !taps && !layers &&
++                share && std::strcmp(share, "0") == 0 && !std::getenv("STRATA_VERIFY_PROFILE"), "environment");
+         for (const char* key : {"STRATA_LOGITS_DUMP", "STRATA_LOGPOS", "STRATA_FOLLOW_LOGPOS",
+                                 "STRATA_FOLLOW_DIR", "STRATA_DUMP_TOKENS_DIR", "STRATA_DUMP_FIRST_LOGITS",
+                                 "STRATA_SPEC_TRACE", "STRATA_DBG_NAN"})

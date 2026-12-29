@@ -1,0 +1,303 @@
+--- deep256_cta_dispatch.cpp
++++ deep256_cta_dispatch.cpp
+@@ -1,11 +1,15 @@
+ #include <cuda_runtime_api.h>
+ #include <cuda_fp16.h>
++
++#include "deep256_step_dispatch.hpp"
+ 
+ #include <algorithm>
+ #include <array>
+ #include <cstdint>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
++#include <memory>
+ #include <mutex>
+ #include <new>
+ #include <vector>
+@@ -16,21 +20,56 @@
+ extern "C" cudaError_t CUDARTAPI __real_cudaGraphLaunch(cudaGraphExec_t, cudaStream_t);
+ extern "C" cudaError_t CUDARTAPI __real_cudaGraphExecDestroy(cudaGraphExec_t);
+ 
++#if !defined(DEEP256_STEP_CTA) || (DEEP256_STEP_CTA != 0 && DEEP256_STEP_CTA != 1)
++#error "Select DEEP256_STEP_CTA=0 or DEEP256_STEP_CTA=1"
++#endif
++
+ namespace {
++namespace step = deep256_step;
++constexpr bool cta = DEEP256_STEP_CTA == 1;
++constexpr unsigned windows = 15;
+ constexpr char stock[] = "_ZN6strata7kernels47_GLOBAL__N__ba10d96a_14_native_mmvq_cu_30eb090c6q8sm606kernelILi6ELi32EEEvPKaPK6__halfPKNS1_8Q81BlockEPfii";
+ constexpr char replacement[] = "deep256_q8_cta256";
+ constexpr size_t max_nodes = 262144;
+-// Only changed verifier graphs need tracking. Keep live entries dense: most
+-// launches are unrelated and must not scan the full capacity on every token.
+-struct Entry { cudaGraphExec_t exec{}; unsigned n512{}, n8192{}; };
++// Only target-bearing graphs need tracking; keep that subset dense.
++struct Entry { cudaGraphExec_t exec{}; unsigned n512{}, n8192{}; step::Probe* probe{}; };
+ std::array<Entry, 256> entries;
+ size_t live = 0;
+ std::mutex mutex;
+-uint64_t serial = 0;
+-
++enum class Mode { plain, spans, invalid };
++const Mode mode = [] {
++    const char* value = std::getenv("STRATA_STEP_SPANS");
++    return !value ? Mode::plain : std::strcmp(value, "1") == 0 ? Mode::spans : Mode::invalid;
++}();
++struct Window {
++    cudaGraphExec_t exec{};
++    cudaStream_t stream{};
++    step::Probe* probe{};
++    unsigned long long sequence{};
++    bool active{}, deferred_free{};
++} window;
++unsigned next_window = 0;
++unsigned long long previous_stamp = 0;
++const char* fault = nullptr;
++
++void latch(const char* reason) {
++    if (!fault) fault = reason;
++}
+ cudaError_t fail(const char* reason, cudaError_t code = cudaErrorUnknown) {
+-    std::fprintf(stderr, "deep256 cta256: error %s\n", reason);
++    latch(reason);
++    std::fprintf(stderr, "deep256 step: error %s\n", reason);
+     return code;
++}
++struct DropProbe {
++    void operator()(step::Probe* probe) const {
++        if (probe->device && cudaFree(probe->device) != cudaSuccess) fail("stamp_free");
++        delete probe;
++    }
++};
++using ProbePtr = std::unique_ptr<step::Probe, DropProbe>;
++
++bool complete(unsigned n512, unsigned n8192) {
++    return n512 == step::small && n8192 == step::large;
+ }
+ bool aligned(const void* p, uintptr_t alignment) {
+     return p && (reinterpret_cast<uintptr_t>(p) % alignment == 0);
+@@ -62,18 +101,19 @@
+ }
+ bool same_args(const cudaKernelNodeParams& p, const Args& a) {
+     if (!p.kernelParams || p.extra) return false;
+-    for (int i = 0; i < 5; ++i) if (!p.kernelParams[i]) return false;
+-    return *static_cast<const int8_t* const*>(p.kernelParams[0]) == a.qs &&
++    for (int i = 0; i < (cta ? 5 : 6); ++i) if (!p.kernelParams[i]) return false;
++    return (cta || *static_cast<const int*>(p.kernelParams[4]) == a.k) && *static_cast<const int8_t* const*>(p.kernelParams[0]) == a.qs &&
+            *static_cast<const __half* const*>(p.kernelParams[1]) == a.d &&
+            *static_cast<const uint8_t* const*>(p.kernelParams[2]) == a.x &&
+            *static_cast<float* const*>(p.kernelParams[3]) == a.y &&
+-           *static_cast<const int*>(p.kernelParams[4]) == a.n;
++           *static_cast<const int*>(p.kernelParams[cta ? 4 : 5]) == a.n;
+ }
+ struct Target { cudaGraphNode_t node; Args args; };
+ 
+ cudaError_t instantiate(cudaGraphExec_t* out, cudaGraph_t graph, unsigned long long flags) {
+     if (!out || !graph) return fail("invalid_graph", cudaErrorInvalidValue);
+     *out = nullptr;
++    if (mode == Mode::invalid) return fail("span_mode");
+     size_t count = 0;
+     if (cudaGraphGetNodes(graph, nullptr, &count) != cudaSuccess || count > max_nodes)
+         return fail("node_count");
+@@ -101,53 +141,65 @@
+         if (!read_stock(p, a)) return fail("stock_args");
+         if (a.k != 2048 || (a.n != 512 && a.n != 8192)) continue;
+         if (!valid_args(a) || !geometry(p, a.n)) return fail("stock_geometry");
+-        targets.push_back({node, a});
++        if (cta || mode == Mode::spans) targets.push_back({node, a});
+         if (a.n == 512) ++n512; else ++n8192;
+     }
+-    if (targets.empty()) {
++    if (!n512 && !n8192) {
+         cudaError_t e = __real_cudaGraphInstantiate(out, graph, flags);
+         return e == cudaSuccess ? e : fail("instantiate", e);
+     }
+     if (live == entries.size()) return fail("exec_capacity");
+-    const void* candidate = reinterpret_cast<const void*>(&deep256_q8_cta256);
+-    const char* name = nullptr;
+-    if (cudaFuncGetName(&name, candidate) != cudaSuccess || !name || std::strcmp(name, replacement))
+-        return fail("replacement_symbol");
+-    if (cudaFuncSetAttribute(candidate, cudaFuncAttributePreferredSharedMemoryCarveout, 100) != cudaSuccess)
+-        return fail("carveout");
++    void* candidate = nullptr;
++    if constexpr (cta) {
++        candidate = reinterpret_cast<void*>(&deep256_q8_cta256);
++        const char* name = nullptr;
++        if (cudaFuncGetName(&name, candidate) != cudaSuccess || !name || std::strcmp(name, replacement))
++            return fail("replacement_symbol");
++        if (cudaFuncSetAttribute(candidate, cudaFuncAttributePreferredSharedMemoryCarveout, 100) != cudaSuccess)
++            return fail("carveout");
++    }
++    ProbePtr probe(mode == Mode::spans && complete(n512, n8192) ? new step::Probe : nullptr);
+     cudaGraph_t clone = nullptr;
+-    if (cudaGraphClone(&clone, graph) != cudaSuccess) return fail("clone");
+     const char* reason = nullptr;
+-    for (const Target& target : targets) {
+-        cudaGraphNode_t node = nullptr;
+-        cudaKernelNodeParams p{};
+-        if (cudaGraphNodeFindInClone(&node, target.node, clone) != cudaSuccess ||
+-            cudaGraphKernelNodeGetParams(node, &p) != cudaSuccess) { reason = "clone_node"; break; }
+-        Args a = target.args;
+-        void* args[] = {&a.qs, &a.d, &a.x, &a.y, &a.n};
+-        p.func = const_cast<void*>(candidate);
+-        p.kernelParams = args;
+-        p.extra = nullptr;
+-        if (cudaGraphKernelNodeSetParams(node, &p) != cudaSuccess) { reason = "set_params"; break; }
+-        cudaKernelNodeParams check{};
+-        const char* actual = nullptr;
+-        if (cudaGraphKernelNodeGetParams(node, &check) != cudaSuccess ||
+-            cudaFuncGetName(&actual, check.func) != cudaSuccess || !actual ||
+-            std::strcmp(actual, replacement) || !geometry(check, a.n) || !same_args(check, a)) {
+-            reason = "readback"; break;
+-        }
++    if (cta || probe) {
++        if (cudaGraphClone(&clone, graph) != cudaSuccess) return fail("clone");
++        std::array<step::Target, step::count> stamped;
++        unsigned j = 0;
++        for (const Target& target : targets) {
++            cudaGraphNode_t node = nullptr;
++            if (cudaGraphNodeFindInClone(&node, target.node, clone) != cudaSuccess) { reason = "clone_node"; break; }
++            Args a = target.args;
++            if constexpr (cta) {
++                cudaKernelNodeParams p{};
++                if (cudaGraphKernelNodeGetParams(node, &p) != cudaSuccess) { reason = "clone_params"; break; }
++                void* args[] = {&a.qs, &a.d, &a.x, &a.y, &a.n};
++                p.func = candidate;
++                p.kernelParams = args;
++                p.extra = nullptr;
++                if (cudaGraphKernelNodeSetParams(node, &p) != cudaSuccess) { reason = "set_params"; break; }
++            }
++            cudaKernelNodeParams check{};
++            const char* actual = nullptr;
++            if (cudaGraphKernelNodeGetParams(node, &check) != cudaSuccess ||
++                cudaFuncGetName(&actual, check.func) != cudaSuccess || !actual ||
++                std::strcmp(actual, cta ? replacement : stock) || !geometry(check, a.n) || !same_args(check, a)) {
++                reason = "readback"; break;
++            }
++            if (probe) stamped[j++] = {node, static_cast<unsigned>(a.n)};
++        }
++        if (!reason && probe) reason = step::attach(clone, stamped, *probe);
+     }
+     cudaError_t result = cudaSuccess;
+     cudaGraphExec_t exec = nullptr;
+-    if (!reason) result = __real_cudaGraphInstantiate(&exec, clone, flags);
+-    cudaError_t destroyed = cudaGraphDestroy(clone);
+-    if (reason || destroyed != cudaSuccess) {
++    if (!reason) result = __real_cudaGraphInstantiate(&exec, clone ? clone : graph, flags);
++    const cudaError_t destroyed = clone ? cudaGraphDestroy(clone) : cudaSuccess;
++    if (reason || destroyed != cudaSuccess || result != cudaSuccess) {
+         if (exec) (void)__real_cudaGraphExecDestroy(exec);
+-        return fail(reason ? reason : "clone_destroy");
+-    }
+-    if (result != cudaSuccess) return fail("instantiate", result);
++        if (reason || destroyed != cudaSuccess) return fail(reason ? reason : "clone_destroy");
++        return fail("instantiate", result);
++    }
+     if (!exec) return fail("null_exec");
+-    entries[live++] = {exec, n512, n8192};
++    entries[live++] = {exec, n512, n8192, probe.release()};
+     *out = exec;
+     return cudaSuccess;
+ }
+@@ -160,14 +212,23 @@
+ }
+ extern "C" cudaError_t CUDARTAPI __wrap_cudaGraphLaunch(cudaGraphExec_t exec, cudaStream_t stream) {
+     std::lock_guard<std::mutex> lock(mutex);
+-    cudaError_t result = __real_cudaGraphLaunch(exec, stream);
+-    if (result != cudaSuccess) return fail("launch", result);
++    const cudaError_t result = __real_cudaGraphLaunch(exec, stream);
++    if (result != cudaSuccess) { latch("launch"); return result; }
++    if (!window.active && mode != Mode::spans) return cudaSuccess;
+     for (size_t i = 0; i < live; ++i) if (entries[i].exec == exec) {
+         const auto& e = entries[i];
+-        ++serial;
+-        if ((serial - 1) % 32 == 0)
+-            std::fprintf(stderr, "deep256 cta256: launch %llu %u %u\n",
+-                         static_cast<unsigned long long>(serial), e.n512, e.n8192);
++        const auto sequence = e.probe ? ++e.probe->launches : 0;
++        if (window.active) {
++            if (!next_window || window.exec || !complete(e.n512, e.n8192) ||
++                bool(e.probe) != (mode == Mode::spans)) {
++                latch("target_launch");
++            } else {
++                window.exec = exec;
++                window.stream = stream;
++                window.probe = e.probe;
++                window.sequence = sequence;
++            }
++        }
+         break;
+     }
+     return cudaSuccess;
+@@ -177,8 +238,68 @@
+     cudaError_t result = __real_cudaGraphExecDestroy(exec);
+     if (result != cudaSuccess) return fail("exec_destroy", result);
+     for (size_t i = 0; i < live; ++i) if (entries[i].exec == exec) {
++        auto* probe = entries[i].probe;
++        if (probe && window.active && window.probe == probe) window.deferred_free = true;
++        else if (probe) DropProbe{}(probe);
+         entries[i] = entries[--live];
+         break;
+     }
+     return cudaSuccess;
+ }
++
++extern "C" void deep256_step_begin(unsigned i, unsigned t) {
++    std::lock_guard<std::mutex> lock(mutex);
++    if (fault) { fail(fault); return; }
++    if (mode == Mode::invalid || window.active || i != next_window || i >= windows || t != (i ? 6u : 1u)) {
++        fail("window_begin"); return;
++    }
++    window = {};
++    window.active = true;
++}
++
++extern "C" void deep256_step_end(unsigned i, unsigned t, unsigned long long ns) {
++    std::lock_guard<std::mutex> lock(mutex);
++    const bool active = window.active;
++    window.active = false;
++    ProbePtr deferred(window.deferred_free ? window.probe : nullptr);
++    window.deferred_free = false;
++    if (fault) { fail(fault); return; }
++    if (!active || i != next_window || t != (i ? 6u : 1u) || !ns || bool(window.exec) != (t == 6)) {
++        fail("window_end"); return;
++    }
++    const auto* probe = window.probe;
++    std::array<step::Span, step::count> spans;
++    if (probe) {
++        // ver.run must already have synchronized the launch. Check rather than
++        // concealing a missing synchronization by waiting inside the host clock.
++        if (cudaStreamQuery(window.stream) != cudaSuccess ||
++            cudaMemcpy(spans.data(), probe->device, sizeof(spans), cudaMemcpyDeviceToHost) != cudaSuccess) {
++            fail("stamp_readback"); return;
++        }
++        unsigned long long first = spans.front().begin.ns, last = 0;
++        for (const auto& span : spans) {
++            if (span.begin.sequence != window.sequence || span.end.sequence != window.sequence ||
++                !span.begin.ns || span.begin.ns < previous_stamp || span.end.ns <= span.begin.ns) {
++                fail("stamp_stale"); return;
++            }
++            first = std::min(first, span.begin.ns);
++            last = std::max(last, span.end.ns);
++        }
++        const auto range = last - first;
++        if (range > ns && range - ns > ns / 20 + 100000) { fail("stamp_range"); return; }
++        previous_stamp = last;
++    }
++    if (std::fprintf(stderr, "deep256 step: %u %u %c %llu %u %u %u\n", i, t, cta ? 'B' : 'A', ns,
++                     window.exec ? step::small : 0, window.exec ? step::large : 0, unsigned(mode == Mode::spans)) < 0) {
++        fail("step_write"); return;
++    }
++    if (probe) for (unsigned j = 0; j < step::count; ++j) {
++        const auto& span = spans[j];
++        if (std::fprintf(stderr, "deep256 span: %u %u %u %llu %llu\n",
++                         i, j, probe->widths[j], span.begin.ns, span.end.ns) < 0) {
++            fail("span_write"); return;
++        }
++    }
++    if (std::fflush(stderr) != 0) { fail("step_flush"); return; }
++    ++next_window;
++}

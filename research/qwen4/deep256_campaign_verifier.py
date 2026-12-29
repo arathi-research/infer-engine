@@ -14,6 +14,8 @@ import deep256_engine_ticket as lease
 import deep256_isolation as isolation
 from deep256_panel import digest, need
 import deep256_prefill_series as prefill
+import deep256_step_score as steps
+from deep256_scale_provenance import _pinned
 import deep256_verifier_build as images
 import deep256_verifier_evidence as audit
 import deep256_verifier_rows as rows
@@ -38,20 +40,51 @@ def _tape(fixtures):
     return tape, body, prompt, teacher
 
 
-def _measure(chat, budget, emit, slots, abort, *, fixtures, body, binding, folder):
-    taps = guard.owned(folder/'layers.tmp', mode=0o600)
-    need(taps.st_size <= 32 << 20 and not os.path.lexists(folder/'rows.tmp') and
-         not os.path.lexists(folder/audit.PROMPT), 'invalid ready capture')
+def _reference_files(stage):
+    control = stage.parent/'comparison'/'A1'
+    return control/'fingerprints.json', control/'prompt.json'
+
+
+def _step_reference(root, tape):
+    # Derive the untapped control from the authenticated #93 A1 capture, not
+    # from the first new arm: losing the layer dumps must not change its output.
+    _, stage, _ = images.STEP.predecessor(root)
+    outputs, prompt = _reference_files(stage)
+    receipt = down._json(_pinned(outputs, 'ffdcf804d750b2c770f801f6e2027f7cb7a013565a0a8e10aac7ccd643936750'))
+    residuals = down._json(_pinned(prompt, '510d91f1ee8a6110848a619b520a020aa124289c9d941f84c331e06aa6709157'))
+    audit.validate_tape(receipt, tape)
+    for window in receipt['windows']:
+        for row in window['rows']:
+            del row['layer_sha256']
+    receipt['version'] = 2
+    return dict(digest=guard.digest(receipt), prompt_sha256=guard.digest(residuals))
+
+
+def _measure(chat, budget, emit, slots, abort, *, fixtures, body, binding, folder, timed):
+    ready = None
+    if timed:
+        need(not os.path.lexists(folder/'layers.tmp'), 'layer dump enabled during timing')
+    else:
+        taps = guard.owned(folder/'layers.tmp', mode=0o600)
+        need(taps.st_size <= 32 << 20, 'oversized layer dump at startup')
+        ready = [taps.st_dev, taps.st_ino, taps.st_size]
+    need(not os.path.lexists(folder/'rows.tmp') and not os.path.lexists(folder/audit.PROMPT),
+         'invalid ready capture')
     writer, _ = mtp._send(chat, budget, emit, fixtures, binding['name'], body, binding, mtp.WRITER_S)
     emit(writer)
-    return dict(writer=writer, ready=[taps.st_dev, taps.st_ino, taps.st_size])
+    return dict(writer=writer, ready=ready)
 
 
 def _reduce(folder, saved, prompt, teacher):
     captures, layers = (folder/name for name in audit.RAW)
+    need(guard.owned(captures, mode=0o600).st_size <= 384 << 20, 'oversized verifier capture')
+    if saved['ready'] is None:
+        need(not os.path.lexists(layers), 'unexpected layer dump')
+        with captures.open('rb') as raw:
+            return rows.reduce_rows(raw, None, None, prompt, teacher)
     taps = guard.owned(layers, mode=0o600)
-    need([taps.st_dev, taps.st_ino] == saved['ready'][:2] and taps.st_size <= 256 << 20 and
-         guard.owned(captures, mode=0o600).st_size <= 384 << 20, 'oversized or replaced verifier capture')
+    need([taps.st_dev, taps.st_ino] == saved['ready'][:2] and taps.st_size <= 256 << 20,
+         'oversized or replaced layer capture')
     with captures.open('rb') as raw, layers.open('rb') as states:
         return rows.reduce_rows(raw, states, saved['ready'][2], prompt, teacher)
 
@@ -62,13 +95,14 @@ def _role(label):
 
 
 class Study:
-    """The two fixed-work studies share an input tape, not a budget or a worker."""
+    """Fixed-work studies share an input tape, not a budget or a worker."""
     audit = audit
 
     def __init__(self, build):
         self.build = build
-        self.prompt = build.TRACK == guard.PREFILL
-        self.order = prefill.ORDER if self.prompt else audit.ORDER
+        self.timed = build.TRACK == guard.STEP
+        self.prompt = self.timed or build.TRACK == guard.PREFILL
+        self.order = audit.order(build.TRACK)
 
     def trial(self, stock, run):
         return dict(stock, exe=str(run/self.build.TRACK/'strata-B'))
@@ -76,9 +110,13 @@ class Study:
     def config(self, stock, run, label):
         need(label in self.order and not stock['extra_env'], 'unregistered verifier arm or environment')
         work = run/'comparison'
-        env = dict(STRATA_SPEC_FIXED='1', STRATA_TAP_LAYERS=','.join(map(str, range(rows.LAYERS))),
-                   STRATA_TAP_FILE=str(work/label/'layers.tmp'), STRATA_FIXED_ROWS=str(work/label/'rows.tmp'),
+        env = dict(STRATA_SPEC_FIXED='1', STRATA_FIXED_ROWS=str(work/label/'rows.tmp'),
                    STRATA_FOLLOW=str(work/audit.FORCE))
+        if not self.timed:
+            env.update(STRATA_TAP_LAYERS=','.join(map(str, range(rows.LAYERS))),
+                       STRATA_TAP_FILE=str(work/label/'layers.tmp'))
+        elif label in steps.PROBES:
+            env['STRATA_STEP_SPANS'] = '1'
         if self.prompt:
             env['STRATA_PREFILL_ROWS'] = str(work/label/audit.PROMPT)
             if not label.startswith('D'):
@@ -87,7 +125,9 @@ class Study:
 
     def native_inputs(self, run):
         m, _, _ = self.build.manifest(run)
-        _, _, prior = self.build.predecessor(run.parent)
+        _, stage, prior = self.build.predecessor(run.parent)
+        if self.timed:
+            prior.update(_reference_files(stage))
         return {lease.ticket(run, self.build), self.build.PIN, *prior, *map(Path, m['inputs'])}
 
     def _recipe(self, stock, run, tape, checksum, pins):
@@ -96,10 +136,14 @@ class Study:
         # The independent 180 s recovery reserve is never part of these times.
         arm = 38 if self.prompt else 55
         remaining = [arm*n for n in range(len(self.order), 0, -1)]
-        return dict(profile='SOLO', order=list(self.order), trial=self.trial(stock, run), binaries=pins,
+        spec = dict(profile='SOLO', order=list(self.order), trial=self.trial(stock, run), binaries=pins,
                     build_sha256=checksum, prior_evidence=self.build.EVIDENCE, tape=tape, retries=0,
                     primary='prompt_and_verifier_repeat' if self.prompt else 'first_difference',
                     arm_s=arm, minimum_s=20+remaining[0], remaining_s=remaining)
+        if self.timed:
+            spec.update(primary='synchronized_t6_ns', reference=_step_reference(run.parent, tape),
+                        probe_arms=list(steps.PROBES), first_scored_window=2)
+        return spec
 
     def prepare(self, stock, run, fixtures):
         m, checksum, pins = self.build.manifest(run)
@@ -152,7 +196,7 @@ class Study:
         def compare(win):
             force = win.work/audit.FORCE
             started = set()
-            comparison = audit.Comparison(self.build.TRACK)
+            comparison = audit.comparison(plan)
             try:
                 with force.open('xb') as f:
                     f.write(payload)
@@ -164,7 +208,8 @@ class Study:
                     need(guard.owned(force, mode=0o400).st_size == len(payload) and force.read_bytes() == payload,
                          'changed forced continuation')
                     folder = win.work/label
-                    measure = partial(_measure, fixtures=fixtures, body=body, binding=binding, folder=folder)
+                    measure = partial(_measure, fixtures=fixtures, body=body, binding=binding,
+                                      folder=folder, timed=self.timed)
                     cfg = self.config(plan['cfg'], win.run, label)
                     print('Starting fixed-input worker '+label, file=sys.stderr, flush=True)
                     try:
@@ -203,7 +248,8 @@ class Study:
 
 VERIFIER = Study(images.VERIFIER)
 PREFILL = Study(images.PREFILL)
-STUDIES = {s.build.TRACK: s for s in (VERIFIER, PREFILL)}
+STEP = Study(images.STEP)
+STUDIES = {s.build.TRACK: s for s in (VERIFIER, PREFILL, STEP)}
 
 if __name__ == '__main__':
-    lease.main(VERIFIER, PREFILL)
+    lease.main(VERIFIER, PREFILL, STEP)
