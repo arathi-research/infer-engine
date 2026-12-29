@@ -106,6 +106,7 @@
 | [Public 113 · Short-first repairs with and without feedback](epochs/public-113.md) | No valid speed measurement. Fresh fallback verified 24/24 task-starts on 19,302 inputs, but only three fallbacks ran |
 | [Public 129 · Full expert RAM headroom](epochs/public-129.md) | Capacity screen passed on both starts. Full backing needs 6.09 GiB above the locked complement |
 | [Public 130 · Twelve harder coding repairs](epochs/public-130.md) | Revised controls qualify: 12/12 gold, 12/12 broken detected, 12/12 near misses detected only by holdouts. |
+| [Public 131 · Preserving a full retry after short-first failure](epochs/public-131.md) | No eager solves lost across eight historical crossings. The tightest input margin was 136 tokens. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
