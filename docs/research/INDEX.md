@@ -104,6 +104,7 @@
 | [Public 111 · How much reuse fits in a CPU expert cache?](epochs/public-111.md) | 256 MiB fails the byte screen in both groups. 1 GiB crosses it in replay only; FP16 equivalence is untested |
 | [Public 112 · Can we isolate paging during a private measurement?](epochs/public-112.md) | 60/60 quiet intervals reconciled. No live movement to attribute; keep the end-to-end guard |
 | [Public 113 · Short-first repairs with and without feedback](epochs/public-113.md) | No valid speed measurement. Fresh fallback verified 24/24 task-starts on 19,302 inputs, but only three fallbacks ran |
+| [Public 129 · Full expert RAM headroom](epochs/public-129.md) | Capacity screen passed on both starts. Full backing needs 6.09 GiB above the locked complement |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
