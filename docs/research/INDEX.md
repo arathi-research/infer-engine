@@ -102,6 +102,7 @@
 | [Public 109 · One SM86 launch for two shared Q8 projections](epochs/public-109.md) | One grid, 40 registers, no spills, same bytes and six-block ceiling; advance only to isolated GPU parity |
 | [Public 110 · The IQ4_XS signed-byte compatibility edge](epochs/public-110.md) | Widened VNNI matched scalar but diverged from AVX2 on the injected −128 edge. No dispatch change |
 | [Public 111 · How much reuse fits in a CPU expert cache?](epochs/public-111.md) | 256 MiB fails the byte screen in both groups. 1 GiB crosses it in replay only; FP16 equivalence is untested |
+| [Public 112 · Can we isolate paging during a private measurement?](epochs/public-112.md) | 60/60 quiet intervals reconciled. No live movement to attribute; keep the end-to-end guard |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
