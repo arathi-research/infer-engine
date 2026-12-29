@@ -114,6 +114,7 @@
 | [Public 136 · Recompute adaptive admissions with full RAM backing](epochs/public-136.md) | The blocking selector kept identical maps and removed both writer groups’ return transfers. Automatic scheduling remains unmeasured. |
 | [Public 137 · Short-first repairs on a harder mirrored panel](epochs/public-137.md) | Both fresh runs solved 9/12. The second needed insurance on the regression; timing rejected at return. |
 | [Public 138 · Native full expert backing on the 3090](epochs/public-138.md) | Four complete panels, unsafe host write-out during B1 startup, no worker swap or timing claim. |
+| [Public 139 · Public trigger regret on generated first answers](epochs/public-139.md) | No additional reroutes across 48 first answers. No silent failure denominator in either group. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
