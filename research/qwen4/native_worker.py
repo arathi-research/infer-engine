@@ -179,6 +179,8 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
             for marker in (b'R', b'G', b'D'):
                 payload = _receive(proc, marker, MAX_OUTPUT if marker == b'D' else 0, rows,
                                    started+TRIAL_SECONDS, observe, now)
+                if marker == b'D':
+                    output_at = now()
                 if marker == b'R':
                     info = guard.units(unit)[unit]
                     owner = dict(guard.binding(info), boot=h.rt.boot_id())
@@ -187,6 +189,9 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
                          'wrong native transient or boot')
                     h.save(folder/'owner.json', dict(owner=owner, identity=identity))
                 observe(marker.decode())
+                if marker == b'G':
+                    # Context exists, model not loaded. This is not a decode timer.
+                    load_at = now()
                 need(now() < started+TRIAL_SECONDS and proc.stdin.write(marker) == 1, 'incomplete native grant')
                 if marker == b'D':
                     acknowledged_done = True
@@ -220,5 +225,6 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
         out.write(payload)
         out.flush()
         os.fsync(out.fileno())
-    h.save(folder/'receipt.json', dict(rc=rc, elapsed_s=now()-started, bytes=len(payload), rows=len(result)))
+    h.save(folder/'receipt.json', dict(rc=rc, elapsed_s=now()-started, bytes=len(payload), rows=len(result),
+                                      load_at=load_at, output_at=output_at, load_and_generate_s=output_at-load_at))
     return result

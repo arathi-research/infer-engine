@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Freeze or consume the single issue #189 standalone inference smoke window."""
+"""One-shot standalone inference: original #189 or its scoped paging study #191."""
 import argparse
 from contextlib import contextmanager
 import fcntl
@@ -19,6 +19,15 @@ import deep256_panel as panel
 import native_worker
 
 ISSUE, TRACK, BRANCH = 189, guard.NATIVE_CLI, 'epoch/189-native-engine'
+PAGING_ISSUE, PAGING_BRANCH = 191, 'epoch/191-native-paging'
+ORIGINAL_PLAN = '3e20f335118363489b0aa9e3e700ee8e98014117b4148e0a709e8034adbc0c56'
+ORIGINAL_OUTPUT = 'bbc108612fd6ed77aa57694ca17d382787eaac19eb206cd0a04099b87b31b538'
+ORIGINAL_RECEIPTS = {
+    'native-cli.jsonl': '26448434b66a29c9df2d7490a0d89a39b1a30cef14c57ff19137310d57b7ae44',
+    'comparison/paging.json': '3fb05e529854b98e14595ccc6cae197d2ec81715f67ed9655b9d2ae24e9e443a',
+    'comparison/native-worker/output.jsonl': ORIGINAL_OUTPUT,
+    'recovery/verified.json': '186b8e020f4d7a38cb8c80e6b61fe487611b976d3aaaaf0adc91b614386900b6',
+}
 STOCK_SHA = '154007b88ddd2f0751fd56f3b9aafe11fc94f6f8722a5b30b42b3a4705b608d3'
 TRUNK_SHA = '2d1d1cd54a2020ada6740f8b629ab2a82348f710751d67750ba477958e6fe7f7'
 PLE_SHA = '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4'
@@ -115,14 +124,15 @@ def _freeze_requests(run):
 
 
 @contextmanager
-def _registration(run, root, *, freeze):
-    guard.private(run, root, ISSUE)
+def _registration(run, root, *, freeze, issue=ISSUE):
+    guard.require(issue in (ISSUE, PAGING_ISSUE), 'unregistered native study')
+    guard.private(run, root, issue)
     # Serialize registration across all issue directories, not only the requested one.
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         names = ('attempt.json', TRACK+'.json', TRACK+'.jsonl', 'comparison', 'recovery', 'decision.json')
-        for sibling in root.glob(f'public-{ISSUE}-????????'):
+        for sibling in root.glob(f'public-{issue}-????????'):
             for name in ('plan.json', *names):
                 if os.path.lexists(sibling/name):
                     guard.require(sibling == run and not freeze and name == 'plan.json',
@@ -142,7 +152,9 @@ class SmokeLedger(guard.Ledger):
         self.prev = guard.digest(attempt)
 
     def reserve(self, issue, track, plan):
-        guard.require((issue, track, plan) == (ISSUE, TRACK, self.attempt['plan']), 'wrong native reservation scope')
+        guard.require(issue in (ISSUE, PAGING_ISSUE) and
+                      (issue, track, plan) == (self.attempt['issue'], TRACK, self.attempt['plan']),
+                      'wrong native reservation scope')
         # The interruption starts before the pollers are paused. Charge that time too.
         guard.require(self.attempt['at'] <= guard.clock() < self.attempt['at'] + self.total - guard.RESERVE,
                       'native interruption exhausted before reservation')
@@ -226,13 +238,58 @@ def _preflight(binary, argv, terminal):
     return dict(prompt_ids=guard.digest(prompt_ids), expected=expected)
 
 
-def _plan(h, run, at, owner_sha, binary_sha):
+def _scope_sample(h, expected=None):
+    # This is the coordinator's terminal, not the isolated worker. Old swap may remain charged.
+    group = h.guard.pidgroup(os.getpid())
+    stat = h.hr.group_stat(group, None, local_sandbox=True)
+    guard.require(stat['status'] == 'observed' and stat['memory.swap.max'] == '0',
+                  'terminal swap prevention not active')
+    scope = [group, stat['device'], stat['inode']]
+    guard.require(expected is None or expected == scope, 'terminal scope changed')
+    return dict(scope=scope, at=guard.clock(), charged=stat['memory.swap.current'],
+                oom=stat['memory.events']['oom'], **stat['memory.stat'])
+
+
+def _match_previous(plan, previous, returned):
+    guard.require(plan['predecessor'] == returned['owner'] and plan['router'] == returned['router'],
+                  'not the verified #189 handback')
+    # Only the run directory moves. Compare all external files by digest as well
+    # as the native executable, request file, reference tokens and exact arguments.
+    def recipe(p):
+        root = Path(p['run'])
+        files = {path: data['sha'] for path, data in p['inputs'].items()}
+        local = [files.pop(str(root/name)) for name in ('infer-engine', 'requests.json')]
+        args = p['argv'].copy()
+        index = args.index('--requests-file') + 1
+        guard.require(args[index] == str(root/'requests.json'), 'unbound native request file')
+        del args[index]
+        return [p['boot'], p['cfg'], p['binary'], p['binary_sha256'], p['tokens'], args, local, files]
+
+    guard.require(guard.digest(recipe(plan)) == guard.digest(recipe(previous)), 'changed native workload')
+
+
+def _bind_paging(h, plan, previous):
+    guard.private(previous, h.D, ISSUE)
+    original = _sealed(previous/'plan.json')
+    guard.require(guard.digest(original) == ORIGINAL_PLAN and original['run'] == str(previous) and
+                  not os.path.lexists(previous/'decision.json'), 'wrong original native plan or disposition')
+    for name, sha in ORIGINAL_RECEIPTS.items():
+        path = previous/name
+        guard.owned(path)
+        guard.require(h.guard.sha(path) == sha, 'changed #189 evidence')
+    _match_previous(plan, original, _sealed(previous/'recovery/verified.json'))
+    plan['repeat'] = dict(parent=ORIGINAL_PLAN, journal=ORIGINAL_RECEIPTS['native-cli.jsonl'],
+                          output=ORIGINAL_OUTPUT, scope=_scope_sample(h)['scope'])
+
+
+def _plan(h, run, at, owner_sha, binary_sha, *, previous=None):
     from deep256_retry_manifest import RELEASE, RELEASE_SHA
 
     def git(*args):
         return subprocess.check_output(['git', '-C', h.R.parents[1], *args], text=True, timeout=10).strip()
 
-    guard.require(git('branch', '--show-current') == BRANCH and
+    issue, branch = (ISSUE, BRANCH) if previous is None else (PAGING_ISSUE, PAGING_BRANCH)
+    guard.require(git('branch', '--show-current') == branch and
                   not git('status', '--porcelain', '--untracked-files=all'), 'unapproved branch or dirty smoke source')
     revision = git('rev-parse', 'HEAD')
     guard.require(shutil.disk_usage(run).free >= 16 << 30 and h.guard.sha(RELEASE) == RELEASE_SHA and
@@ -269,10 +326,13 @@ def _plan(h, run, at, owner_sha, binary_sha):
         router = h._router_owner()
     guard.require(guard.digest(owner) == owner_sha and owner['boot'] == boot == h.rt.boot_id(),
                   'unexpected stock owner or boot')
-    return dict(schema=1, run=str(run), issue=ISSUE, track=TRACK, at=at, boot=boot, predecessor=owner,
+    plan = dict(schema=1, run=str(run), issue=issue, track=TRACK, at=at, boot=boot, predecessor=owner,
                 owner_sha256=owner_sha, router=router, revision=revision, cfg=cfg, binary=STOCK_SHA,
                 profile=Profile.SOLO.name, seconds=guard.limit(TRACK), recovery=guard.RESERVE, minimum_s=MINIMUM_S,
                 native_binary=str(binary), binary_sha256=binary_sha, argv=argv, inputs=bindings, tokens=tokens)
+    if previous is not None:
+        _bind_paging(h, plan, previous)
+    return plan
 
 
 def _public_result(response, models):
@@ -363,7 +423,9 @@ def _execute(h, run, plan):
     _unchanged(plan)
     at = guard.clock()
     validate_plan(plan, plan, digest, at)
-    attempt = dict(plan=digest, issue=ISSUE, track=TRACK, boot=plan['boot'], at=at, seconds=guard.limit(TRACK))
+    attempt = dict(plan=digest, issue=plan['issue'], track=TRACK, boot=plan['boot'], at=at, seconds=guard.limit(TRACK))
+    if plan['issue'] == PAGING_ISSUE:
+        attempt['terminal'] = _scope_sample(h, plan['repeat']['scope'])
     recovery = run/'recovery'
     _durable(run/'attempt.json', attempt)
     recovery.mkdir(mode=0o700)
@@ -381,6 +443,9 @@ def _execute(h, run, plan):
         h._router_closed()
         h.save(win.work/'native-rows.json', rows)
         validate_rows(rows, plan['tokens']['expected'])
+        if plan['issue'] == PAGING_ISSUE:
+            panel.need(h.guard.sha(win.work/'native-worker/output.jsonl') == ORIGINAL_OUTPUT,
+                       'native output changed from #189')
         return guard.digest(rows)
 
     failure = None
@@ -398,6 +463,10 @@ def _execute(h, run, plan):
                 raise failure
         finally:
             _recover(h, isolation, operator, window, recovery, at + guard.limit(TRACK))
+            if plan['issue'] == PAGING_ISSUE:
+                after = _scope_sample(h, plan['repeat']['scope'])
+                h.save(recovery/'terminal.json', after)
+                guard.require(after['oom'] == attempt['terminal']['oom'], 'terminal OOM during handoff')
         guard.require(window.restored and window.pending_unit is None and ledger.pending is None and
                       _sealed(window.work/'verified.json')['restarted'], 'missing completed native reservation')
         receipt = dict(plan_sha256=digest, journal_sha256=h.guard.sha(ledger.path), native_rows_sha256=rows_sha,
@@ -427,6 +496,8 @@ def main():
     execute = actions.add_parser('execute')
     execute.add_argument('run', type=Path)
     execute.add_argument('--plan-sha256', type=_sha_arg, required=True)
+    for action in (freeze, execute):
+        action.add_argument('--after-189', type=Path, help='sealed #189 directory; selects only the #191 paging study')
     args = cli.parse_args()
 
     os.umask(0o077)
@@ -440,11 +511,12 @@ def main():
 
     run = args.run
     freezing = args.action == 'freeze'
-    with _registration(run, h.D, freeze=freezing):
+    issue = ISSUE if args.after_189 is None else PAGING_ISSUE
+    with _registration(run, h.D, freeze=freezing, issue=issue):
         path = run/'plan.json'
         if freezing:
             _freeze_requests(run)
-            plan = _plan(h, run, guard.clock(), args.owner_sha256, args.binary_sha256)
+            plan = _plan(h, run, guard.clock(), args.owner_sha256, args.binary_sha256, previous=args.after_189)
             _unchanged(plan)
             _durable(path, plan)
             print(guard.digest(plan))
@@ -453,7 +525,8 @@ def main():
             guard.require(guard.digest(saved) == args.plan_sha256 and saved['boot'] == h.rt.boot_id(),
                           'wrong native smoke plan digest or boot')
             validate_plan(saved, saved, args.plan_sha256, guard.clock())
-            current = _plan(h, run, saved['at'], saved['owner_sha256'], saved['binary_sha256'])
+            current = _plan(h, run, saved['at'], saved['owner_sha256'], saved['binary_sha256'],
+                            previous=args.after_189)
             validate_plan(saved, current, args.plan_sha256, guard.clock())
             print(json.dumps(_execute(h, run, current), sort_keys=True, allow_nan=False))
 
