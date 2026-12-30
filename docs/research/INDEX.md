@@ -147,6 +147,7 @@
 | [Public 206 · Paired shared-memory loads for Q8 projection](epochs/public-206.md) | Host oracle matched and SM86 compilation reduced shared-load instruction sites without changing bytes or the CTA ceiling. Device parity and timing unmeasured; retain lead only. |
 | [Public 207 · Grouped AVX-VNNI scale handling](epochs/public-207.md) | T4 missed the 5% saving gate on both cores; T2 regressed 4.28% and 16.35%. Retain the existing path. |
 | [Public 213 · Native checkpoints across distinct project repairs](epochs/public-213.md) | Across two projects, the slower checkpoint run cost 38.286 s versus 72.365 s for the faster cold run. Identical replies, 11/12 verified. Research lead only; stock restored. |
+| [Public 215 · Native checkpoint payback by prefix and sibling count](epochs/public-215.md) | All four workers matched, including revision miss and return. A host swap read blocked timing and grading. Even the eight-token checkpoint captured 66.24 MB. Stock restored. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
