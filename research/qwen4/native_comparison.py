@@ -128,8 +128,10 @@ def _check(plan, trusted, bundles, profile, reference, *, prefix):
     if difference:
         # A valid changed stop or answer is diagnostic evidence, not a failed
         # control. Detached text is malformed even when a prediction changed.
-        if any(reference.decode(row['ids']) != row['text'] for batch in rows.values() for row in batch):
-            raise ValueError('detached output text')
+        for batch in rows.values():
+            inputs.check_controls(plan, batch, reference, through=difference['request'])
+            if any(reference.decode(row['ids']) != row['text'] for row in batch[difference['request']:]):
+                raise ValueError('detached output text')
         return dict(outcome='mismatch', difference=difference, coding=None, timing=False, deployment=False)
 
     for batch in rows.values():

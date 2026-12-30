@@ -93,13 +93,15 @@ def check_plan(plan, profile, reference):
         raise ValueError('native plan drift')
 
 
-def check_controls(plan, rows, reference):
-    """After plan and trace validation, decode observed IDs; never encode answers."""
-    if type(rows) is not list or len(rows) != 5:
+def check_controls(plan, rows, reference, *, through=5):
+    """Validate the agreed requests only, never infer a later control from a divergent history."""
+    if type(rows) is not list or len(rows) != 5 or type(through) is not int or not 0 <= through <= 5:
         raise ValueError('wrong diagnostic row count')
     marker = plan['marker']
     fields = {'text', 'ids', 'prompt_tokens', 'completion_tokens', 'finish_reason', 'stop_id'}
     for i, (row, request) in enumerate(zip(rows, plan['specs']['A1']['requests'], strict=True)):
+        if i == through:
+            break
         if type(row) is not dict or row.keys() != fields:
             raise ValueError('invalid diagnostic row')
         ids, cap = row['ids'], request['max_tokens']
@@ -116,9 +118,9 @@ def check_controls(plan, rows, reference):
             raise ValueError('wrong diagnostic terminal')
         if i != 1 and marker in row['text'].lower():
             raise ValueError('private marker leaked')
-    if (rows[0]['text'] != _ANSWER or rows[1]['text'] != marker or rows[2] != rows[0] or
-            rows[3]['ids'] != rows[0]['ids'][:1]):
-        raise ValueError('incorrect arithmetic, marker, reset or length control')
+        if (i == 0 and row['text'] != _ANSWER or i == 1 and row['text'] != marker or
+                i == 2 and row != rows[0] or i == 3 and ids != rows[0]['ids'][:1]):
+            raise ValueError('incorrect arithmetic, marker, reset or length control')
 
 
 def _tokenize(path, digest, pack, batch, expected):

@@ -36,7 +36,11 @@ def _panel(h, win, profile, reference, records):
         isolation.paused(h)
         h._router_closed()
         smoke._unchanged(plan)
-        seals = native_capture.seal(win.work/arm)
+        try:
+            seals = native_capture.seal(win.work/arm)
+        except ValueError as exc:
+            # Missing diagnostic output after a proven drain is not a host incident.
+            raise panel.Invalid('invalid native capture: '+arm) from exc
         record, bundle = evidence.arm_proof(run, plan, arm, records, seals)
         smoke._durable(win.work/arm/'capture.json', record)
         records.append(record)
@@ -68,11 +72,13 @@ def _isolated(h, win, operator, profile, reference, attempt):
         panel.need(result['difference'] is None, 'first native boundary disagreement')
 
     failure = None
+    entered = False
     old = {sig: signal.signal(sig, lambda *_: h.cancelled.set())
            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     try:
         try:
             with isolation.suspend(h, run, recovery, track=ticket.TRACK):
+                entered = True
                 try:
                     win.execute(compare)
                 except BaseException as exc:
@@ -86,11 +92,14 @@ def _isolated(h, win, operator, profile, reference, attempt):
                 require(terminal['oom'] == attempt['terminal']['oom'], 'coordinator OOM')
             finally:
                 try:
-                    smoke._recover(h, isolation, operator, win, recovery, attempt['at']+ticket.CAP)
+                    # A refusal before either collector was touched must not
+                    # send a smoke request to the busy public worker.
+                    if entered or os.path.lexists(recovery/'pollers-return.json'):
+                        smoke._recover(h, isolation, operator, win, recovery, attempt['at']+ticket.CAP)
+                        print('Original public answer, stock worker, router, pollers and idle lane verified', flush=True)
                 finally:
                     final = native_headroom.final_check(attempt['admission']['end'])
                     smoke._durable(recovery/'host-final.json', final)
-                print('Original public answer, stock worker, router, pollers and idle lane verified', flush=True)
     finally:
         for sig, previous in old.items():
             signal.signal(sig, previous)

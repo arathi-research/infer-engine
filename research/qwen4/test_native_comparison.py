@@ -143,6 +143,15 @@ class Comparison(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.prefix({'A1': bad['A1']})
 
+    def test_changed_reset_does_not_hide_an_earlier_wrong_answer_or_marker(self):
+        for index in (0, 1):
+            answers = self.answers.copy()
+            answers[index] = list(b'wrong')
+            files = _bundles(self.plan, self.reference, answers)['A1']
+            files['head'] = _flip(files['head'], 3, 0)
+            with self.subTest(earlier=index), self.assertRaisesRegex(ValueError, 'incorrect arithmetic'):
+                self.prefix({'A1': files})
+
     def test_prefix_rejects_malformed_evidence_even_after_difference(self):
         bundles = {arm: self.bundles[arm] for arm in inputs.ORDER[:3]}
         bundles['B1'] = dict(bundles['B1'], head=_flip(bundles['B1']['head'], 1, 0))
