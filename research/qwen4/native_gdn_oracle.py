@@ -28,7 +28,7 @@ def _read(arm, bundle, diagnostic, reference):
 
 def _read_panel(arm, bundle, diagnostic, reference, *, device, first=None,
                 captures=inputs.STARTS, hits=payback._HITS, revision_miss=_REVISION_MISS,
-                control=payback._control):
+                control=payback._control, output_fields=()):
     mode = 'device' if device else 'host'
     allocation = _GDN_CHARGE if device else 0
     image = retained = 0
@@ -68,7 +68,7 @@ def _read_panel(arm, bundle, diagnostic, reference, *, device, first=None,
 
     extra_fields = _FIELDS if first is None else _FIELDS + ('first',)
     return session._read_panel(arm, bundle, diagnostic, reference, continuations=(),
-                               control=control, cache=cache, extra_fields=extra_fields)
+                               control=control, cache=cache, extra_fields=extra_fields, output_fields=output_fields)
 
 
 def _output_difference(evidence, output_sha):

@@ -8,8 +8,10 @@
 #include "placement.hpp"
 #include "prefill.hpp"
 #include "session_cache.hpp"
+#include "session_probe.hpp"
 #include "study.hpp"
 
+#include <strata/core/geometry.hpp>
 #include <strata/core/native_head.hpp>
 #include <strata/core/verify.hpp>
 
@@ -18,6 +20,7 @@
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -34,6 +37,8 @@ const Config& validate_config(const Config& config) {
     if (config.session_gdn != SessionGdn::off &&
         (config.context != max_context || config.session_cache_bytes != (std::size_t{512} << 20)))
         throw std::runtime_error("GDN placement requires a 256K session with a 512 MiB cache");
+    if (config.session_probe && !config.session_first)
+        throw std::runtime_error("session probe requires the first-token session profile");
     if (config.session_first &&
         (config.context != max_context || config.workers != 13 ||
          (config.expert_slots != 4096 && config.expert_slots != 8192) ||
@@ -108,6 +113,16 @@ struct Runtime::Impl {
         if (verifier.vocab() != vocabulary_size)
             throw std::runtime_error("verifier vocabulary does not match model contract");
         experts.bind(verifier);
+        if (config.session_probe) {
+            const auto& g = model.geometry();
+            if (g.n_layers != ProbeWindow::layers || g.n_embd != ProbeWindow::embedding ||
+                g.n_expert != 256 || verifier.device_hits_active() || std::getenv("STRATA_VERIFY_DEVICE_PLAN"))
+                throw std::runtime_error("session probe requires the native host-planned expert geometry");
+            // Ordinary doorbells can omit x on all-hit layers. Request full
+            // mapped x publication before graph capture; the SDK also uses
+            // explicit commit for width 1 in this mode, leaving logits precommit.
+            verifier.set_always_publish(true);
+        }
         if (config.session_cache_bytes) {
             if (!has_full_head() || !verifier.last_stage() || verifier.ar_live())
                 throw std::runtime_error("unsupported native session verifier or head");
@@ -182,14 +197,30 @@ struct Runtime::Impl {
         return tokens.size();
     }
 
-    std::size_t run(std::span<const std::int32_t> tokens, std::int64_t pos, std::span<std::int32_t> out) {
-        return run(tokens, pos, out, [] {});
-    }
+    struct SessionBackend {
+        Impl& p;
+        SessionProbe* probe;
 
-    std::size_t run_first(std::span<const std::int32_t> tokens, std::int64_t pos,
-                          std::span<std::int32_t> out, FirstProfile& profile) {
-        return run(tokens, pos, out, [] {}, &profile);
-    }
+        void wait() { p.wait(); }
+        void reset() { p.reset(); }
+
+        std::size_t run(std::span<const std::int32_t> tokens, std::int64_t pos,
+                        std::span<std::int32_t> out, FirstProfile* profile = nullptr) {
+            auto* window = probe ? probe->watch(pos, static_cast<int>(tokens.size())) : nullptr;
+            if (window) p.experts.start_routes(window);
+            return p.run(tokens, pos, out, [&] {
+                if (window)
+                    probe->observe(p.experts.finish_routes(), out.back(), [&](int row, float* scores) {
+                        return p.verifier.copy_logits(row, scores);
+                    });
+            }, profile);
+        }
+
+        std::size_t run_first(std::span<const std::int32_t> tokens, std::int64_t pos,
+                              std::span<std::int32_t> out, FirstProfile& profile) {
+            return run(tokens, pos, out, &profile);
+        }
+    };
 
     void check_placement(PlacementPhase phase) const {
         if (!placement) return;
@@ -268,12 +299,17 @@ Completion Runtime::generate(std::span<const std::int32_t> prompt, int max_token
                                           impl_->config.batched_prefill);
 }
 
-SessionResult Runtime::generate_session(const SessionRequest& request, std::span<const std::int32_t> ids) {
+SessionResult Runtime::generate_session(const SessionRequest& request, std::span<const std::int32_t> ids,
+                                       SessionProbe* probe) {
     auto& p = *impl_;
     if (!p.session) throw std::runtime_error("native session mode is disabled");
     if (p.failed) throw std::runtime_error("runtime cannot be reused after inference failure");
+    if (p.config.session_probe != (probe != nullptr)) throw std::runtime_error("native session probe mode mismatch");
     try {
-        auto result = p.session->driver.run(request, ids, p, p.session->cache);
+        if (probe) probe->begin(request, ids.size());
+        Impl::SessionBackend backend{p, probe};
+        auto result = p.session->driver.run(request, ids, backend, p.session->cache);
+        if (probe) probe->finish(result.committed, result.reused, result.completion);
         if (p.config.session_first) p.check_placement(PlacementPhase::request_fence);
         return result;
     } catch (...) {

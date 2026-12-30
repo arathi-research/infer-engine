@@ -11,6 +11,7 @@ namespace infer {
 
 struct BoundarySink;
 class HeadObserver;
+class SessionProbe;
 class StudyFile;
 
 class Runtime {
@@ -23,7 +24,8 @@ public:
     Completion generate(std::span<const std::int32_t> prompt, int max_tokens,
                         BoundarySink* trace = nullptr, HeadObserver* numerical = nullptr,
                         StudyFile* study = nullptr);
-    SessionResult generate_session(const SessionRequest& request, std::span<const std::int32_t> ids);
+    SessionResult generate_session(const SessionRequest& request, std::span<const std::int32_t> ids,
+                                   SessionProbe* probe = nullptr);
 
 private:
     struct Impl;

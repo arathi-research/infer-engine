@@ -28,7 +28,7 @@ def main():
 
     help_result = subprocess.run([binary, "--help"], capture_output=True, check=False)
     assert help_result.returncode == 0 and b"--tokenize" in help_result.stdout
-    assert b"--session-first" in help_result.stdout
+    assert b"--session-first" in help_result.stdout and b"--session-probe" in help_result.stdout
     rejected("--tokenize", "--unknown")
     rejected("--tokenize", "--prefill-mode", "verifier")
     rejected("--tokenize", "--study-file", "study", "--study-id", "a" * 64)
@@ -248,6 +248,36 @@ def main():
         for row in (split, dict(split, op="restore"), append, replay):
             write_rows(reset, row)
             rejected(*first, mentions=b"--session-first accepts only save, reuse and reset")
+
+        probe = (*first, "--session-probe")
+        save, reuse = dict(split, op="save", max_tokens=2), dict(split, op="reuse", max_tokens=64)
+        write_rows(save, reuse)
+        rejected(*first[:-1], "--session-probe", mentions=b"--session-probe requires --session-first")
+        i = probe.index("--guarded")
+        rejected(*probe[:i], *probe[i + 1:], mentions=b"--session-first requires")
+        rejected(*probe, "--json", mentions=b"--session-first requires")
+        rejected(*probe, "--session-probe", mentions=b"duplicate option")
+        for options in (dict(slots="auto"), dict(slots="8191"), dict(workers="12"),
+                        dict(context="262143"), dict(mib="511"), dict(mode="device")):
+            rejected(*first_args(**options), "--session-probe", mentions=b"--session-first requires")
+
+        for op, cut in (("reset", 0), ("append", 0), ("split", save["cut"]), ("restore", save["cut"])):
+            write_rows(save, dict(save, op=op, cut=cut))
+            rejected(*probe, mentions=b"--session-probe accepts only save and reuse")
+        for cap in (1, 65):
+            write_rows(save, dict(reuse, max_tokens=cap))
+            rejected(*probe, mentions=b"--session-probe requires max_tokens between 2 and 64")
+        write_rows(save, dict(reuse, prompt="hello world " * 2049))
+        rejected(*probe, mentions=b"--session-probe prompt exceeds 2048 tokens")
+        write_rows(save, *([reuse] * 8))
+        rejected(*probe, mentions=b"--session-probe batch exceeds 8 requests")
+
+        # Valid boundary caps and eight requests get to R, but never touch CUDA.
+        write_rows(save, *([reuse] * 7))
+        for slots in ("4096", "8192"):
+            result = run(*first_args(slots=slots), "--session-probe", input=b"X")
+            assert result.returncode == 1 and result.stdout == b"R", (result.stdout, result.stderr)
+            assert b"guard grant" in result.stderr, result.stderr
         assert not trace.exists()
 
 

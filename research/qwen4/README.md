@@ -237,6 +237,27 @@ This measures short, single-session work in the standalone engine, not
 the picker, streaming, tool calls or a filled 256K context. A positive
 result selects a candidate for those checks; it does not switch a preset.
 
+### Native answer diagnosis · public 223
+
+[Compare the three changed predictions](run_native_release.py) from
+[public 221](../../docs/research/epochs/public-221.md). Each worker saves
+a cold prefix and restores it before answering the same question a second
+time. Stop generation immediately after the disputed token. The reader
+checks the entire shared token history before comparing the two leading
+scores, expert choices and sampled activation fingerprints. GPU residency
+is checked against the ranked profile separately from expert identity.
+
+The opt-in `--session-probe` requires `--session-first` and the same
+guarded host placement. Its output is private diagnostic data. Neither
+a stable change of winner nor a matching sample establishes a kernel
+fault, answer quality or production speed. Replay from the original host
+without launching a worker:
+
+```bash
+python3 -B research/qwen4/run_native_release.py replay \
+  --run "$RUN223" --decision-sha256 "$DECISION_SHA256"
+```
+
 ### Historical offline fixtures
 
 Historical artifact locations are supplied explicitly, without defaults. Set only

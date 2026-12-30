@@ -235,7 +235,10 @@ def verify(folder: Path, binary: Path, argv: list[str], binary_sha: str, boot: s
 
         session = track in guard.NATIVE_SESSIONS
         rows = 5
-        if session:
+        if track == guard.NATIVE_RELEASE:
+            from native_release_inputs import NROWS
+            rows = NROWS
+        elif session:
             from native_session_inputs import NROWS
             rows = NROWS
         receipt = _records(folder, 'receipt.json', single=True)
