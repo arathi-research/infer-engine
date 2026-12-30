@@ -41,7 +41,20 @@ def _request_files(track):
 
 
 def arm_seconds(track):
+    if track == guard.NATIVE_CANARY:
+        return 300
     return 5500 if track == guard.NATIVE_LONG else ARM_SECONDS
+
+
+def _executable(track):
+    return 'infer-canary' if track == guard.NATIVE_CANARY else 'infer-engine'
+
+
+def _template(run, cfg, track):
+    argv = smoke.worker_args(run, cfg)
+    # The canary consumes only the model paths. Its stdin is the private
+    # adapter's request stream, never a path supplied by an HTTP client.
+    return [*argv[:6], '--guarded'] if track == guard.NATIVE_CANARY else argv
 
 
 def _minimum(track):
@@ -56,7 +69,7 @@ def _registration(run, root, *, issue, freeze, track=TRACK):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         require(list(root.glob(f'public-{issue}-????????')) == [run], 'conflicting session registration')
-        expected = {'infer-engine'}
+        expected = {_executable(track)}
         if not freeze:
             expected.update(('plan.json', *_request_files(track).values()))
         require({p.name for p in run.iterdir()} == expected, 'session ticket spent or not staged')
@@ -116,7 +129,7 @@ def _validate(plan, digest, now, *, issue, track, parent, count=NROWS):
     at = plan['at']
     require(guard._time(at) and guard._time(now) and at <= now <= at + guard.LIFETIME - cap,
             'expired plan or clock rollback')
-    require(plan['bindings'] == _arm_bindings(plan) and plan['argv'] == smoke.worker_args(Path(plan['run']), plan['cfg']),
+    require(plan['bindings'] == _arm_bindings(plan) and plan['argv'] == _template(Path(plan['run']), plan['cfg'], track),
             'changed session bindings or command template')
     _check_counts(plan['diagnostic'], count, track)
 
@@ -128,7 +141,8 @@ def validate(plan, digest, now):
 def _arm_bindings(plan):
     common = {key: plan[key] for key in ('issue', 'track', 'run', 'revision', 'parent', 'boot', 'argv',
                                          'inputs', 'diagnostic', 'binary_sha256', 'program')}
-    return {arm: guard.digest(dict(common=common, arm=arm, request_file=_REQUEST_FILES[arm[0]], cache_mib=CACHE_MIB))
+    cache = 0 if plan['track'] == guard.NATIVE_CANARY else CACHE_MIB
+    return {arm: guard.digest(dict(common=common, arm=arm, request_file=_REQUEST_FILES[arm[0]], cache_mib=cache))
             for arm in native_inputs.execution_order(plan['track'])}
 
 
@@ -136,13 +150,15 @@ def command(run, plan, arm):
     require(arm in native_inputs.execution_order(plan['track']) and str(run) == plan['run'] and
             plan['bindings'] == _arm_bindings(plan), 'unknown or unbound session arm')
     argv = plan['argv']
-    require(argv == smoke.worker_args(run, plan['cfg']), 'changed session command template')
+    require(argv == _template(run, plan['cfg'], plan['track']), 'changed session command template')
     for variant, name in _request_files(plan['track']).items():
         path = run/name
         binding = plan['inputs'].get(str(path))
         require(binding is not None and
                 guard.digest(smoke._sealed(path)) == guard.digest(plan['diagnostic']['requests'][variant]) and
                 hashlib.sha256(path.read_bytes()).hexdigest() == binding['sha'], 'session request substitution')
+    if plan['track'] == guard.NATIVE_CANARY:
+        return run/_executable(plan['track']), argv, plan['binary_sha256']
     selected = run/_REQUEST_FILES[arm[0]]
     return (run/'infer-engine', [*argv[:-3], '--requests-file', str(selected), '--guarded',
                                 '--session-cache-mib', str(CACHE_MIB)], plan['binary_sha256'])
@@ -176,7 +192,7 @@ def _predecessor(h, parent):
 
 
 def _prepare(h, run, parent, revision, *, saved, binary_sha, issue, track, parent_sha,
-             predecessor, inputs, reference, program):
+             predecessor, inputs, reference, program, sources=()):
     from deep256_retry_manifest import RELEASE, RELEASE_SHA
     from deep256_campaign_window import operator
     import run_deep256_campaign as campaign
@@ -191,8 +207,8 @@ def _prepare(h, run, parent, revision, *, saved, binary_sha, issue, track, paren
     require(previous['boot'] == boot == returned['owner']['boot'] and previous['cfg'] == cfg and
             previous['binary'] == smoke.STOCK_SHA, 'different host boot or serving policy')
     scope = smoke._scope_sample(h, previous['scope'])['scope']
-    argv = smoke.worker_args(run, cfg)
-    binary = run/'infer-engine'
+    argv = _template(run, cfg, track)
+    binary = run/_executable(track)
     guard.owned(binary, mode=0o500)
     require(os.access(binary, os.X_OK), 'session executable is not executable')
     external = {Path(path): value for path, value in previous['inputs'].items() if Path(path).parent != parent}
@@ -207,7 +223,7 @@ def _prepare(h, run, parent, revision, *, saved, binary_sha, issue, track, paren
         if saved is None:
             smoke._durable(path, rows)
         require(guard.digest(smoke._sealed(path)) == guard.digest(rows), 'session request substitution')
-    bindings = smoke._bindings(h, {binary, *paths})
+    bindings = smoke._bindings(h, {binary, *paths, *sources})
     require(bindings[str(binary)]['sha'] == binary_sha, 'unapproved session executable')
     bindings.update((str(p), v) for p, v in external.items())
     inputs.preflight(diagnostic, ref, binary, binary_sha, Path(argv[1]))

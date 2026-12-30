@@ -285,6 +285,27 @@ python3 -B research/qwen4/run_native_long.py replay \
   --run "$RUN224" --decision-sha256 "$DECISION_SHA256"
 ```
 
+### Private API canary · public 225
+
+The [one-shot acceptance driver](run_native_canary.py) runs a separate
+native executable behind an authenticated ephemeral localhost adapter.
+It does not redirect the public endpoint. A bounded client checks HTTP,
+SSE and worker token correspondence, an actual disconnect during prefill,
+a busy second caller, a fenced reset, and two independent tool turns.
+The client never executes a tool. Twelve fixes and one reset follow over
+the same connection policy. Primary and holdout checks run only after
+authenticated recovery and only on a complete, validated project panel
+with clean host counters. A different generated ID remains a mismatch even
+if the code passes. The 240-second worker uses a new 600-second grant
+including 180 seconds reserved for recovery. No older grant is extended.
+
+Replay checks the sealed wire evidence and stored grade, not another server:
+
+```bash
+python3 -B research/qwen4/run_native_canary.py replay \
+  --run "$RUN225" --decision-sha256 "$DECISION_SHA256"
+```
+
 ### Historical offline fixtures
 
 Historical artifact locations are supplied explicitly, without defaults. Set only

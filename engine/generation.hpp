@@ -35,6 +35,11 @@ struct IgnoreWindow {
                     std::span<const std::int32_t>) const {}
 };
 
+struct CollectTokens {
+    bool cancelled() const { return false; }
+    void token(Completion& result, std::int32_t id) const { result.ids.push_back(id); }
+};
+
 template <class Run, class Observe = IgnoreWindow>
 auto checked_step(Run& run, Observe observe = {}) {
     return [&run, observe](std::span<const std::int32_t> tokens, std::int64_t position,
@@ -73,61 +78,67 @@ public:
         context_limited_ = limit_ < max_tokens;
     }
 
-    template <class Step>
-    Completion drive(const Step& step, GenerationProgress* progress, bool batched = false) const {
+    template <class Step, class Output = CollectTokens>
+    Completion drive(const Step& step, GenerationProgress* progress, bool batched = false,
+                     const Output& output = {}) const {
         GenerationProgress cursor;
+        Completion result;
+        result.finish_reason = context_limited_ ? "context" : "length";
+        const auto cancelled = [&] {
+            if (!output.cancelled()) return false;
+            result.finish_reason = "cancelled";
+            return true;
+        };
         std::array<std::int32_t, verifier_width> out;
         auto left = prompt_;
         if (batched) {
             cursor.committed = static_cast<std::int64_t>(prompt_.size() - 1);
             left = prompt_.last(1);
         }
-        for (; !left.empty();) {
+        while (!left.empty()) {
+            if (cancelled()) {
+                if (progress) *progress = cursor;
+                return result;
+            }
             const auto count = std::min(out.size(), left.size());
             step(left.first(count), cursor.committed, std::span(out).first(count));
             cursor.committed += static_cast<std::int64_t>(count);
             left = left.subspan(count);
         }
-        const auto next = out[batched ? 0 : (prompt_.size() - 1) % out.size()];
-        return continue_generation(step, cursor, next, progress);
-    }
-
-private:
-    template <class Step>
-    Completion continue_generation(const Step& step, GenerationProgress cursor,
-                                   std::int32_t next, GenerationProgress* progress) const {
-        Completion result;
-        result.finish_reason = context_limited_ ? "context" : "length";
-        for (int i = 0; i < limit_; ++i) {
+        auto next = out[batched ? 0 : (prompt_.size() - 1) % out.size()];
+        for (int i = 0; i < limit_;) {
+            if (cancelled()) break;
             if (stop_token(next)) {
                 result.finish_reason = "stop";
                 result.stop_id = next;
                 break;
             }
-            result.ids.push_back(next);
+            output.token(result, next);
             cursor.pending = next;
-            if (i + 1 < limit_) next = consume(cursor, step);
+            if (++i == limit_ || cancelled()) break;
+            next = consume(cursor, step);
         }
         if (progress) *progress = cursor;
         return result;
     }
 
+private:
     std::span<const std::int32_t> prompt_;
     int limit_;
     bool context_limited_;
 };
 
 // Share the publication ordering and failure latch with the portable harness.
-template <class Session>
+template <class Session, class Output = CollectTokens>
 Completion run_session(std::span<const std::int32_t> prompt, int max_tokens, int context,
-                       bool& failed, Session& session, bool batched = false) {
+                       bool& failed, Session& session, bool batched = false, const Output& output = {}) {
     const Request request(prompt, max_tokens, context);
     if (failed) throw std::runtime_error("runtime cannot be reused after inference failure");
     try {
         session.wait();
         if constexpr (requires { session.begin(max_tokens, prompt); })
             session.begin(max_tokens, prompt);
-        else
+        else if constexpr (requires { session.begin(max_tokens, prompt.size()); })
             session.begin(max_tokens, prompt.size());
         if constexpr (requires { session.prefix(prompt, batched); })
             session.prefix(prompt, batched);
@@ -135,10 +146,11 @@ Completion run_session(std::span<const std::int32_t> prompt, int max_tokens, int
             throw std::runtime_error("session does not support batched prefill");
         auto run = [&session](auto tokens, auto pos, auto out) { return session.run(tokens, pos, out); };
         const auto step = checked_step(run, [&session](auto pos, auto tokens, auto picks) {
-            session.window(pos, tokens, picks);
+            if constexpr (requires { session.window(pos, tokens, picks); })
+                session.window(pos, tokens, picks);
         });
         GenerationProgress progress;
-        auto result = request.drive(step, &progress, batched);
+        auto result = request.drive(step, &progress, batched, output);
         session.wait();
         session.fence(result, progress);
         return result;

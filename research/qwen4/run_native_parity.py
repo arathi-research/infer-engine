@@ -25,7 +25,7 @@ def _capture_panel(h, win, records, *, protocol, capture, arm_proof, check_prefi
     require(smoke._sealed(win.work/'router-before.json') == plan['router'], 'picker changed before comparison')
     bundles = {}
     # The ticket, not the supplied request inventory, fixes the worker's row bound.
-    rows = protocol.NROWS if protocol.TRACK in guard.NATIVE_SESSIONS else 5
+    rows = protocol.NROWS if protocol.TRACK in (*guard.NATIVE_SESSIONS, guard.NATIVE_CANARY) else 5
     order = native_inputs.execution_order(protocol.TRACK)
     for i, arm in enumerate(order):
         win.budget((len(order)-i) * protocol.ARM_SECONDS)
