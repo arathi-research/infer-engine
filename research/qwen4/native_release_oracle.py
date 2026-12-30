@@ -70,6 +70,13 @@ def _probe(row, cut, residency):
     _top(p['top'], meta['pending'])
 
 
+def _entry_key(request, ids):
+    # The model, layout and render are fixed within one worker. The private
+    # continuation branch is not the share namespace of the saved prefix.
+    scope = tuple(request[k] for k in ('owner', 'workspace', 'revision', 'share', 'generation'))
+    return scope, tuple(ids[:request['cut']])
+
+
 def _read(arm, bundle, diagnostic, reference, residency):
     history_error = None
 
@@ -87,9 +94,13 @@ def _read(arm, bundle, diagnostic, reference, residency):
         if history_error is None:
             history_error = dict(left='reference', right=arm, request=ordinal, field=field)
 
+    def key(ordinal):
+        return _entry_key(diagnostic['requests'][arm[0]][ordinal],
+                          diagnostic['specs'][arm]['requests'][ordinal]['prompt_ids'])
+
     rows, metrics = gdn._read_panel(arm, bundle, diagnostic, reference, device=False,
                                     first=first._profiler(arm, diagnostic), captures=_COLD, hits=_WARM,
-                                    revision_miss=None, control=compare, output_fields=('probe',))
+                                    revision_miss=None, control=compare, output_fields=('probe',), entry_key=key)
     return rows, metrics, history_error
 
 

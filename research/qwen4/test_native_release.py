@@ -23,6 +23,28 @@ def pair():
 
 
 class DecisionBoundary(unittest.TestCase):
+    def test_interleaved_projects_retain_distinct_entries_and_replace_siblings(self):
+        row = dict(owner='user', workspace='space', revision='original', share='one',
+                   generation=1, branch='private', cut=8)
+        ids = list(range(10))
+        a = oracle._entry_key(row, ids)
+        sibling = oracle._entry_key(dict(row, branch='other'), ids[:8] + [501])
+        b = oracle._entry_key(dict(row, share='two'), ids)
+        self.assertNotEqual(a, oracle._entry_key(row, [1] + ids[1:]))
+        self.assertNotEqual(a, oracle._entry_key(dict(row, revision='edited'), ids))
+        totals = {}
+        image = 66_168_872 + 9_440 * 8
+        cost = image + 20_000
+        save = oracle.gdn._capture_charge
+        save(totals, a, cost, image, 8, 0)
+        with self.assertRaisesRegex(ValueError, 'retained charge'):
+            save(totals, b, cost, image, 8, 0)
+        save(totals, b, 2 * cost, image, 8, 0)
+        save(totals, sibling, 2 * cost, image, 8, 0)
+        for total in (cost, 2 * cost + 1, 3 * cost):
+            with self.assertRaisesRegex(ValueError, 'retained charge'):
+                save(totals, sibling, total, image, 8, 0)
+
     def test_residency_changes_do_not_count_as_route_changes(self):
         a, b = window(0, 8), window(0, 8, True)
         b['layers'][1][0] = 'a'*16

@@ -167,6 +167,14 @@ def handback(run, plan, panel, attempt, *, protocol=ticket):
             guard.digest(evidence.sealed('comparison/panel.json')) == guard.digest(panel), 'replaced capture')
     records = panel['records']
     trust(plan, records)
+    proof = _return_evidence(evidence, plan, records, attempt, protocol)
+    expected = 'rejected' if panel['difference'] or proof['host']['observer_warning'] else 'completed'
+    require(proof['ledger'] == expected, 'wrong interruption disposition')
+    return proof
+
+
+def _return_evidence(evidence, plan, records, attempt, protocol):
+    """Authenticate restoration independently of whether a panel was completed."""
     started = evidence.sealed('admission-start.json')
     require(started['plan'] == attempt['plan'] and started['boot'] == plan['boot'] and
             plan['at'] <= started['at'] <= attempt['at']-5, 'unbound or incomplete headroom observation')
@@ -186,8 +194,6 @@ def handback(run, plan, panel, attempt, *, protocol=ticket):
             public['public']['answer_sha256'] == guard.digest(smoke.PUBLIC_ANSWER) and
             public['public']['finish_reason'] == 'stop', 'public return not authenticated')
     host = _host(evidence, plan, records, attempt, finish)
-    expected = 'rejected' if panel['difference'] or host['observer_warning'] else 'completed'
-    require(finish['outcome'] == expected, 'wrong interruption disposition')
     return dict(ledger=finish['outcome'], elapsed_s=finish['elapsed'], returned_s=public['at']-attempt['at'],
                 restored=True, host=host, files=evidence.files)
 
