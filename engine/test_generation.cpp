@@ -281,6 +281,84 @@ struct Session {
     }
 };
 
+struct BatchedSession {
+    std::vector<std::int32_t> seen;
+    std::vector<std::size_t> widths;
+    std::size_t prefix_tokens = 0;
+    int resets = 0;
+    bool fail_prefix = false;
+    bool invalid_setup = false;
+    std::int32_t stop_after = -1;
+    GenerationProgress progress;
+    int fences = 0;
+
+    void wait() {}
+    void begin(int, std::span<const std::int32_t>) {
+        if (invalid_setup) throw std::runtime_error("invalid observer setup");
+        seen.clear();
+        widths.clear();
+        prefix_tokens = 0;
+        ++resets;
+    }
+    void prefix(std::span<const std::int32_t> prompt, bool batched) {
+        if (fail_prefix) throw std::runtime_error("prefix failure");
+        if (batched && prompt.size() > 1) {
+            prefix_tokens = prompt.size() - 1;
+            seen.assign(prompt.begin(), prompt.end() - 1);
+        }
+    }
+    std::size_t run(std::span<const std::int32_t> in, std::int64_t pos, std::span<std::int32_t> out) {
+        require(pos == static_cast<std::int64_t>(seen.size()));
+        widths.push_back(in.size());
+        for (std::size_t i = 0; i < in.size(); ++i) {
+            seen.push_back(in[i]);
+            out[i] = in[i] == stop_after ? end_of_turn : in[i] + 1;
+        }
+        return in.size();
+    }
+    void window(std::int64_t, std::span<const std::int32_t>, std::span<const std::int32_t>) {}
+    void fence(const Completion&, const GenerationProgress& cursor) {
+        progress = cursor;
+        ++fences;
+    }
+};
+
+void batched_boundaries() {
+    using generation_detail::run_session;
+    BatchedSession session;
+    bool failed = false;
+    for (const int n : {1, 7, 8, 9, 2048, 2049, 2050}) {
+        std::vector<std::int32_t> prompt(n, 5);
+        const auto result = run_session(prompt, 3, n + 4, failed, session, true);
+        require(session.prefix_tokens == static_cast<std::size_t>(n - 1));
+        require(session.widths == std::vector<std::size_t>({1, 1, 1}));
+        require(session.seen.size() == static_cast<std::size_t>(n + 2));
+        require(result.ids == std::vector<std::int32_t>({6, 7, 8}));
+        require(session.progress.committed == n + 2 && session.progress.pending == 8);
+    }
+    require(session.resets == 7 && session.fences == 7 && !failed);
+
+    const std::array<std::int32_t, 2> prompt{1, 2};
+    auto capped = run_session(prompt, 8, 4, failed, session, true);
+    require(capped.ids == std::vector<std::int32_t>({3, 4}) && capped.finish_reason == "context");
+    require(session.progress.committed == 3 && session.progress.pending == 4);
+    session.stop_after = 2;
+    auto stopped = run_session(prompt, 2, 4, failed, session, true);
+    require(stopped.ids.empty() && stopped.finish_reason == "stop" && stopped.stop_id == end_of_turn);
+    require(session.progress.committed == 2 && session.progress.pending == -1);
+
+    for (bool setup : {false, true}) {
+        BatchedSession broken;
+        broken.invalid_setup = setup;
+        broken.fail_prefix = !setup;
+        bool latched = false;
+        rejects([&] { run_session(prompt, 1, 4, latched, broken, true); });
+        require(latched && broken.fences == 0 && broken.widths.empty());
+        rejects([&] { run_session(prompt, 1, 4, latched, broken, true); });
+        require(broken.resets == (setup ? 0 : 1));
+    }
+}
+
 void publication_order() {
     using generation_detail::run_session;
     using enum Event;
@@ -318,6 +396,7 @@ int main() {
         invalid_requests_and_tails();
         invalid_windows();
         publication_order();
+        batched_boundaries();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

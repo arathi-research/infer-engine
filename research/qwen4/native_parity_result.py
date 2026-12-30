@@ -15,7 +15,7 @@ import native_parity_plan as ticket
 import run_native_smoke as smoke
 
 
-# Output and the two boundary files have their own bounded, fd-based seals.
+# Captured output and its witnesses have their own bounded, fd-based seals.
 _PROOF = {'request.json': 0o400, 'owner.json': 0o400, 'receipt.json': 0o400,
           'safety.jsonl': 0o600, 'release.jsonl': 0o600, 'stderr.log': 0o600}
 
@@ -30,16 +30,16 @@ def _receipts(folder):
     return hashes
 
 
-def arm_proof(run, plan, arm, earlier, seals):
+def arm_proof(run, plan, arm, earlier, seals, *, protocol=ticket, capture=native_capture):
     folder = run/'comparison'/arm
     guard.owned(folder, directory=True, mode=0o700)
     files = _receipts(folder)
-    proof = native_arm_proof.verify(folder, *ticket.command(run, plan, arm), plan['boot'])
+    proof = native_arm_proof.verify(folder, *protocol.command(run, plan, arm), plan['boot'])
     require(files == _receipts(folder), 'native arm receipts changed')
     require(all(old['proof']['last'] < proof['first'] and
                 all(old['proof'][k] != proof[k] for k in ('invocation', 'unit')) for old in earlier),
             'overlapping or repeated worker generation')
-    bundle = native_capture.read(folder, seals)
+    bundle = capture.read(folder, seals)
     require(proof['bytes'] == len(bundle['output']), 'output not bound to worker receipt')
     record = dict(arm=arm, seals=seals, files=files, proof=proof)
     return record, bundle
@@ -140,19 +140,19 @@ def _host(evidence, plan, records, attempt, finish):
                 clean=final['clean'], terminal_swap_in=terminal['pswpin']-start['pswpin'])
 
 
-def _journal(evidence, plan, attempt):
+def _journal(evidence, plan, attempt, protocol):
     # Validate the sealed times. Offline readers neither have nor need a
     # currently spendable ledger on the original boot.
-    ticket.validate(plan, attempt['plan'], attempt['at'])
-    identity = dict(boot=plan['boot'], issue=ticket.ISSUE, track=ticket.TRACK)
-    require(all(attempt[k] == v for k, v in identity.items()) and attempt['seconds'] == ticket.CAP,
-            'wrong parity attempt')
-    reservation, finish = evidence.rows(ticket.TRACK+'.jsonl')
+    protocol.validate(plan, attempt['plan'], attempt['at'])
+    identity = dict(boot=plan['boot'], issue=protocol.ISSUE, track=protocol.TRACK)
+    require(all(attempt[k] == v for k, v in identity.items()) and attempt['seconds'] == protocol.CAP,
+            'wrong native attempt')
+    reservation, finish = evidence.rows(protocol.TRACK+'.jsonl')
     start = dict(identity, event='reserve', at=attempt['at'], plan=attempt['plan'],
-                 seconds=ticket.CAP, prev=guard.digest(attempt))
-    require(reservation == evidence.sealed(ticket.TRACK+'.json') and
-            guard.digest(reservation) == guard.digest(start), 'different parity reservation')
-    require(guard._time(finish['at']) and start['at'] < finish['at'] <= start['at']+ticket.CAP and
+                 seconds=protocol.CAP, prev=guard.digest(attempt))
+    require(reservation == evidence.sealed(protocol.TRACK+'.json') and
+            guard.digest(reservation) == guard.digest(start), 'different native reservation')
+    require(guard._time(finish['at']) and start['at'] < finish['at'] <= start['at']+protocol.CAP and
             finish['outcome'] in ('completed', 'rejected') and
             guard.digest(finish) == guard.digest(dict(identity, event='finish', prev=guard.digest(start),
                          at=finish['at'], elapsed=finish['at']-start['at'], outcome=finish['outcome'], restored=True)),
@@ -160,7 +160,7 @@ def _journal(evidence, plan, attempt):
     return finish
 
 
-def handback(run, plan, panel, attempt):
+def handback(run, plan, panel, attempt, *, protocol=ticket):
     evidence = handoff._Evidence(run)
     require(evidence.sealed('plan.json') == plan and evidence.sealed('attempt.json') == attempt and
             guard.digest(evidence.sealed('comparison/panel.json')) == guard.digest(panel), 'replaced capture')
@@ -169,7 +169,7 @@ def handback(run, plan, panel, attempt):
     started = evidence.sealed('admission-start.json')
     require(started['plan'] == attempt['plan'] and started['boot'] == plan['boot'] and
             plan['at'] <= started['at'] <= attempt['at']-5, 'unbound or incomplete headroom observation')
-    finish = _journal(evidence, plan, attempt)
+    finish = _journal(evidence, plan, attempt, protocol)
     original, returned = handoff._restored(evidence, plan['boot'])
     router = evidence.sealed('comparison/router-after.json')
     require(original == plan['predecessor'] and evidence.sealed('comparison/router-before.json') == plan['router']
@@ -178,8 +178,8 @@ def handback(run, plan, panel, attempt):
     stock = evidence.sealed('recovery/stock.json')
     pollers = evidence.sealed('recovery/pollers.json')
     require(attempt['at'] <= pollers['start'] < finish['at'] <= pollers['end'] <= public['at']
-            <= attempt['at']+ticket.CAP, 'uncovered handback or budget overrun')
-    isolation.verify_pollers(evidence, 'recovery/', pollers['start'], finish['at'], track=ticket.TRACK)
+            <= attempt['at']+protocol.CAP, 'uncovered handback or budget overrun')
+    isolation.verify_pollers(evidence, 'recovery/', pollers['start'], finish['at'], track=protocol.TRACK)
     require(stock == dict(lane='idle', owner=returned, router=router, alias='qwen4-256k') and
             public['owner'] == returned and public['router'] == router and public['alias'] == stock['alias'] and
             public['public']['answer_sha256'] == guard.digest(smoke.PUBLIC_ANSWER) and
@@ -191,15 +191,25 @@ def handback(run, plan, panel, attempt):
                 restored=True, host=host, files=evidence.files)
 
 
-def replay(run, plan, panel, profile, reference):
-    records = panel['records']
-    trusted = trust(plan, records)
+def read_arms(run, plan, records, read_arm):
     bundles = {}
     for i, record in enumerate(records):
         arm = record['arm']
-        check, bundle = arm_proof(run, plan, arm, records[:i], record['seals'])
+        check, bundle = read_arm(run, plan, arm, records[:i], record['seals'])
         require(guard.digest(record) == guard.digest(check), 'changed native execution evidence')
         bundles[arm] = bundle
+    return bundles
+
+
+def decision(plan, captured, proof, verdict):
+    return dict(plan_sha256=guard.digest(plan), proof_sha256=guard.digest(proof), arms=len(captured['records']),
+                interruption=proof['ledger'], restored=proof['restored'], host=proof['host'], **verdict)
+
+
+def replay(run, plan, panel, profile, reference):
+    records = panel['records']
+    trusted = trust(plan, records)
+    bundles = read_arms(run, plan, records, arm_proof)
     options = dict(profile=profile, reference=reference)
     if panel['difference']:
         result = native_comparison.check_prefix(plan['diagnostic'], trusted, bundles, **options)

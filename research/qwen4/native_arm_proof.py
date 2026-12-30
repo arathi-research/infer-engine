@@ -65,9 +65,21 @@ def _arg(args, name):
 def _command(folder, binary, argv, unit):
     _need(folder.is_absolute() and folder.name in _ARM_NAMES and binary.is_absolute() and
           isinstance(argv, list) and all(isinstance(arg, str) and '\0' not in arg for arg in argv) and
-          argv.count('--guarded') == 1 and Path(_arg(argv, '--requests-file')).is_absolute() and
-          _arg(argv, '--boundary-file') == str(folder / 'boundary.jsonl') and
-          re.fullmatch('[0-9a-f]{64}', _arg(argv, '--boundary-id')), 'invalid native parity invocation')
+          argv.count('--guarded') == 1 and Path(_arg(argv, '--requests-file')).is_absolute(),
+          'invalid native parity invocation')
+    if '--study-file' in argv:
+        _need(binary == folder.parent.parent / 'infer-engine' and
+              argv[-6:] == ['--prefill-mode', 'verifier' if folder.name[0] == 'A' else 'batched',
+                            '--study-file', str(folder / 'study.jsonl'), '--study-id',
+                            _arg(argv, '--study-id')] and
+              argv[-9:-6] == ['--requests-file', str(folder.parent.parent / 'requests.json'), '--guarded'] and
+              all(argv.count(option) == 1 for option in ('--prefill-mode', '--study-file', '--study-id')) and
+              '--boundary-file' not in argv and '--boundary-id' not in argv and
+              re.fullmatch('[0-9a-f]{64}', _arg(argv, '--study-id')), 'invalid native prefill invocation')
+    else:
+        _need('--prefill-mode' not in argv and '--study-id' not in argv and
+              _arg(argv, '--boundary-file') == str(folder / 'boundary.jsonl') and
+              re.fullmatch('[0-9a-f]{64}', _arg(argv, '--boundary-id')), 'invalid native parity invocation')
     return ['systemd-run', '--user', '--quiet', '--pipe', '--collect', '--wait', '--unit=' + unit,
             '--working-directory=' + str(folder), *('--property=' + p for p in PROPERTIES),
             '/usr/bin/env', '-i', 'HOME=' + str(folder), 'PATH=/usr/bin:/bin',

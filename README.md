@@ -37,6 +37,8 @@ The engine is text-only, greedy and single-session, with up to 262,144 tokens of
 
 `--requests-file` takes a nonempty JSON array of independent requests, each with just `prompt` and a positive integer `max_tokens`. It returns one JSON line per request. Boundary capture is off by default. See [single-session diagnostics](research/qwen4/README.md#single-session-diagnostics) for guarded capture, the optional builds and host-only tests.
 
+The regular engine also accepts `--prefill-mode verifier|batched`; verifier remains the default. Batched prefill is experimental, single-session and greedy, without MTP. It cannot be combined with boundary capture or tokenization. For guarded studies, pair `--study-file PATH --study-id HEX` with `--guarded --requests-file PATH`, where HEX is 64 lowercase hexadecimal digits. Study capture cannot be combined with boundary capture or full expert residency, and rejects inherited `STRATA_*` environment variables. Both PATH and PATH.logits must be new files under existing directories without symlinks. They contain private request evidence and prompt-end logits; keep them private and outside Git. The guarded protocol must grant R, G and D; evidence files are closed before D. The diagnostic and reference executables do not accept these options. This experiment makes no quality or performance claim and does not change the separately managed server.
+
 ## Use the separately managed server
 
 OpenAI-compatible inference on **infer** (RTX 3090, 24 GiB VRAM, 64 GiB RAM). The picker serves one model at a time. The boot preset is **`qwen4-256k`**, a single 262,144-token Strata session with Qwen4 35B-A3B IQ4_XS and an MTP draft.

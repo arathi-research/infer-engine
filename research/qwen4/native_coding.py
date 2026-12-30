@@ -125,6 +125,16 @@ def _checks(record, text):
     return dict(checks=2, primary=primary, holdout=holdout, verified=primary and holdout)
 
 
+def _grade_submission(domain, name, text):
+    """Run the pinned checks on an already authenticated, unedited submission."""
+    frozen = controls.manifest(_HERE)
+    need(frozen['plan_sha256'] == _PROJECT, 'project fixture drift')
+    record = costs._record(domain, name)
+    provenance = dict(domain=domain, name=name, role='full', tokenizer_sha256=_TOKENIZER,
+                      controls_sha256=boundary.digest(frozen), sandbox_sha256=_sha(Path(repairs.SANDBOX.__file__)))
+    return provenance, _checks(record, text)
+
+
 def grade(domain, name, request, row, *, reference, spec, trace, rows=None, index=0):
     """Grade an externally sealed CLI response. For batches provide all rows and its exact index.
 
@@ -135,10 +145,6 @@ def grade(domain, name, request, row, *, reference, spec, trace, rows=None, inde
     rendered, ids = reference.render(request)
     evidence, text = _evidence(request, row, spec=spec, trace=trace, rows=rows, index=index,
                                rendered=rendered, prompt_ids=ids, decode=reference.decode)
-    frozen = controls.manifest(_HERE)
-    need(frozen['plan_sha256'] == _PROJECT, 'project fixture drift')
-    record = costs._record(domain, name)
-    receipt = dict(domain=domain, name=name, role='full', tokenizer_sha256=_TOKENIZER,
-                   controls_sha256=boundary.digest(frozen), sandbox_sha256=_sha(Path(repairs.SANDBOX.__file__)),
-                   **evidence, **_checks(record, text))
+    provenance, verdict = _grade_submission(domain, name, text)
+    receipt = dict(**provenance, **evidence, **verdict)
     return dict(**receipt, grade_sha256=boundary.digest(receipt))

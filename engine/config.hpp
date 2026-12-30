@@ -18,6 +18,7 @@ struct Config {
     int context = max_context;
     int workers = 13;
     int expert_slots = 4096;
+    bool batched_prefill = false;
 };
 
 struct Completion {

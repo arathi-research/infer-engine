@@ -25,6 +25,9 @@ def main():
     help_result = subprocess.run([binary, "--help"], capture_output=True, check=False)
     assert help_result.returncode == 0 and b"--tokenize" in help_result.stdout
     rejected("--tokenize", "--unknown")
+    rejected("--tokenize", "--prefill-mode", "verifier")
+    rejected("--tokenize", "--study-file", "study", "--study-id", "a" * 64)
+    rejected("--prefill-mode", "invalid")
     rejected("--tokenize", "--context", "0", "--prompt", "x")
     rejected("--tokenize", "--workers", "-1", "--prompt", "x")
     rejected("--tokenize", "--expert-slots", "10241", "--prompt", "x")

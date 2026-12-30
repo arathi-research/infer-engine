@@ -5,6 +5,8 @@
 #include <span>
 
 namespace strata::core {
+class ExpertCache;
+class ExpertSource;
 struct ModelGeometry;
 struct VerifyHits;
 class Verifier;
@@ -12,6 +14,7 @@ class Verifier;
 
 namespace infer {
 
+class BatchedPrefill;
 struct Config;
 
 class Experts {
@@ -31,6 +34,16 @@ public:
     std::span<const std::uint16_t> finish_routes();
 
 private:
+    friend class BatchedPrefill;
+    struct PrefillBinding {
+        strata::core::ExpertSource* source;
+        const strata::core::ExpertCache* cache;
+        const std::int32_t* residency;
+        void* stream;
+        int device;
+    };
+    PrefillBinding prefill_binding() const;
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

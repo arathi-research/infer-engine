@@ -10,7 +10,7 @@ endif
 out := $(abspath $(OUT))
 makefile := $(lastword $(MAKEFILE_LIST))
 common_units := model ple experts tokenizer boundary
-units := main runtime $(common_units)
+units := main runtime prefill study $(common_units)
 diagnostic_units := reference head head_capture
 objects = $(addprefix $(out)/,$(addsuffix .o,$(1)))
 binary := $(out)/infer-engine
@@ -18,10 +18,10 @@ diagnostic := $(out)/infer-diagnostic
 reference := $(out)/infer-reference
 regular_objects := $(call objects,$(units))
 observed_objects := $(call objects,$(common_units) head head_capture)
-diagnostic_objects := $(call objects,main-diagnostic runtime) $(observed_objects)
+diagnostic_objects := $(call objects,main-diagnostic runtime prefill study) $(observed_objects)
 reference_objects := $(call objects,main-reference reference) $(observed_objects)
 main_variants := $(call objects,main-diagnostic main-reference)
-cpu_tests := test_generation test_reference test_routes test_boundary test_boundary_bridge
+cpu_tests := test_generation test_reference test_routes test_boundary test_boundary_bridge test_study
 cpu_binaries := $(addprefix $(out)/,$(cpu_tests))
 cpu_objects := $(addprefix $(out)/cpu/,$(addsuffix .o,$(cpu_tests) boundary test_head head))
 
@@ -87,6 +87,7 @@ test: $(cpu_binaries)
 	'$(out)/test_reference'
 	'$(out)/test_routes'
 	'$(out)/test_boundary'
+	'$(out)/test_study'
 	python3 -B '$(CURDIR)/../research/qwen4/test_native_bridge.py' '$(out)/test_boundary_bridge'
 
 test-head: $(out)/test_head

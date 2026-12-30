@@ -20,16 +20,16 @@ import native_worker
 import run_native_smoke as smoke
 
 
-def _panel(h, win, profile, reference, records):
+def _capture_panel(h, win, records, *, protocol, capture, arm_proof, check_prefix):
     plan, run = win.plan, win.run
-    require(smoke._sealed(win.work/'router-before.json') == plan['router'], 'picker changed before parity')
+    require(smoke._sealed(win.work/'router-before.json') == plan['router'], 'picker changed before comparison')
     bundles = {}
     for i, arm in enumerate(native_inputs.ORDER):
-        win.budget((len(native_inputs.ORDER)-i) * ticket.ARM_SECONDS)
+        win.budget((len(native_inputs.ORDER)-i) * protocol.ARM_SECONDS)
         isolation.paused(h)
         h._router_closed()
         smoke._unchanged(plan)
-        binary, argv, digest = ticket.command(run, plan, arm)
+        binary, argv, digest = protocol.command(run, plan, arm)
         print(f'{arm}: starting isolated worker', flush=True)
         native_worker.run_worker(win, binary, argv, digest, 5, arm=arm)
         require(win.pending_unit is None, 'incomplete parity drain')
@@ -37,27 +37,36 @@ def _panel(h, win, profile, reference, records):
         h._router_closed()
         smoke._unchanged(plan)
         try:
-            seals = native_capture.seal(win.work/arm)
+            seals = capture.seal(win.work/arm)
         except ValueError as exc:
             # Missing diagnostic output after a proven drain is not a host incident.
             raise panel.Invalid('invalid native capture: '+arm) from exc
-        record, bundle = evidence.arm_proof(run, plan, arm, records, seals)
+        record, bundle = arm_proof(run, plan, arm, records, seals)
         smoke._durable(win.work/arm/'capture.json', record)
         records.append(record)
         bundles[arm] = bundle
         win.budget()
         try:
-            difference = native_comparison.check_prefix(plan['diagnostic'], evidence.trust(plan, records),
-                                                        bundles, profile=profile, reference=reference)
+            difference = check_prefix(plan, records, bundles)
         except ValueError as exc:
             raise panel.Invalid('invalid native evidence or quality control: '+arm) from exc
-        if difference:
-            return difference['difference']
-        print(f'{arm}: exit, drain, input history, routes, head and controls verified', flush=True)
+        if difference is not None:
+            return difference
+        print(f'{arm}: exit, drain and diagnostic prefix verified', flush=True)
     return None
 
 
-def _isolated(h, win, operator, profile, reference, attempt):
+def _panel(h, win, profile, reference, records):
+    def check_prefix(plan, records, bundles):
+        observed = native_comparison.check_prefix(
+            plan['diagnostic'], evidence.trust(plan, records), bundles, profile=profile, reference=reference)
+        return observed['difference'] if observed else None
+
+    return _capture_panel(h, win, records, protocol=ticket, capture=native_capture,
+                          arm_proof=evidence.arm_proof, check_prefix=check_prefix)
+
+
+def _isolated(h, win, operator, profile, reference, attempt, *, protocol=ticket, capture_panel=_panel):
     run = win.run
     recovery = run/'recovery'
     recovery.mkdir(mode=0o700)
@@ -66,7 +75,7 @@ def _isolated(h, win, operator, profile, reference, attempt):
 
     def compare(window):
         nonlocal finished
-        result['difference'] = _panel(h, window, profile, reference, result['records'])
+        result['difference'] = capture_panel(h, window, profile, reference, result['records'])
         smoke._durable(window.work/'panel.json', result)
         finished = True
         panel.need(result['difference'] is None, 'first native boundary disagreement')
@@ -77,7 +86,7 @@ def _isolated(h, win, operator, profile, reference, attempt):
            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     try:
         try:
-            with isolation.suspend(h, run, recovery, track=ticket.TRACK):
+            with isolation.suspend(h, run, recovery, track=protocol.TRACK):
                 entered = True
                 try:
                     win.execute(compare)
@@ -95,7 +104,7 @@ def _isolated(h, win, operator, profile, reference, attempt):
                     # A refusal before either collector was touched must not
                     # send a smoke request to the busy public worker.
                     if entered or os.path.lexists(recovery/'pollers-return.json'):
-                        smoke._recover(h, isolation, operator, win, recovery, attempt['at']+ticket.CAP)
+                        smoke._recover(h, isolation, operator, win, recovery, attempt['at']+protocol.CAP)
                         print('Original public answer, stock worker, router, pollers and idle lane verified', flush=True)
                 finally:
                     final = native_headroom.final_check(attempt['admission']['end'])
@@ -114,7 +123,7 @@ def _isolated(h, win, operator, profile, reference, attempt):
     return result
 
 
-def execute(h, run, plan, profile, reference):
+def _execute_window(h, run, plan, profile, reference, *, protocol=ticket, capture_panel=_panel):
     from deep256_campaign_window import Window, operator
 
     operator()
@@ -126,34 +135,43 @@ def execute(h, run, plan, profile, reference):
     smoke._durable(run/'admission.json', admission)
     native_headroom.check_quiet(admission['start'], admission['end'])
     at = guard.clock()
-    ticket.validate(plan, digest, at)
-    attempt = dict(plan=digest, issue=ticket.ISSUE, track=ticket.TRACK, boot=plan['boot'], at=at,
-                   seconds=ticket.CAP, admission=admission, terminal=smoke._scope_sample(h, plan['scope']))
+    protocol.validate(plan, digest, at)
+    attempt = dict(plan=digest, issue=protocol.ISSUE, track=protocol.TRACK, boot=plan['boot'], at=at,
+                   seconds=protocol.CAP, admission=admission, terminal=smoke._scope_sample(h, plan['scope']))
     smoke._durable(run/'attempt.json', attempt)
-    window = Window(run, plan, ticket.Ledger(run, attempt, plan))
-    captured = _isolated(h, window, operator, profile, reference, attempt)
+    window = Window(run, plan, protocol.Ledger(run, attempt, plan))
+    captured = _isolated(h, window, operator, profile, reference, attempt,
+                         protocol=protocol, capture_panel=capture_panel)
     # No project execution or scoring while production is displaced.
     smoke._unchanged(plan)
-    proof = evidence.handback(run, plan, captured, attempt)
+    proof = evidence.handback(run, plan, captured, attempt, protocol=protocol)
     smoke._durable(run/'handback.json', proof)
+    return captured, proof
+
+
+def execute(h, run, plan, profile, reference):
+    captured, proof = _execute_window(h, run, plan, profile, reference)
     verdict = evidence.replay(run, plan, captured, profile, reference)
-    decision = dict(plan_sha256=digest, proof_sha256=guard.digest(proof), arms=len(captured['records']),
-                    interruption=proof['ledger'], restored=proof['restored'], host=proof['host'], **verdict)
+    decision = evidence.decision(plan, captured, proof, verdict)
     smoke._durable(run/'diagnostic.json', decision)
     return decision
 
 
-def main():
-    cli = argparse.ArgumentParser(description=__doc__)
+def _commands(cli, *, after, binary=False):
     mode = cli.add_subparsers(dest='action', required=True)
     for action in ('freeze', 'execute'):
         command = mode.add_parser(action)
         command.add_argument('--run', type=Path, required=True)
-        command.add_argument('--after-197', type=Path, required=True)
+        command.add_argument(after, dest='after', type=Path, required=True)
         command.add_argument('--revision', required=True)
+        if binary:
+            command.add_argument('--binary-sha256', type=smoke._sha_arg, required=True)
         if action == 'execute':
             command.add_argument('--plan-sha256', type=smoke._sha_arg, required=True)
-    args = cli.parse_args()
+    return mode
+
+
+def _live(args, *, protocol=ticket, execute=execute, **prepare_options):
     os.umask(0o077)
     require(not any(k.startswith(('STRATA_', 'QWEN4_')) for k in os.environ) and
             not any(os.environ.get(k) for k in ('CUDA_VISIBLE_DEVICES', 'PYTHONPATH', 'LD_LIBRARY_PATH',
@@ -162,19 +180,26 @@ def main():
     import gpu_data_root
     gpu_data_root.require_shared_data_root()
     freeze = args.action == 'freeze'
-    with ticket.registration(args.run, h.D, freeze=freeze):
+    with protocol.registration(args.run, h.D, freeze=freeze):
         path = args.run/'plan.json'
         saved = None if freeze else smoke._sealed(path)
         if not freeze:
-            ticket.validate(saved, args.plan_sha256, guard.clock())
+            protocol.validate(saved, args.plan_sha256, guard.clock())
             require(saved['boot'] == h.rt.boot_id(), 'boot changed')
-        plan, profile, reference = ticket.prepare(h, args.run, args.after_197, args.revision, saved=saved)
+        plan, profile, reference = protocol.prepare(
+            h, args.run, args.after, args.revision, saved=saved, **prepare_options)
         if freeze:
             smoke._durable(path, plan)
             print(guard.digest(plan))
         else:
-            ticket.validate(plan, args.plan_sha256, guard.clock())
+            protocol.validate(plan, args.plan_sha256, guard.clock())
             print(json.dumps(execute(h, args.run, plan, profile, reference), sort_keys=True, allow_nan=False))
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    _commands(cli, after='--after-197')
+    _live(cli.parse_args())
 
 
 if __name__ == '__main__':
