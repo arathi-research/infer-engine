@@ -106,7 +106,8 @@ Options parse(int argc, char** argv) {
                       << "       " << program << " --pack PATH --native PATH --ple-gguf PATH --guarded --requests-file PATH --boundary-file PATH --boundary-id HEX\n"
                       << "Inference writes PATH and PATH.head for --boundary-file PATH. Requires context 262144, 4096 expert slots and 13 workers.\n";
 #else
-            std::cout << "Usage: infer-engine --pack PATH [--native PATH --ple-gguf PATH] [--context N] [--max-tokens N] [--workers N] [--expert-slots N] [--raw] [--prompt TEXT | --prompt-file PATH | --requests-file PATH] [--json] [--tokenize] [--prefill-mode verifier|batched] [--guarded [--boundary-file PATH --boundary-id HEX | --study-file PATH --study-id HEX]]\n";
+            std::cout << "Usage: infer-engine --pack PATH [--native PATH --ple-gguf PATH] [--context N] [--max-tokens N] [--workers N] [--expert-slots N|auto] [--raw] [--prompt TEXT | --prompt-file PATH | --requests-file PATH] [--json] [--tokenize] [--prefill-mode verifier|batched] [--guarded [--boundary-file PATH --boundary-id HEX | --study-file PATH --study-id HEX]]\n"
+                      << "Expert slots: 0-10240 (default 4096), or auto for conservative static placement (13 workers; no tokenization, boundary capture or STRATA_ overrides).\n";
 #endif
             return o;
         }
@@ -132,7 +133,13 @@ Options parse(int argc, char** argv) {
             else if (key == "--context") o.config.context = number(value, 1, infer::max_context, key);
             else if (key == "--max-tokens") o.max_tokens = number(value, 1, INT_MAX, key);
             else if (key == "--workers") o.config.workers = number(value, 1, INT_MAX, key);
-            else if (key == "--expert-slots") o.config.expert_slots = number(value, 0, 40 * 256, key);
+            else if (key == "--expert-slots") {
+#ifndef INFER_DIAGNOSTIC
+                if (value == "auto") o.config.auto_expert_slots = true;
+                else
+#endif
+                    o.config.expert_slots = number(value, 0, 40 * 256, key);
+            }
             else if (key == "--prompt") o.prompt = value;
             else if (key == "--prompt-file") o.prompt_file = value;
             else if (key == "--requests-file") o.requests_file = value;
@@ -153,6 +160,12 @@ Options parse(int argc, char** argv) {
     if (o.seen.count("--requests-file") && (o.raw || o.seen.count("--max-tokens"))) fail("requests-file disallows raw and max-tokens");
     if (o.guarded && (!o.seen.count("--requests-file") || o.tokenize)) fail("guarded requires inference with requests-file");
 #ifndef INFER_DIAGNOSTIC
+    if (o.config.auto_expert_slots) {
+        if (o.tokenize) fail("auto expert slots do not support tokenization");
+        if (o.config.workers != 13) fail("auto expert slots require 13 workers");
+        if (o.seen.count("--boundary-file") || o.seen.count("--boundary-id"))
+            fail("auto expert slots do not support boundary capture");
+    }
     if (o.tokenize && o.seen.count("--prefill-mode")) fail("tokenize does not accept --prefill-mode");
     if (o.config.batched_prefill && (o.seen.count("--boundary-file") || o.seen.count("--boundary-id")))
         fail("batched prefill does not support boundary capture");
@@ -288,7 +301,12 @@ int run(int argc, char** argv) {
 #else
     const bool isolated = !o.study_file.empty();
 #endif
-    if (isolated) {
+#ifdef INFER_DIAGNOSTIC
+    const bool check_overrides = isolated;
+#else
+    const bool check_overrides = isolated || o.config.auto_expert_slots;
+#endif
+    if (check_overrides) {
         // Own-only SDK builds inject defaults before main, but never record user-supplied values.
         const auto& injected = strata::prefill::own_only_recorded();
         for (char** entry = environ; *entry; ++entry) {
@@ -297,8 +315,10 @@ int run(int argc, char** argv) {
             const auto eq = variable.find('=');
             if (eq == std::string_view::npos || variable.substr(eq) != "=1" ||
                 std::find(injected.begin(), injected.end(), variable.substr(0, eq)) == injected.end())
-                fail("diagnostics and study disallow STRATA_ environment overrides");
+                fail("diagnostics, study and auto expert slots disallow STRATA_ environment overrides");
         }
+    }
+    if (isolated) {
         if (::setenv("STRATA_VHEAD_BITPLANE", "0", 1) != 0) fail("cannot pin full-logit projection");
     }
 #ifndef INFER_DIAGNOSTIC

@@ -31,6 +31,9 @@ def main():
     rejected("--tokenize", "--context", "0", "--prompt", "x")
     rejected("--tokenize", "--workers", "-1", "--prompt", "x")
     rejected("--tokenize", "--expert-slots", "10241", "--prompt", "x")
+    rejected("--tokenize", "--expert-slots", "auto", "--prompt", "x")
+    for value in ("Auto", "-1", "10241", "auto1", ""):
+        rejected("--tokenize", "--expert-slots", value, "--prompt", "x")
     rejected("--tokenize", "--max-tokens", "1x", "--prompt", "x")
     rejected("--tokenize", "--prompt", "a", "--prompt-file", "missing")
     empty_chat = run("--tokenize", "--prompt", "")
