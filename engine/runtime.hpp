@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.hpp"
+#include "session_driver.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -22,6 +23,7 @@ public:
     Completion generate(std::span<const std::int32_t> prompt, int max_tokens,
                         BoundarySink* trace = nullptr, HeadObserver* numerical = nullptr,
                         StudyFile* study = nullptr);
+    SessionResult generate_session(const SessionRequest& request, std::span<const std::int32_t> ids);
 
 private:
     struct Impl;

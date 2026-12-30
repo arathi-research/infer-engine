@@ -12,6 +12,30 @@ TRIAL_SECONDS = 145
 PROPERTIES = ('Type=exec', 'KillMode=control-group', 'RuntimeMaxSec=145s',
               'TimeoutStopSec=5s', 'MemoryMax=53G', 'MemorySwapMax=0',
               'TasksMax=512', 'LimitCORE=0', 'UMask=0077', 'Restart=no')
+_SESSION_TRACK = 'native-session'
+_SESSION_OPTION = '--session-cache-mib'
+_ARM_NAMES = ('A1', 'B1', 'B2', 'A2')
+
+
+def _has_session_option(argv):
+    attached = _SESSION_OPTION + '='
+    return any(arg == _SESSION_OPTION or arg.startswith(attached) for arg in argv)
+
+
+def _session_requests(run, arm):
+    return run / ('requests-' + arm[0] + '.json')
+
+
+def _bound_session_command(folder, binary, argv):
+    """Recognize only the canonical session invocation, independently of its receipt."""
+    run = folder.parent.parent
+    return (folder.is_absolute() and '..' not in folder.parts and folder.parent.name == 'comparison' and
+            folder.name in _ARM_NAMES and binary == run / 'infer-engine' and len(argv) == 17 and
+            argv[:6:2] == ['--pack', '--native', '--ple-gguf'] and
+            all('\0' not in arg and Path(arg).is_absolute() for arg in argv[1:6:2]) and
+            argv[6:] == ['--context', '262144', '--workers', '13', '--expert-slots', '4096',
+                         '--requests-file', str(_session_requests(run, folder.name)), '--guarded',
+                         _SESSION_OPTION, '512'])
 
 
 def _rows(payload, count):
@@ -60,27 +84,32 @@ def _receive(proc, marker, limit, rows, deadline, observe, now):
 
 def _arm_folder(window, binary, argv, binary_sha, rows, arm):
     plan = window.plan
-    if (plan['track'], plan['issue']) == ('native-parity', 201):
+    session = (plan['track'], plan['issue']) == (_SESSION_TRACK, 205)
+    if session:
+        import native_session_plan as ticket
+    elif (plan['track'], plan['issue']) == ('native-parity', 201):
         import native_parity_plan as ticket
     elif (plan['track'], plan['issue']) == ('native-prefill', 203):
         import native_prefill_plan as ticket
     else:
         raise ValueError('invalid native arm ticket')
+    expected_rows = ticket.NROWS if session else 5
     if (plan['track'] != ticket.TRACK or type(plan['issue']) is not int or plan['issue'] != ticket.ISSUE or
-            arm not in ticket.native_inputs.ORDER or rows != 5 or window.pending_unit is not None):
+            arm not in _ARM_NAMES or rows != expected_rows or window.pending_unit is not None):
         raise ValueError('invalid native parity arm')
 
     run = window.run
     work = run/'comparison'
     folder = work/arm
-    requests = run/'requests.json'
+    template = run/'requests.json'
+    requests = _session_requests(run, arm) if session else template
     spec = plan['diagnostic']['specs'][arm]
     base = plan['argv']
-    if (window.work != work or len(spec['requests']) != rows or
-            base[-3:] != ['--requests-file', str(requests), '--guarded'] or
+    allowed = _bound_session_command(folder, binary, argv) if session else not _has_session_option(argv)
+    if (not allowed or window.work != work or len(spec['requests']) != expected_rows or
+            base[-3:] != ['--requests-file', str(template), '--guarded'] or _has_session_option(base) or
             any(option in base for option in ('--boundary-file', '--boundary-id', '--prefill-mode',
-                                               '--study-file', '--study-id')) or
-            (binary, argv, binary_sha) != ticket.command(run, plan, arm)):
+                                               '--study-file', '--study-id'))):
         raise ValueError('unbound native parity invocation')
 
     for path in (run, work):
@@ -89,8 +118,11 @@ def _arm_folder(window, binary, argv, binary_sha, rows, arm):
                 stat.S_IMODE(st.st_mode) != 0o700 or st.st_uid != os.getuid()):
             raise ValueError('unprotected native parity directory')
     request_stat = requests.lstat()
-    if not stat.S_ISREG(request_stat.st_mode) or request_stat.st_uid != os.getuid() or request_stat.st_nlink != 1:
+    if (not stat.S_ISREG(request_stat.st_mode) or request_stat.st_uid != os.getuid() or request_stat.st_nlink != 1 or
+            (session and stat.S_IMODE(request_stat.st_mode) != 0o400)):
         raise ValueError('invalid native parity requests file')
+    if (binary, argv, binary_sha) != ticket.command(run, plan, arm):
+        raise ValueError('unbound native parity invocation')
 
     # Never reopen or clean up an arm that was started, including a failed arm.
     parent = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -123,8 +155,11 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
          argv.count('--requests-file') == 1, 'invalid native invocation')
     index = argv.index('--requests-file')
     need(index + 1 < len(argv) and Path(argv[index + 1]).is_absolute(), 'invalid requests path')
-    need(arm is not None or window.plan['track'] not in ('native-parity', 'native-prefill'),
+    track = window.plan['track']
+    need(arm is not None or track not in ('native-parity', 'native-prefill', _SESSION_TRACK),
          'native comparison requires an arm')
+    need(_has_session_option(argv) == (track == _SESSION_TRACK), 'native session requires a bound arm')
+    need(arm is not None or rows == 5, 'invalid native worker row count')
     need(arm is not None or not any(option in argv for option in
                                     ('--prefill-mode', '--study-file', '--study-id')),
          'native prefill requires a bound arm')

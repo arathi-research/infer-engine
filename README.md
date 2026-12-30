@@ -37,7 +37,27 @@ The engine is text-only, greedy and single-session, with up to 262,144 tokens of
 
 The regular engine also offers opt-in `--expert-slots auto` for conservative static placement based on available memory and the expert profile, capped at 9350 slots. It requires 13 workers, rejects inherited `STRATA_*` overrides, and cannot be used with tokenization or boundary capture; both prefill modes and guarded studies are supported. It sizes once, not adaptively, and uncached expert misses still execute on the CPU. Memory estimates are conservative, not reservations: unavailable telemetry, insufficient headroom or a failed fenced headroom check stops inference rather than retrying with a smaller cache. Placement telemetry is emitted to stderr as JSON lines prefixed `placement `.
 
-`--requests-file` takes a nonempty JSON array of independent requests, each with just `prompt` and a positive integer `max_tokens`. It returns one JSON line per request. Boundary capture is off by default. See [single-session diagnostics](research/qwen4/README.md#single-session-diagnostics) for guarded capture, the optional builds and host-only tests.
+Without session mode, `--requests-file` takes a nonempty JSON array of independent requests, each with just `prompt` and a positive integer `max_tokens`. It returns one JSON line per request. Boundary capture is off by default. See [single-session diagnostics](research/qwen4/README.md#single-session-diagnostics) for guarded capture, the optional builds and host-only tests.
+
+For private, single-process experiments, opt in with `--session-cache-mib N` (1–4096) and a typed `--requests-file`. This uses fixed 4096 expert slots, 13 workers and verifier prefill, rejects external `STRATA_*` overrides, and cannot be combined with auto placement, batched prefill, tokenization, boundary or study capture. Optional `--guarded` and `--json` are supported. It does not change the separately managed server or provide multi-tenant isolation.
+
+Each typed row has exactly `op`, `owner`, `workspace`, `revision`, `share`, `branch`, `prompt`, `generation`, `cut` and `max_tokens`. Scope identities must match exactly for cache reuse; `share` explicitly permits sharing a prefix cut, not unrelated branches' suffixes. Append also requires the same private branch. `reset` clears the cache and starts a fresh chat prompt. `split` runs a cold prefix and suffix, `save` captures the prefix, `restore` captures and restores it, and `reuse` looks up that exact prefix or runs cold on a miss. Their `cut` is a token count strictly inside the encoded prompt. `append` continues the current session; `replay` is a cold control allowed only immediately after reset. Both use `cut: 0` and encode `prompt` as raw continuation text, without a chat template or special-token parsing. A pending output token is consumed once before that text. Other operations encode a normal chat prompt.
+
+For example, save this array privately as `$REQUESTS` and run the command below with the same model paths as above:
+
+```json
+[
+  {"op":"reset","owner":"local","workspace":"demo","revision":"r1","share":"s1","branch":"b1","prompt":"Explain prime numbers briefly.","generation":1,"cut":0,"max_tokens":8},
+  {"op":"append","owner":"local","workspace":"demo","revision":"r1","share":"s1","branch":"b1","prompt":" Please give an example.","generation":1,"cut":0,"max_tokens":8}
+]
+```
+
+```bash
+"$OUT/infer-engine" --pack "$PACK" --native "$NATIVE_GGUF" --ple-gguf "$PLE_GGUF" \
+  --requests-file "$REQUESTS" --session-cache-mib 512
+```
+
+The file is limited to 8 MiB and 32 rows, with at most 8192 requested output tokens in total. Output adds per-request session counters to the usual JSON lines. Cache images remain in process memory; keep request files and output private. This experiment makes no speed or quality claim.
 
 The regular engine also accepts `--prefill-mode verifier|batched`; verifier remains the default. Batched prefill is experimental, single-session and greedy, without MTP. It cannot be combined with boundary capture or tokenization. For guarded studies, pair `--study-file PATH --study-id HEX` with `--guarded --requests-file PATH`, where HEX is 64 lowercase hexadecimal digits. Study capture cannot be combined with boundary capture or full expert residency, and rejects inherited `STRATA_*` environment variables. Both PATH and PATH.logits must be new files under existing directories without symlinks. They contain private request evidence and prompt-end logits; keep them private and outside Git. The guarded protocol must grant R, G and D; evidence files are closed before D. The diagnostic and reference executables do not accept these options. This experiment makes no quality or performance claim and does not change the separately managed server.
 

@@ -67,6 +67,8 @@ class ArmProofTest(unittest.TestCase):
                '--property=UMask=0077', '--property=Restart=no', '/usr/bin/env', '-i', 'HOME=' + str(self.folder),
                'PATH=/usr/bin:/bin', 'CUDA_VISIBLE_DEVICES=0', 'CUDA_DEVICE_ORDER=PCI_BUS_ID',
                str(self.binary), *self.argv]
+        self.initial_folder = self.folder
+        self.command_prefix = cmd[:-len(self.argv) - 1]
         self.records = {
             'request.json': [dict(command=cmd, before=memory(100_000, gpu=3200, available=55),
                                   binary_sha256=BINARY_SHA)],
@@ -99,6 +101,66 @@ class ArmProofTest(unittest.TestCase):
         self.assertEqual(self.check(self.records), dict(invocation=INVOCATION, unit=UNIT, first=100.0, last=119.7,
                                                         samples=17, min_gpu_mib=1700,
                                                         min_available_bytes=10 * GIB, bytes=234))
+
+    def invocation(self, folder, binary, argv, rows):
+        prefix = self.command_prefix.copy()
+        for kind in ('--working-directory=', 'HOME='):
+            prefix[prefix.index(kind + str(self.initial_folder))] = kind + str(folder)
+        records = self.changed('request.json', (0, 'command'), [*prefix, str(binary), *argv])
+        records['receipt.json'][0]['rows'] = rows
+        self.folder, self.binary, self.argv = folder, binary, argv
+        return records
+
+    def session(self, arm='A1', rows=13):
+        run = self.folder.parent.parent
+        folder = run / 'comparison' / arm
+        folder.mkdir(exist_ok=True)
+        argv = ['--pack', str(run/'model'), '--native', str(run/'weights'), '--ple-gguf', str(run/'ple'),
+                '--context', '262144', '--workers', '13', '--expert-slots', '4096',
+                '--requests-file', str(run/f'requests-{arm[0]}.json'), '--guarded', '--session-cache-mib', '512']
+        return self.invocation(folder, run/'infer-engine', argv, rows)
+
+    def test_session_requires_the_full_sequence_and_exports_the_timing_bound(self):
+        for arm in ('A1', 'B1', 'B2', 'A2'):
+            with self.subTest(arm=arm):
+                records = self.session(arm)
+                self.assertEqual(self.check(records)['load_and_generate_s'],
+                                 records['receipt.json'][0]['load_and_generate_s'])
+
+    def test_session_rejects_wrong_row_counts_and_size(self):
+        records = self.session()
+        for rows, size in ((5, 234), (12, 234), (14, 234), (13, 38)):
+            records['receipt.json'][0].update(rows=rows, bytes=size)
+            with self.subTest(rows=rows, size=size), self.assertRaisesRegex(ValueError, 'worker receipt'):
+                self.check(records)
+
+    def test_rejects_invalid_session_even_when_record_and_expected_command_match(self):
+        self.session()
+        argv, binary = self.argv, self.binary
+        run = binary.parent
+        for candidate, path in (
+                (argv, run/'infer-reference'),
+                ([*argv[:-4], str(run/'requests-B.json'), *argv[-3:]], binary),
+                ([*argv[:-4], str(self.folder/'requests-A.json'), *argv[-3:]], binary),
+                ([*argv[:-4], str(run/'requests.json'), *argv[-3:]], binary),
+                ([*argv[:-2], '--session-cache-mib=512'], binary),
+                ([*argv[:-1], '1024'], binary),
+                ([*argv, '--prefill-mode', 'batched'], binary),
+                ([*argv, '--boundary-file', str(self.folder/'boundary.jsonl')], binary),
+                ([*argv[:9], '14', *argv[10:]], binary)):
+            with self.subTest(argv=candidate, binary=path):
+                with self.assertRaisesRegex(ValueError, 'native session invocation'):
+                    self.check(self.invocation(self.folder, path, candidate, 13))
+
+    def test_legacy_prefill_keeps_five_rows_and_no_timing_field(self):
+        run = self.folder.parent.parent
+        argv = [*self.argv[:-4], '--prefill-mode', 'verifier',
+                '--study-file', str(self.folder/'study.jsonl'), '--study-id', '59'*32]
+        records = self.invocation(self.folder, run/'infer-engine', argv, 5)
+        self.assertNotIn('load_and_generate_s', self.check(records))
+        records['receipt.json'][0]['rows'] = 13
+        with self.assertRaisesRegex(ValueError, 'worker receipt'):
+            self.check(records)
 
     def test_instant_start_and_nonfatal_paging(self):
         del self.records['safety.jsonl'][0]
@@ -167,6 +229,7 @@ class ArmProofTest(unittest.TestCase):
         for name, path, value, reason in (
                 ('receipt.json', (0, 'rc'), False, 'worker receipt'),
                 ('receipt.json', (0, 'rows'), 4, 'worker receipt'),
+                ('receipt.json', (0, 'rows'), 13, 'worker receipt'),
                 ('receipt.json', (0, 'bytes'), (4 << 20) + 1, 'worker receipt'),
                 ('receipt.json', (0, 'elapsed_s'), 10.0, 'launch or exit timing'),
                 ('receipt.json', (0, 'load_and_generate_s'), 0.1, 'worker receipt'),

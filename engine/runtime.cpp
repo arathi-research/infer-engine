@@ -7,6 +7,7 @@
 #include "model.hpp"
 #include "placement.hpp"
 #include "prefill.hpp"
+#include "session_cache.hpp"
 #include "study.hpp"
 
 #include <strata/core/native_head.hpp>
@@ -27,6 +28,11 @@ const Config& validate_config(const Config& config) {
         throw std::runtime_error("invalid runtime configuration");
     if (config.auto_expert_slots && config.workers != static_placement_workers)
         throw std::runtime_error("automatic expert placement requires 13 CPU workers");
+    if (config.session_cache_bytes &&
+        (config.session_cache_bytes > std::uint64_t{4096} * 1024 * 1024 ||
+         config.workers != 13 || config.expert_slots != 4096 ||
+         config.auto_expert_slots || config.batched_prefill))
+        throw std::runtime_error("unsupported native session configuration");
     if (!core::Verifier::nan_guard_on())
         throw std::runtime_error("verifier nonfinite guard is disabled");
     return config;
@@ -60,11 +66,20 @@ std::optional<PlacementPlan> configure_placement(Config& config, Model& model) {
 }  // namespace
 
 struct Runtime::Impl {
+    struct SessionMode {
+        SessionDriver driver;
+        SessionCache cache;
+
+        SessionMode(const Config& config, Model& model)
+            : driver(config), cache(model, config.session_cache_bytes) {}
+    };
+
     Config config;
     Model model;
     const std::optional<PlacementPlan> placement;
     Experts experts;
     core::Verifier verifier;
+    std::optional<SessionMode> session;
     std::uint64_t generation = 0;
     bool failed = false;
 
@@ -80,6 +95,50 @@ struct Runtime::Impl {
             throw std::runtime_error("verifier vocabulary does not match model contract");
         experts.bind(verifier);
         check_placement(PlacementPhase::after_verifier);
+        if (config.session_cache_bytes) {
+            if (!has_full_head() || !verifier.last_stage() || verifier.ar_live())
+                throw std::runtime_error("unsupported native session verifier or head");
+            session.emplace(config, model);
+        }
+    }
+
+    bool has_full_head() const {
+        const auto* head = model.head();
+        return head && head->loaded() && !head->on_host() && !head->is_split() && !head->bitplane() &&
+               head->type() == 14 && head->row_bytes() == 1680 &&
+               head->weight_bytes() == std::uint64_t(vocabulary_size) * 1680 &&
+               head->device() >= 0 && head->device() == verifier.device();
+    }
+
+    void wait() {
+        std::string err;
+        if (!verifier.wait_commit(err))
+            throw std::runtime_error("verifier wait: " + err);
+    }
+
+    void reset() { model.reset(); }
+
+    template<class BeforeCommit>
+    std::size_t run(std::span<const std::int32_t> tokens, std::int64_t pos,
+                    std::span<std::int32_t> out, const BeforeCommit& before_commit) {
+        std::string err;
+        const auto width = static_cast<int>(tokens.size());
+        if (!verifier.run(width, tokens.data(), pos, &Experts::dispatch, &experts, out.data(), err))
+            throw std::runtime_error("verifier run: " + err);
+        experts.check();
+        if (verifier.nonfinite_row() >= 0)
+            throw std::runtime_error("nonfinite verifier logits");
+        for (auto id : out)
+            if (!generation_detail::valid_token(id))
+                throw std::runtime_error("missing or out-of-vocabulary verifier pick");
+        before_commit();
+        if (!verifier.commit(width, err))
+            throw std::runtime_error("verifier commit: " + err);
+        return tokens.size();
+    }
+
+    std::size_t run(std::span<const std::int32_t> tokens, std::int64_t pos, std::span<std::int32_t> out) {
+        return run(tokens, pos, out, [] {});
     }
 
     void check_placement(PlacementPhase phase) const {
@@ -98,17 +157,16 @@ Runtime::~Runtime() = default;
 
 Completion Runtime::generate(std::span<const std::int32_t> prompt, int max_tokens,
                              BoundarySink* trace, HeadObserver* numerical, StudyFile* study) {
+    if (impl_->session)
+        throw std::runtime_error("ordinary generation is disabled in native session mode");
+
     struct NativeSession {
         Impl& p;
         BoundarySink* trace;
         HeadObserver* numerical;
         StudyFile* study;
 
-        void wait() {
-            std::string err;
-            if (!p.verifier.wait_commit(err))
-                throw std::runtime_error("verifier wait: " + err);
-        }
+        void wait() { p.wait(); }
 
         void begin(int max_tokens, std::span<const std::int32_t> prompt) {
             if (p.placement && (trace || numerical))
@@ -116,18 +174,11 @@ Completion Runtime::generate(std::span<const std::int32_t> prompt, int max_token
             if (numerical && !trace) throw std::runtime_error("head capture requires boundary capture");
             if ((p.config.batched_prefill || study) && (trace || numerical))
                 throw std::runtime_error("batched prefill and study do not support legacy observers");
-            if (study) {
-                const auto* head = p.model.head();
-                if (!head || !head->loaded() || head->on_host() || head->is_split() || head->bitplane() ||
-                    head->type() != 14 || head->row_bytes() != 1680 ||
-                    head->weight_bytes() != std::uint64_t(vocabulary_size) * 1680 || head->device() < 0 ||
-                    head->device() != p.verifier.device())
-                    throw std::runtime_error("unsupported study head");
-            }
+            if (study && !p.has_full_head()) throw std::runtime_error("unsupported study head");
             // Zero-doorbell graphs bypass the callbacks that supply route evidence.
             if ((trace || study) && (p.config.expert_slots == 40 * 256 || p.verifier.ar_live()))
                 throw std::runtime_error("route capture does not support full expert residency");
-            p.model.reset();
+            p.reset();
             ++p.generation;
             if (trace) trace->begin(p.generation, p.config.context, max_tokens, prompt.size());
             if (study) study->begin(p.generation, prompt,
@@ -145,22 +196,11 @@ Completion Runtime::generate(std::span<const std::int32_t> prompt, int max_token
         }
 
         std::size_t run(std::span<const std::int32_t> tokens, std::int64_t pos, std::span<std::int32_t> out) {
-            std::string err;
-            const auto width = static_cast<int>(tokens.size());
             if (trace || study) p.experts.start_routes();
-            if (!p.verifier.run(width, tokens.data(), pos, &Experts::dispatch, &p.experts, out.data(), err))
-                throw std::runtime_error("verifier run: " + err);
-            p.experts.check();
-            if (p.verifier.nonfinite_row() >= 0)
-                throw std::runtime_error("nonfinite verifier logits");
-            for (auto id : out)
-                if (!generation_detail::valid_token(id))
-                    throw std::runtime_error("missing or out-of-vocabulary verifier pick");
-            if (numerical) numerical->capture(p.model.head(), p.verifier, p.generation, pos, out);
-            if (study) study->step(p.verifier, pos, tokens, out, p.experts.finish_routes());
-            if (!p.verifier.commit(width, err))
-                throw std::runtime_error("verifier commit: " + err);
-            return tokens.size();
+            return p.run(tokens, pos, out, [&] {
+                if (numerical) numerical->capture(p.model.head(), p.verifier, p.generation, pos, out);
+                if (study) study->step(p.verifier, pos, tokens, out, p.experts.finish_routes());
+            });
         }
 
         void window(std::int64_t pos, std::span<const std::int32_t> tokens, std::span<const std::int32_t> picks) {
@@ -176,6 +216,18 @@ Completion Runtime::generate(std::span<const std::int32_t> prompt, int max_token
 
     return generation_detail::run_session(prompt, max_tokens, impl_->config.context, impl_->failed, session,
                                           impl_->config.batched_prefill);
+}
+
+SessionResult Runtime::generate_session(const SessionRequest& request, std::span<const std::int32_t> ids) {
+    auto& p = *impl_;
+    if (!p.session) throw std::runtime_error("native session mode is disabled");
+    if (p.failed) throw std::runtime_error("runtime cannot be reused after inference failure");
+    try {
+        return p.session->driver.run(request, ids, p, p.session->cache);
+    } catch (...) {
+        p.failed = true;
+        throw;
+    }
 }
 
 }  // namespace infer
