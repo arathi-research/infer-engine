@@ -89,7 +89,7 @@ def _control(row, ordinal, rows, marker):
         raise ValueError('incorrect session pending-token control')
 
 
-def _read(arm, bundle, diagnostic, reference):
+def _read_rows(arm, bundle, diagnostic, reference, *, continuations, captures, hits, control):
     rows = _rows(bundle)
     requests = diagnostic['requests'][arm[0]]
     specs = diagnostic['specs'][arm]['requests']
@@ -98,20 +98,20 @@ def _read(arm, bundle, diagnostic, reference):
     report = []
     for ordinal, (row, request, spec) in enumerate(zip(rows, requests, specs, strict=True)):
         boundary._object(row, _OUTPUT_FIELDS + ('session',))
-        start = committed + (pending is not None) if ordinal in _CONTINUATIONS else 0
+        start = committed + (pending is not None) if ordinal in continuations else 0
         committed, pending = _completion(row, spec, start, reference)
         meta = row['session']
         _metadata(meta, request, committed, pending)
-        _control(row, ordinal, rows, diagnostic['marker'])
+        control(row, ordinal, rows, diagnostic['marker'])
 
         if request['op'] == 'reset':
             image = retained = 0
-        capture = arm[0] == 'B' and ordinal in _CAPTURE
+        capture = arm[0] == 'B' and ordinal in captures
         if capture:
             image, retained = meta['captured_bytes'], meta['cache_bytes']
             if not 0 < image < retained:
                 raise ValueError('invalid retained session image charge')
-        hit = arm[0] == 'B' and ordinal in _HITS
+        hit = arm[0] == 'B' and ordinal in hits
         # A restore uploads exactly the captured CUDA payload, then reads all
         # of it back. Host-only state and metadata are retained, not transferred.
         if (meta['reused'] != (request['cut'] if hit else 0) or
@@ -125,6 +125,11 @@ def _read(arm, bundle, diagnostic, reference):
     if elapsed > _TRIAL_NS:
         raise ValueError('session elapsed durations exceed worker bound')
     return rows, dict(rows=report, elapsed_ns=elapsed)
+
+
+def _read(arm, bundle, diagnostic, reference):
+    return _read_rows(arm, bundle, diagnostic, reference, continuations=_CONTINUATIONS,
+                      captures=_CAPTURE, hits=_HITS, control=_control)
 
 
 def _difference(left, right, control, ordinal, evidence):
@@ -145,23 +150,27 @@ def _difference(left, right, control, ordinal, evidence):
     return None
 
 
-def _compare(evidence):
+def _compare_rows(evidence, nrows, repeated):
     earlier = []
     for arm in evidence:
-        for ordinal in range(sessions.NROWS):
+        for ordinal in range(nrows):
             for left in earlier:
                 change = _difference(left, arm, ordinal, ordinal, evidence)
                 if change is not None:
                     return change
-            # Compare the repeated arithmetic and the unforced repair's cold
-            # and warm forms without equating their different cache metadata.
-            if ordinal in _ARITHMETIC[1:] or ordinal == _REPAIR[1]:
-                control = _ARITHMETIC[0] if ordinal in _ARITHMETIC else _REPAIR[0]
-                change = _difference(arm, arm, control, ordinal, evidence)
-                if change is not None:
-                    return change
+            for target, control in repeated:
+                if ordinal == target:
+                    change = _difference(arm, arm, control, ordinal, evidence)
+                    if change is not None:
+                        return change
         earlier.append(arm)
     return None
+
+
+def _compare(evidence):
+    # Repeated arithmetic and cold/warm repairs have different cache metadata.
+    repeated = tuple((ordinal, _ARITHMETIC[0]) for ordinal in _ARITHMETIC[1:])
+    return _compare_rows(evidence, sessions.NROWS, repeated + ((_REPAIR[1], _REPAIR[0]),))
 
 
 def validate_grade(verdict):

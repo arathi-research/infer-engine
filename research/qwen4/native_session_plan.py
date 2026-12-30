@@ -36,12 +36,12 @@ _REQUEST_FILES = {'A': 'requests-A.json', 'B': 'requests-B.json'}
 
 
 @contextmanager
-def registration(run, root, *, freeze):
-    guard.private(run, root, ISSUE)
+def _registration(run, root, *, issue, freeze):
+    guard.private(run, root, issue)
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        require(list(root.glob(f'public-{ISSUE}-????????')) == [run], 'conflicting session registration')
+        require(list(root.glob(f'public-{issue}-????????')) == [run], 'conflicting session registration')
         expected = {'infer-engine'}
         if not freeze:
             expected.update(('plan.json', *_REQUEST_FILES.values()))
@@ -51,23 +51,34 @@ def registration(run, root, *, freeze):
         os.close(fd)
 
 
-class Ledger(guard.Ledger):
-    total, caps = CAP, {TRACK: CAP}
+def registration(run, root, *, freeze):
+    return _registration(run, root, issue=ISSUE, freeze=freeze)
 
-    def __init__(self, run, attempt, plan):
+
+class _Ledger(guard.Ledger):
+    def __init__(self, run, attempt, plan, *, issue, track, validate):
         require(str(run) == plan['run'] and
                 (attempt['issue'], attempt['track'], attempt['boot'], attempt['seconds']) ==
-                (ISSUE, TRACK, plan['boot'], CAP), 'wrong session attempt')
+                (issue, track, plan['boot'], self.total), 'wrong session attempt')
         validate(plan, attempt['plan'], attempt['at'])
-        super().__init__(run/(TRACK+'.jsonl'), plan['boot'], [guard.initial(plan['boot'], plan['at'])])
+        super().__init__(run/(track+'.jsonl'), plan['boot'], [guard.initial(plan['boot'], plan['at'])])
         self.attempt = attempt
         self.prev = guard.digest(attempt)
+        self._reservation = issue, track, attempt['plan']
 
     def reserve(self, issue, track, plan):
         at = self.attempt['at']
-        require((issue, track, plan) == (ISSUE, TRACK, self.attempt['plan']) and
-                at <= guard.clock() < at + CAP - guard.RESERVE - MINIMUM, 'wrong or late session reservation')
-        return self._append('reserve', at, issue=issue, track=track, plan=plan, seconds=CAP)
+        require((issue, track, plan) == self._reservation and
+                at <= guard.clock() < at + self.total - guard.RESERVE - MINIMUM,
+                'wrong or late session reservation')
+        return self._append('reserve', at, issue=issue, track=track, plan=plan, seconds=self.total)
+
+
+class Ledger(_Ledger):
+    total, caps = CAP, {TRACK: CAP}
+
+    def __init__(self, run, attempt, plan):
+        super().__init__(run, attempt, plan, issue=ISSUE, track=TRACK, validate=validate)
 
 
 def _check_counts(diagnostic):
@@ -79,17 +90,22 @@ def _check_counts(diagnostic):
                 for spec in specs.values()), 'wrong session request or specification count')
 
 
-def validate(plan, digest, now):
+def _validate(plan, digest, now, *, issue, track, parent):
+    cap = guard.limit(track)
     require(guard.digest(plan) == digest and (plan['schema'], plan['issue'], plan['track'], plan['parent'],
             plan['seconds'], plan['recovery'], plan['minimum_s'], plan['arm_s']) ==
-            (1, ISSUE, TRACK, PARENT, CAP, guard.RESERVE, MINIMUM, ARM_SECONDS),
+            (1, issue, track, parent, cap, guard.RESERVE, MINIMUM, ARM_SECONDS),
             'unapproved session plan or budget')
     at = plan['at']
-    require(guard._time(at) and guard._time(now) and at <= now <= at + guard.LIFETIME - CAP,
+    require(guard._time(at) and guard._time(now) and at <= now <= at + guard.LIFETIME - cap,
             'expired plan or clock rollback')
     require(plan['bindings'] == _arm_bindings(plan) and plan['argv'] == smoke.worker_args(Path(plan['run']), plan['cfg']),
             'changed session bindings or command template')
     _check_counts(plan['diagnostic'])
+
+
+def validate(plan, digest, now):
+    _validate(plan, digest, now, issue=ISSUE, track=TRACK, parent=PARENT)
 
 
 def _arm_bindings(plan):
@@ -115,15 +131,21 @@ def command(run, plan, arm):
                                 '--session-cache-mib', str(CACHE_MIB)], plan['binary_sha256'])
 
 
-def _predecessor(h, parent):
-    guard.private(parent, h.D, 203)
+def _bound_predecessor(h, parent, *, issue, track, plan_sha, proof_sha, receipts):
+    guard.private(parent, h.D, issue)
     previous = smoke._sealed(parent/'plan.json')
-    require(guard.digest(previous) == PARENT and previous['run'] == str(parent) and
-            previous['issue'] == 203 and previous['track'] == guard.NATIVE_PREFILL, 'wrong prefill parent')
-    for name, sha in RECEIPTS.items():
+    require(guard.digest(previous) == plan_sha and previous['run'] == str(parent) and
+            previous['issue'] == issue and previous['track'] == track, 'wrong native parent')
+    for name, sha in receipts.items():
         guard.owned(parent/name)
-        require(h.guard.sha(parent/name) == sha, 'changed prefill receipt')
-    require(guard.digest(smoke._sealed(parent/'handback.json')) == HANDOFF, 'changed prefill handback')
+        require(h.guard.sha(parent/name) == sha, 'changed native predecessor receipt')
+    require(guard.digest(smoke._sealed(parent/'handback.json')) == proof_sha, 'changed native predecessor handback')
+    return previous
+
+
+def _predecessor(h, parent):
+    previous = _bound_predecessor(h, parent, issue=203, track=guard.NATIVE_PREFILL, plan_sha=PARENT,
+                                  proof_sha=HANDOFF, receipts=RECEIPTS)
     result = native_prefill_result.replay(parent, RECEIPTS['diagnostic.json'])
     require(result['plan_sha256'] == PARENT and result['proof_sha256'] == HANDOFF and
             result['outcome'] == 'mismatch' and type(result['arms']) is int and result['arms'] == 2 and
@@ -136,16 +158,17 @@ def _predecessor(h, parent):
     return previous, smoke._sealed(parent/'recovery/verified.json')
 
 
-def prepare(h, run, parent, revision, *, saved=None, binary_sha):
+def _prepare(h, run, parent, revision, *, saved, binary_sha, issue, track, parent_sha,
+             predecessor, inputs, reference, program):
     from deep256_retry_manifest import RELEASE, RELEASE_SHA
     from deep256_campaign_window import operator
     import run_deep256_campaign as campaign
 
     require(type(binary_sha) is str and re.fullmatch('[0-9a-f]{64}', binary_sha) is not None and
-            campaign.revision(ISSUE, TRACK) == revision, 'wrong session binary or controller revision')
+            campaign.revision(issue, track) == revision, 'wrong session binary or controller revision')
     require(shutil.disk_usage(run).free >= 16 << 30 and h.guard.sha(RELEASE) == RELEASE_SHA and
             h.native.qwen4_strata_selected_arm(h.MODEL) == smoke.STOCK_ARM, 'disk reserve or stock drift')
-    previous, returned = _predecessor(h, parent)
+    previous, returned = predecessor(h, parent)
     boot = h.rt.boot_id()
     cfg = h.control()
     require(previous['boot'] == boot == returned['owner']['boot'] and previous['cfg'] == cfg and
@@ -156,9 +179,9 @@ def prepare(h, run, parent, revision, *, saved=None, binary_sha):
     guard.owned(binary, mode=0o500)
     require(os.access(binary, os.X_OK), 'session executable is not executable')
     external = {Path(path): value for path, value in previous['inputs'].items() if Path(path).parent != parent}
-    require(smoke._bindings(h, external) == {str(p): v for p, v in external.items()}, 'input drift since prefill')
+    require(smoke._bindings(h, external) == {str(p): v for p, v in external.items()}, 'input drift since predecessor')
     ref = reference(dict(argv=argv))
-    diagnostic = native_session_inputs.make_plan(previous['diagnostic'], ref)
+    diagnostic = inputs.make_plan(previous['diagnostic'], ref)
     _check_counts(diagnostic)
     paths = {run/name: diagnostic['requests'][variant] for variant, name in _REQUEST_FILES.items()}
     if saved is not None:
@@ -170,20 +193,26 @@ def prepare(h, run, parent, revision, *, saved=None, binary_sha):
     bindings = smoke._bindings(h, {binary, *paths})
     require(bindings[str(binary)]['sha'] == binary_sha, 'unapproved session executable')
     bindings.update((str(p), v) for p, v in external.items())
-    native_session_inputs.preflight(diagnostic, ref, binary, binary_sha, Path(argv[1]))
+    inputs.preflight(diagnostic, ref, binary, binary_sha, Path(argv[1]))
     operator()
     with h.guard.locks(shared_switch=False):
         guard.Lane(h.coord, run, h.MODEL).check(idle=True)
         row, owner = h.admit()
         h.attest(row, cfg, smoke.STOCK_SHA, profile=Profile.SOLO)
         router = h._router_owner()
-        require(owner == returned['owner'] and router == returned['router'], 'not the verified prefill handback')
-    plan = dict(schema=1, issue=ISSUE, track=TRACK, run=str(run), revision=revision, parent=PARENT,
+        require(owner == returned['owner'] and router == returned['router'], 'not the verified predecessor handback')
+    plan = dict(schema=1, issue=issue, track=track, run=str(run), revision=revision, parent=parent_sha,
                 at=guard.clock() if saved is None else saved['at'], boot=boot, scope=scope,
                 cfg=cfg, predecessor=owner, router=router, binary=smoke.STOCK_SHA, profile=Profile.SOLO.name,
-                seconds=CAP, recovery=guard.RESERVE, minimum_s=MINIMUM, arm_s=ARM_SECONDS,
+                seconds=guard.limit(track), recovery=guard.RESERVE, minimum_s=MINIMUM, arm_s=ARM_SECONDS,
                 argv=argv, inputs=bindings, diagnostic=diagnostic, binary_sha256=binary_sha,
-                program=h.guard.sha(Path(__file__)))
+                program=h.guard.sha(program))
     plan['bindings'] = _arm_bindings(plan)
     smoke._unchanged(plan)
     return plan, None, ref
+
+
+def prepare(h, run, parent, revision, *, saved=None, binary_sha):
+    return _prepare(h, run, parent, revision, saved=saved, binary_sha=binary_sha,
+                    issue=ISSUE, track=TRACK, parent_sha=PARENT, predecessor=_predecessor,
+                    inputs=native_session_inputs, reference=reference, program=Path(__file__))

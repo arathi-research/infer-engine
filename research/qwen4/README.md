@@ -137,6 +137,26 @@ python3 -B research/qwen4/deep256_ncu.py  # pinned binaries and sections only
 
 These checks don't reserve the GPU. `test_qwen4_efforts.py --live` is a separate **live** OMP tool-call test, not part of offline discovery.
 
+### Distinct native project repairs · public 213
+
+[The comparison](run_native_repairs.py) uses six different repairs per project,
+with an arithmetic reset between projects. The first request pays to save the
+shared file prefix. Each of the next five starts a new private branch. The
+cold control uses the same prefix boundary but never saves an image. The
+[decision](native_repair_result.py) charges all 13 replies plus one primary
+and holdout check per distinct answer, including failures.
+
+To verify a completed run on its original host, use the published decision
+file hash and the original private run directory. This does not start a
+worker, reserve the GPU or run the grader again.
+
+```bash
+python3 -B research/qwen4/run_native_repairs.py replay \
+  --run "$RUN213" --decision-sha256 "$DECISION_SHA256"
+```
+
+### Historical offline fixtures
+
 Historical artifact locations are supplied explicitly, without defaults. Set only
 the variables needed by the driver you are running:
 

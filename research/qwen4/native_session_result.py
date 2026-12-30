@@ -19,8 +19,7 @@ def arm_proof(run, plan, arm, earlier, seals):
     return parity.arm_proof(run, plan, arm, earlier, seals, protocol=ticket, capture=capture)
 
 
-def observe(plan, records, bundles, reference):
-    observed = oracle.check(plan['diagnostic'], bundles, reference, grade=False)
+def _check_intervals(observed, records):
     for record in records:
         elapsed = observed['metrics']['arms'][record['arm']]['elapsed_ns']
         interval = record['proof']['load_and_generate_s']
@@ -28,10 +27,15 @@ def observe(plan, records, bundles, reference):
         if not (type(elapsed) is int and elapsed > 0 and type(interval) in (int, float)
                 and isfinite(interval) and elapsed <= interval * 1_000_000_000):
             raise ValueError('session timers exceed the authenticated worker interval')
+
+
+def observe(plan, records, bundles, reference):
+    observed = oracle.check(plan['diagnostic'], bundles, reference, grade=False)
+    _check_intervals(observed, records)
     return observed
 
 
-def _check(run, plan, captured, reference):
+def _check_with(run, plan, captured, reference, arm_proof, observe):
     records = captured['records']
     arms = tuple(record['arm'] for record in records)
     require(arms and arms == native_inputs.ORDER[:len(arms)], 'missing or reordered session arms')
@@ -52,6 +56,10 @@ def _check(run, plan, captured, reference):
     observed = observe(plan, records, bundles, reference)
     require(guard.digest(observed['difference']) == guard.digest(difference), 'unreproduced session difference')
     return bundles, observed
+
+
+def _check(run, plan, captured, reference):
+    return _check_with(run, plan, captured, reference, arm_proof, observe)
 
 
 def _gradable(captured, proof):
@@ -128,10 +136,9 @@ def public(decision):
     return dict(decision, coding={key: value for key, value in coding.items() if key != 'elapsed_ns'})
 
 
-def replay(run, decision_sha):
-    """Re-authenticate recorded arms and stock handback, without a new grant or grade."""
+def _replay_envelope(run, decision_sha, protocol):
     root = Path(os.environ['INFER_DATA_DIR'])/'qwen4-trial/optimization'
-    guard.private(run, root, ticket.ISSUE)
+    guard.private(run, root, protocol.ISSUE)
     files = parity.handoff._Evidence(run)
     raw = files.read('diagnostic.json')
     require(files.files['diagnostic.json'] == decision_sha, 'unrecognized session decision seal')
@@ -140,9 +147,15 @@ def replay(run, decision_sha):
     require(saved['plan_sha256'] == guard.digest(plan), 'changed session plan')
     captured = files.sealed('comparison/panel.json')
     attempt = files.sealed('attempt.json')
-    proof = parity.handback(run, plan, captured, attempt, protocol=ticket)
+    proof = parity.handback(run, plan, captured, attempt, protocol=protocol)
     require(saved['proof_sha256'] == guard.digest(proof) == guard.digest(files.sealed('handback.json')),
             'changed session handback')
+    return files, saved, plan, captured, proof
+
+
+def replay(run, decision_sha):
+    """Re-authenticate recorded arms and stock handback, without a new grant or grade."""
+    _, saved, plan, captured, proof = _replay_envelope(run, decision_sha, ticket)
     _, observed = _check(run, plan, captured, ticket.reference(plan))
     computed = _decision(plan, captured, proof, observed, saved['coding'])
     require(guard.digest(computed) == guard.digest(saved), 'session decision replay mismatch')
