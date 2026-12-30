@@ -132,6 +132,22 @@ def main():
                       ("--study-file", root / "study", "--study-id", binding)):
             rejected(*guarded, *cache, *flags)
         rejected("--tokenize", "--requests-file", batch, *cache, mentions=b"--session-cache-mib")
+        for value in ("off", "Host", "DEVICE", "auto", "device ", ""):
+            rejected(*guarded, *cache, "--session-gdn", value, mentions=b"invalid --session-gdn")
+        rejected(*guarded, *cache, "--session-gdn", mentions=b"missing value")
+        rejected(*guarded, *cache, "--session-gdn", "host", "--session-gdn", "device",
+                 mentions=b"duplicate option")
+        for mode in ("host", "device"):
+            gdn = ("--session-gdn", mode)
+            # Ordinary guarded requests must not silently ignore the selector.
+            rejected(*guarded, *gdn, mentions=b"--session-gdn requires")
+            rejected(*guarded, "--session-cache-mib", "511", *gdn, mentions=b"--session-gdn requires")
+            rejected(*guarded, *cache, *gdn, "--context", "262143", mentions=b"--session-gdn requires")
+            rejected("--tokenize", "--requests-file", batch, *cache, *gdn)
+            for flags in (("--prefill-mode", "batched"), ("--expert-slots", "auto"),
+                          ("--expert-slots", "4095"), ("--workers", "12"), capture,
+                          ("--study-file", root / "study", "--study-id", binding)):
+                rejected(*guarded, *cache, *gdn, *flags, mentions=b"--session-cache-mib requires")
         assert not trace.exists()
 
         prompt = "hello world"
@@ -189,6 +205,15 @@ def main():
                          "--context", str(chat_len + 2 * (raw_len + 1) + 1), input=deny)
             assert result.returncode == 1 and result.stdout == b"R", (result.stdout, result.stderr)
             assert b"guard grant" in result.stderr, result.stderr
+
+        write_rows(dict(split, op="save"), dict(split, op="reuse"), reset)
+        for mode in ("host", "device"):
+            gdn = ("--session-gdn", mode)
+            rejected(*guarded[:-1], *cache, *gdn, mentions=b"--session-gdn requires")
+            for deny in (b"", b"X"):
+                result = run(*guarded, *cache, *gdn, input=deny)
+                assert result.returncode == 1 and result.stdout == b"R", (result.stdout, result.stderr)
+                assert b"guard grant" in result.stderr, result.stderr
 
 
 if __name__ == "__main__":

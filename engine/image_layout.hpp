@@ -9,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <utility>
 
 namespace infer::image_detail {
 
@@ -35,6 +36,7 @@ struct Stamp {
 };
 
 enum class Part { gdn, ple, ple_previous, ple_token, key, key_scale, value, pooled, dead, tail, block_pos };
+enum class Placement { host, device_gdn };
 struct Range {
     Part part;
     std::size_t layer, target, packed, bytes;
@@ -57,7 +59,7 @@ inline bool product(std::size_t& bytes, std::initializer_list<std::size_t> facto
 
 class Layout {
 public:
-    static std::optional<Layout> make(const Stamp&, std::size_t cap);
+    static std::optional<Layout> make(const Stamp&, std::size_t cap, Placement = Placement::host);
     std::size_t bytes() const noexcept { return bytes_; }
 
     // Only defined sequence bytes, in logical order. K8V4 pools are
@@ -100,10 +102,11 @@ private:
     std::size_t full_rows_ = 0, partial_cells_ = 0, gdn_ = 0, pooled_ = 0, tail_ = 0, block_pos_ = 0, bytes_ = 0;
 };
 
-inline std::optional<Layout> Layout::make(const Stamp& stamp, std::size_t cap) {
+inline std::optional<Layout> Layout::make(const Stamp& stamp, std::size_t cap, Placement placement) {
     const auto& s = stamp.shape;
     const auto& c = s.carve;
     if (stamp.generation == 0 || stamp.next <= 0 || static_cast<std::uint64_t>(stamp.next) > s.cells ||
+        (placement != Placement::host && placement != Placement::device_gdn) ||
         s.format != Format::k8v4 || c.hi <= c.lo || c.qsa_first > c.lo || c.gdn_first != c.lo - c.qsa_first ||
         c.qsa_count == 0 || c.qsa_count >= c.hi - c.lo || c.gdn_count != c.hi - c.lo - c.qsa_count ||
         !s.page_cells || !s.kv_heads || !s.gdn_row_bytes || !s.ple_bytes || s.index_block < 2 || !s.index_row_bytes)
@@ -115,11 +118,13 @@ inline std::optional<Layout> Layout::make(const Stamp& stamp, std::size_t cap) {
     layout.partial_cells_ = next % s.page_cells;
     const auto complete = next / s.index_block;
     layout.block_pos_ = complete ? sizeof(std::int32_t) : 0;  // not written before the first finished block
+    std::size_t gdn;
     if (!product(layout.full_rows_, {next - layout.partial_cells_, s.kv_heads}) ||
-        !product(layout.gdn_, {c.gdn_count, s.gdn_row_bytes}) ||
+        !product(gdn, {c.gdn_count, s.gdn_row_bytes}) ||
         // Completed blocks plus the moving spare. Only the current block's partial RAW rows remain live.
         !product(layout.pooled_, {complete + 1, s.index_row_bytes}) ||
         !product(layout.tail_, {next % s.index_block, s.index_row_bytes})) return std::nullopt;
+    layout.gdn_ = placement == Placement::host ? gdn : 0;
 
     std::size_t per_layer = layout.pooled_;
     if (!add(per_layer, layout.tail_) || !add(per_layer, layout.block_pos_) || !add(per_layer, s.index_row_bytes))
@@ -157,13 +162,14 @@ enum class Restore { restored, incompatible, transfer_failed };
 // Backends complete each read before returning. A readback of *every* defined
 // range must succeed after the writes are fenced; checking the source alone
 // cannot detect an omitted destination write. Incompatible never calls I/O.
-template<class Write, class Fence, class Read>
+template<class Prewrite, class Write, class Fence, class Read>
 Restore restore(const Stamp& expected, const Stamp& stored, std::span<const std::byte> bytes, std::uint64_t check,
-                Write&& write, Fence&& fence, Read&& read) {
+                Placement placement, Prewrite&& prewrite, Write&& write, Fence&& fence, Read&& read) {
     if (!(stored == expected)) return Restore::incompatible;
-    const auto layout = Layout::make(expected, bytes.size());
+    const auto layout = Layout::make(expected, bytes.size(), placement);
     if (!layout || layout->bytes() != bytes.size() || checksum(bytes) != check) return Restore::incompatible;
-    if (!fence() || !layout->visit([&](Range r) { return write(r, bytes.subspan(r.packed, r.bytes)); }) || !fence())
+    if (!prewrite() || !fence() ||
+        !layout->visit([&](Range r) { return write(r, bytes.subspan(r.packed, r.bytes)); }) || !fence())
         return Restore::transfer_failed;
     std::array<std::byte, 64 * 1024> scratch;
     const bool match = layout->visit([&](Range r) {
@@ -176,6 +182,13 @@ Restore restore(const Stamp& expected, const Stamp& stored, std::span<const std:
         return true;
     });
     return match && fence() ? Restore::restored : Restore::transfer_failed;
+}
+
+template<class Write, class Fence, class Read>
+Restore restore(const Stamp& expected, const Stamp& stored, std::span<const std::byte> bytes, std::uint64_t check,
+                Write&& write, Fence&& fence, Read&& read) {
+    return restore(expected, stored, bytes, check, Placement::host, [] { return true; },
+                   std::forward<Write>(write), std::forward<Fence>(fence), std::forward<Read>(read));
 }
 
 } // namespace infer::image_detail

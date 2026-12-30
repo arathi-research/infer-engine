@@ -150,6 +150,10 @@ class ArmFolderTest(unittest.TestCase):
                     ('native-repairs', argv, 13, 'A1', 'requires a bound arm'),
                     ('native-payback', argv, 13, None, 'requires an arm'),
                     ('native-payback', argv, 13, 'A1', 'requires a bound arm'),
+                    ('native-gdn', argv, 13, None, 'requires an arm'),
+                    ('native-gdn', argv, 13, 'A1', 'requires a bound arm'),
+                    ('native-cli', [*argv, '--session-gdn=device'], 5, None, 'requires a bound arm'),
+                    ('native-parity', [*argv, '--session-gdn', 'host'], 5, 'A1', 'requires a bound arm'),
                     ('native-cli', [*argv, '--session-cache-mib', '512'], 5, None, 'requires a bound arm'),
                     ('native-cli', [*argv, '--session-cache-mib=512'], 5, None, 'requires a bound arm'),
                     ('native-parity', [*argv, '--session-cache-mib', '512'], 5, 'A1', 'requires a bound arm'),
@@ -214,13 +218,18 @@ class SessionArmFolderTest(unittest.TestCase):
         self.assertFalse((self.root/'requests.json').exists())
 
     def test_new_comparisons_cannot_borrow_an_earlier_session_grant(self):
-        for track, issue in (('native-repairs', 213), ('native-payback', 215)):
+        for track, issue in (('native-repairs', 213), ('native-payback', 215), ('native-gdn', 217)):
             self.plan['track'] = track
             with self.subTest(track=track), self.assertRaises(ValueError):
                 self.create()
             self.plan['issue'] = issue
+            args = self.args('A1')
+            if track == 'native-gdn':
+                with self.assertRaisesRegex(ValueError, 'unbound'):
+                    self.create()
+                args.extend(['--session-gdn', 'host'])
             with self.subTest(issue=issue), self.assertRaises(RuntimeError):
-                self.create()
+                self.create(argv=args)
             self.assertFalse((self.window.work/'A1').exists())
 
     def test_rejects_unbound_requests_flags_binary_and_rows(self):
@@ -228,6 +237,7 @@ class SessionArmFolderTest(unittest.TestCase):
         for overrides in (dict(argv=self.args('B1')),
                           dict(argv=[*argv[:-4], str(self.window.work/'A1'/'requests-A.json'), *argv[-3:]]),
                           dict(argv=[*argv[:-1], '513']), dict(argv=argv[:-2]),
+                          dict(argv=[*argv, '--session-gdn', 'host']),
                           dict(argv=[*argv, '--study-file', 'extra']), dict(binary=self.root/'infer-reference'),
                           dict(binary_sha='0'*64), dict(rows=5)):
             with self.subTest(overrides=overrides), self.assertRaises(ValueError):

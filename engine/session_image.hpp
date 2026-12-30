@@ -10,6 +10,7 @@
 namespace infer {
 class Model;
 class SessionImages;
+class GdnSnapshot;
 
 // Immutable process-local storage. The payload is meaningful only to the
 // SessionImages instance that captured it; a handle may outlive that instance.
@@ -29,6 +30,7 @@ private:
     image_detail::Stamp stamp_;
     std::size_t charged_bytes_, payload_bytes_;
     std::unique_ptr<std::byte[]> payload_;
+    std::shared_ptr<const GdnSnapshot> gdn_;
     std::uint64_t checksum_ = 0;
 };
 
@@ -40,7 +42,7 @@ enum class ImageRestore { restored, incompatible, discard_session };
 // commits and supplies the absolute next input position (>0, excluding pending picks).
 class SessionImages final {
 public:
-    explicit SessionImages(Model&);
+    SessionImages(Model&, bool device_gdn);
     SessionImages(const SessionImages&) = delete;
     SessionImages& operator=(const SessionImages&) = delete;
 
@@ -65,12 +67,17 @@ public:
     bool usable() const noexcept { return usable_; }
     // Actual CUDA copy bytes (both directions on restore), excluding host metadata.
     std::size_t transferred() const noexcept { return transferred_; }
+    std::size_t gdn_device_bytes() const noexcept;
+    std::size_t gdn_d2d_bytes() const noexcept { return gdn_d2d_bytes_; }
+    std::size_t gdn_status_bytes() const noexcept { return gdn_status_bytes_; }
 
 private:
     Model& model_;
     std::shared_ptr<const SessionImage::Owner> owner_;
     int device_;
-    std::size_t transferred_ = 0;
+    std::size_t transferred_ = 0, gdn_d2d_bytes_ = 0, gdn_status_bytes_ = 0;
+    bool device_gdn_;
+    std::weak_ptr<const GdnSnapshot> resident_gdn_;
     bool usable_ = true;
 };
 } // namespace infer

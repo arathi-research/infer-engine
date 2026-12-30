@@ -113,7 +113,8 @@ Options parse(int argc, char** argv) {
             std::cout << "Usage: infer-engine --pack PATH [--native PATH --ple-gguf PATH] [--context N] [--max-tokens N] [--workers N] [--expert-slots N|auto] [--raw] [--prompt TEXT | --prompt-file PATH | --requests-file PATH] [--json] [--tokenize] [--prefill-mode verifier|batched] [--guarded [--boundary-file PATH --boundary-id HEX | --study-file PATH --study-id HEX]]\n"
                       << "Expert slots: 0-10240 (default 4096), or auto for conservative static placement (13 workers; no tokenization, boundary capture or STRATA_ overrides).\n";
 #ifdef INFER_SESSION_CLI
-            std::cout << "Session requests: --requests-file PATH --session-cache-mib N (1-4096), optionally --guarded.\n";
+            std::cout << "Session requests: --requests-file PATH --session-cache-mib N (1-4096), optionally --guarded.\n"
+                      << "GDN comparison: --guarded --session-cache-mib 512 --session-gdn host|device (context 262144, 4096 expert slots, 13 workers).\n";
 #endif
 #endif
             return o;
@@ -131,7 +132,7 @@ Options parse(int argc, char** argv) {
                 && key != "--prefill-mode" && key != "--study-file" && key != "--study-id"
 #endif
 #ifdef INFER_SESSION_CLI
-                && key != "--session-cache-mib"
+                && key != "--session-cache-mib" && key != "--session-gdn"
 #endif
                 )
                 fail("unknown option: " + key);
@@ -156,6 +157,11 @@ Options parse(int argc, char** argv) {
 #ifdef INFER_SESSION_CLI
             else if (key == "--session-cache-mib")
                 o.config.session_cache_bytes = static_cast<size_t>(number(value, 1, 4096, key)) * 1024 * 1024;
+            else if (key == "--session-gdn") {
+                if (value == "host") o.config.session_gdn = infer::SessionGdn::host;
+                else if (value == "device") o.config.session_gdn = infer::SessionGdn::device;
+                else fail("invalid --session-gdn");
+            }
 #endif
             else if (key == "--boundary-file") o.boundary_file = value;
             else if (key == "--boundary-id") o.boundary_id = value;
@@ -174,6 +180,9 @@ Options parse(int argc, char** argv) {
     if (o.seen.count("--requests-file") && (o.raw || o.seen.count("--max-tokens"))) fail("requests-file disallows raw and max-tokens");
     if (o.guarded && (!o.seen.count("--requests-file") || o.tokenize)) fail("guarded requires inference with requests-file");
 #ifdef INFER_SESSION_CLI
+    if (o.config.session_gdn != infer::SessionGdn::off &&
+        (!o.guarded || o.config.session_cache_bytes != 512u * 1024 * 1024 || o.config.context != infer::max_context))
+        fail("--session-gdn requires --guarded, --session-cache-mib 512 and context 262144");
     if (o.config.session_cache_bytes) {
         if (!o.seen.count("--requests-file") || o.tokenize || o.config.batched_prefill ||
             o.seen.count("--boundary-file") || o.seen.count("--boundary-id") ||
@@ -366,7 +375,7 @@ const char* session_op_name(infer::SessionOp op) {
     fail("invalid session operation");
 }
 
-Json session_json(infer::SessionOp op, const infer::SessionResult& result) {
+Json session_json(infer::SessionOp op, const infer::SessionResult& result, infer::SessionGdn mode) {
     Json obj(json_object_new_object(), json_object_put);
     if (!obj) fail("cannot allocate JSON object");
     json_object_object_add(obj.get(), "op", json_object_new_string(session_op_name(op)));
@@ -378,6 +387,14 @@ Json session_json(infer::SessionOp op, const infer::SessionResult& result) {
     json_object_object_add(obj.get(), "cache_bytes", json_object_new_uint64(result.cache_bytes));
     json_object_object_add(obj.get(), "first_ns", json_object_new_int64(result.first_ns));
     json_object_object_add(obj.get(), "elapsed_ns", json_object_new_int64(result.elapsed_ns));
+    if (mode != infer::SessionGdn::off) {
+        json_object_object_add(obj.get(), "gdn_mode", json_object_new_string(mode == infer::SessionGdn::host ? "host" : "device"));
+        json_object_object_add(obj.get(), "capture_ns", json_object_new_int64(result.capture_ns));
+        json_object_object_add(obj.get(), "restore_ns", json_object_new_int64(result.restore_ns));
+        json_object_object_add(obj.get(), "gdn_device_bytes", json_object_new_uint64(result.gdn_device_bytes));
+        json_object_object_add(obj.get(), "gdn_d2d_bytes", json_object_new_uint64(result.gdn_d2d_bytes));
+        json_object_object_add(obj.get(), "gdn_status_bytes", json_object_new_uint64(result.gdn_status_bytes));
+    }
     return obj;
 }
 #endif
@@ -529,7 +546,7 @@ int run(int argc, char** argv) {
                 const auto session = runtime.generate_session(row, ids);
                 auto result = output_json(session.completion.ids, tokenizer.decode(session.completion.ids),
                                           &session.completion, ids.size());
-                json_object_object_add(result.get(), "session", session_json(row.op, session).release());
+                json_object_object_add(result.get(), "session", session_json(row.op, session, o.config.session_gdn).release());
                 print_json(result);
                 continue;
             }

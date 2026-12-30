@@ -58,8 +58,8 @@ def _completion(row, spec, position, reference):
     return position + prompt + len(ids) - length, ids[-1] if length else None
 
 
-def _metadata(meta, request, committed, pending):
-    boundary._object(meta, _CURSOR_FIELDS + _CACHE_FIELDS + _TIME_FIELDS)
+def _metadata(meta, request, committed, pending, extra_fields=()):
+    boundary._object(meta, _CURSOR_FIELDS + _CACHE_FIELDS + _TIME_FIELDS + extra_fields)
     if meta['op'] != request['op']:
         raise ValueError('invalid session operation or partition')
     if (not boundary._integer(meta['committed'], committed, committed) or
@@ -89,21 +89,35 @@ def _control(row, ordinal, rows, marker):
         raise ValueError('incorrect session pending-token control')
 
 
-def _read_rows(arm, bundle, diagnostic, reference, *, continuations, captures, hits, control):
+def _read_panel(arm, bundle, diagnostic, reference, *, continuations, control, cache, extra_fields=()):
     rows = _rows(bundle)
     requests = diagnostic['requests'][arm[0]]
     specs = diagnostic['specs'][arm]['requests']
-    committed = retained = image = elapsed = 0
+    committed = elapsed = 0
     pending = None
     report = []
+    fields = ('committed',) + _CACHE_FIELDS + _TIME_FIELDS + extra_fields
     for ordinal, (row, request, spec) in enumerate(zip(rows, requests, specs, strict=True)):
         boundary._object(row, _OUTPUT_FIELDS + ('session',))
         start = committed + (pending is not None) if ordinal in continuations else 0
         committed, pending = _completion(row, spec, start, reference)
         meta = row['session']
-        _metadata(meta, request, committed, pending)
+        _metadata(meta, request, committed, pending, extra_fields)
         control(row, ordinal, rows, diagnostic['marker'])
+        cache(ordinal, request, meta)
+        elapsed += meta['elapsed_ns']
+        report.append({**{k: row[k] for k in ('prompt_tokens', 'completion_tokens', 'finish_reason')},
+                       **{k: meta[k] for k in fields}})
+    if elapsed > _TRIAL_NS:
+        raise ValueError('session elapsed durations exceed worker bound')
+    return rows, dict(rows=report, elapsed_ns=elapsed)
 
+
+def _read_rows(arm, bundle, diagnostic, reference, *, continuations, captures, hits, control):
+    image = retained = 0
+
+    def cache(ordinal, request, meta):
+        nonlocal image, retained
         if request['op'] == 'reset':
             image = retained = 0
         capture = arm[0] == 'B' and ordinal in captures
@@ -119,12 +133,9 @@ def _read_rows(arm, bundle, diagnostic, reference, *, continuations, captures, h
                 meta['restored_bytes'] != (2 * image if hit else 0) or
                 meta['cache_bytes'] != retained):
             raise ValueError('invalid session capture, scope hit, transfer size or reset')
-        elapsed += meta['elapsed_ns']
-        report.append({**{k: row[k] for k in ('prompt_tokens', 'completion_tokens', 'finish_reason')},
-                       **{k: meta[k] for k in ('committed',) + _CACHE_FIELDS + _TIME_FIELDS}})
-    if elapsed > _TRIAL_NS:
-        raise ValueError('session elapsed durations exceed worker bound')
-    return rows, dict(rows=report, elapsed_ns=elapsed)
+
+    return _read_panel(arm, bundle, diagnostic, reference, continuations=continuations,
+                       control=control, cache=cache)
 
 
 def _read(arm, bundle, diagnostic, reference):

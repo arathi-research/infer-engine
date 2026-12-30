@@ -127,6 +127,24 @@ class ArmProofTest(unittest.TestCase):
                 self.assertEqual(self.check(records)['load_and_generate_s'],
                                  records['receipt.json'][0]['load_and_generate_s'])
 
+    def test_gdn_receipt_cannot_swap_placement_or_replay_as_an_older_session(self):
+        for arm, mode in (('A1', 'host'), ('B1', 'device'), ('B2', 'device'), ('A2', 'host')):
+            self.session(arm)
+            base = self.argv
+            for suffix in ([], ['--session-gdn', 'host'], ['--session-gdn', 'device'],
+                           ['--session-gdn=' + mode], ['--session-gdn', mode] * 2):
+                records = self.invocation(self.folder, self.binary, [*base, *suffix], 13)
+                with self.subTest(arm=arm, suffix=suffix):
+                    self.write(records)
+                    if suffix == ['--session-gdn', mode]:
+                        proof = verify(self.folder, self.binary, self.argv, BINARY_SHA, BOOT, gdn=True)
+                        self.assertEqual(proof['bytes'], records['receipt.json'][0]['bytes'])
+                        with self.assertRaisesRegex(ValueError, 'session invocation'):
+                            self.check(records)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'session invocation'):
+                            verify(self.folder, self.binary, self.argv, BINARY_SHA, BOOT, gdn=True)
+
     def test_session_rejects_wrong_row_counts_and_size(self):
         records = self.session()
         for rows, size in ((5, 234), (12, 234), (14, 234), (13, 38)):

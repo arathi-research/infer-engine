@@ -170,6 +170,27 @@ python3 -B research/qwen4/run_native_payback.py replay \
   --run "$RUN215" --decision-sha256 "$DECISION_SHA256"
 ```
 
+### Native GDN placement · public 217
+
+[The guarded comparison](run_native_gdn.py) gives both workers the same
+saved-prefix requests. Only the recurrent state moves to VRAM. A restore
+must pass a source integrity check and an exact destination comparison.
+The 512 MiB cache budget covers both memory tiers. Device mode permits one
+immutable snapshot and refuses unsupported placement rather than silently
+selecting the control.
+
+The additional session fields report the selected `gdn_mode`, measured
+`capture_ns` and `restore_ns` (including a missed lookup), current
+`gdn_device_bytes`, and per-request `gdn_d2d_bytes` and `gdn_status_bytes`.
+`captured_bytes` and `restored_bytes` count host payload transfers, not
+device-local copies or status words. Replay checks the sealed results
+without launching a worker or rerunning the grader:
+
+```bash
+python3 -B research/qwen4/run_native_gdn.py replay \
+  --run "$RUN217" --decision-sha256 "$DECISION_SHA256"
+```
+
 ### Historical offline fixtures
 
 Historical artifact locations are supplied explicitly, without defaults. Set only

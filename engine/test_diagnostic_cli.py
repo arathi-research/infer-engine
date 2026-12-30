@@ -120,6 +120,8 @@ def check(binary, pack, root, diagnostic):
         return
     rejected(*observed, *cache, error=b"unknown option: --session-cache-mib")
     rejected("--tokenize", "--requests-file", batch, *cache, error=b"unknown option: --session-cache-mib")
+    for mode in ("host", "device"):
+        rejected(*observed, "--session-gdn", mode, error=b"unknown option: --session-gdn")
     rejected(*observed, "--prefill-mode", "verifier")
     rejected(*observed, *study_args)
 

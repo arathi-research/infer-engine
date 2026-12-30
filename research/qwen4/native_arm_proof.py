@@ -62,13 +62,13 @@ def _arg(args, name):
     return args[args.index(name) + 1]
 
 
-def _command(folder, binary, argv, unit):
+def _command(folder, binary, argv, unit, *, gdn):
     _need(folder.is_absolute() and folder.name in _ARM_NAMES and binary.is_absolute() and
           isinstance(argv, list) and all(isinstance(arg, str) and '\0' not in arg for arg in argv) and
           argv.count('--guarded') == 1 and Path(_arg(argv, '--requests-file')).is_absolute(),
           'invalid native parity invocation')
-    if _has_session_option(argv):
-        _need(_bound_session_command(folder, binary, argv), 'invalid native session invocation')
+    if gdn or _has_session_option(argv):
+        _need(_bound_session_command(folder, binary, argv, gdn=gdn), 'invalid native session invocation')
     elif '--study-file' in argv:
         _need(binary == folder.parent.parent / 'infer-engine' and
               argv[-6:] == ['--prefill-mode', 'verifier' if folder.name[0] == 'A' else 'batched',
@@ -220,13 +220,13 @@ def _drain(rows, timeline, last_live, owner, pid, device):
     return previous
 
 
-def verify(folder: Path, binary: Path, argv: list[str], binary_sha: str, boot: str) -> dict:
+def verify(folder: Path, binary: Path, argv: list[str], binary_sha: str, boot: str, *, gdn=False) -> dict:
     """Return private owner IDs and bounded resource metadata, or raise ValueError."""
     try:
         owner, pid = _owner(_records(folder, 'owner.json', single=True), boot)
         request = _records(folder, 'request.json', single=True)
         _need(re.fullmatch('[0-9a-f]{64}', binary_sha) and request['binary_sha256'] == binary_sha and
-              request['command'] == _command(folder, binary, argv, owner['unit']), 'unbound native worker command')
+              request['command'] == _command(folder, binary, argv, owner['unit'], gdn=gdn), 'unbound native worker command')
         timeline = _Timeline()
         first = timeline.memory(request['before'])
         _need(_floor(request['before'], 8), 'unsafe native admission sample')
