@@ -12,6 +12,8 @@ inline constexpr int vocabulary_size = 248320;
 inline constexpr int end_of_text = 248044;
 inline constexpr int end_of_turn = 248046;
 
+enum class SessionGdn { off, host, device };
+
 struct Config {
     std::string pack;
     std::string native;
@@ -22,6 +24,7 @@ struct Config {
     bool batched_prefill = false;
     bool auto_expert_slots = false;
     std::size_t session_cache_bytes = 0;
+    SessionGdn session_gdn = SessionGdn::off;
 };
 
 struct Completion {

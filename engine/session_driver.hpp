@@ -23,12 +23,15 @@ struct SessionResult {
     std::int32_t pending = -1;
     std::size_t reused = 0, captured_bytes = 0, restored_bytes = 0, cache_bytes = 0;
     std::int64_t first_ns = 0, elapsed_ns = 0;
+    std::int64_t capture_ns = 0, restore_ns = 0;
+    std::size_t gdn_device_bytes = 0, gdn_d2d_bytes = 0, gdn_status_bytes = 0;
 };
 
 // One serialized caller, backend and cache for the lifetime of the driver.
 class SessionDriver {
 public:
-    explicit SessionDriver(const Config& cfg) : tape_(cfg.context), context_(cfg.context) {
+    explicit SessionDriver(const Config& cfg)
+        : tape_(cfg.context), context_(cfg.context), measure_gdn_(cfg.session_gdn != SessionGdn::off) {
         scope_.model = std::to_string(cfg.native.size()) + ':' + cfg.native +
                        std::to_string(cfg.pack.size()) + ':' + cfg.pack + cfg.ple_gguf;
         scope_.config = std::to_string(cfg.context) + ':' + std::to_string(cfg.workers) + ':' +
@@ -71,6 +74,16 @@ public:
                 b.wait();
                 b.reset();
             };
+            const auto checkpoint = [&](const auto& operation, std::int64_t& ns) {
+                b.wait();
+                if (!measure_gdn_) return operation();
+                const auto checkpoint_started = Clock::now();
+                const bool success = operation();
+                ns = elapsed(checkpoint_started);
+                result.gdn_d2d_bytes += cache.gdn_d2d_bytes();
+                result.gdn_status_bytes += cache.gdn_status_bytes();
+                return success;
+            };
             if (op == SessionOp::replay) {
                 const auto committed = tape_.committed();
                 reset();
@@ -84,8 +97,7 @@ public:
                 if (cut) {
                     const auto prefix = inputs.first(cut);
                     const auto restore = [&] {
-                        b.wait();
-                        const bool hit = cache.restore(scope_, inputs, cut);
+                        const bool hit = checkpoint([&] { return cache.restore(scope_, inputs, cut); }, result.restore_ns);
                         result.restored_bytes = cache.transferred();
                         if (hit) result.reused = cut;
                         return hit;
@@ -93,8 +105,7 @@ public:
                     if (op != SessionOp::reuse || !restore()) {
                         prefill(step, prefix, 0, generation_detail::verifier_width);
                         if (op == SessionOp::save || op == SessionOp::restore) {
-                            b.wait();
-                            const bool captured = cache.capture(scope_, prefix);
+                            const bool captured = checkpoint([&] { return cache.capture(scope_, prefix); }, result.capture_ns);
                             result.captured_bytes = cache.transferred();
                             if (op == SessionOp::restore && captured) {
                                 reset();
@@ -125,6 +136,7 @@ public:
             result.committed = progress.committed;
             result.pending = progress.pending;
             result.cache_bytes = cache.bytes();
+            if (measure_gdn_) result.gdn_device_bytes = cache.gdn_device_bytes();
             result.elapsed_ns = elapsed(started);
             return result;
         } catch (...) {
@@ -178,6 +190,7 @@ private:
 
     SessionTape tape_;
     int context_;
+    bool measure_gdn_;
     PrefixScope scope_;
     std::string private_branch_;
     std::size_t reset_prompt_size_ = 0;

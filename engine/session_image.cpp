@@ -1,6 +1,7 @@
 #include "session_image.hpp"
 
 #include "config.hpp"
+#include "gdn_snapshot.hpp"
 #include "model.hpp"
 
 #include <strata/core/conversation_memory.hpp>
@@ -136,13 +137,30 @@ SessionImage::SessionImage(std::shared_ptr<const Owner> owner, const Stamp& stam
     : owner_(std::move(owner)), stamp_(stamp), charged_bytes_(charged_bytes), payload_bytes_(payload_bytes),
       payload_(std::make_unique_for_overwrite<std::byte[]>(payload_bytes)) {}
 
-SessionImages::SessionImages(Model& model)
-    : model_(model), owner_(std::make_shared<SessionImage::Owner>()), device_(-1) {
+SessionImages::SessionImages(Model& model, bool device_gdn)
+    : model_(model), owner_(std::make_shared<SessionImage::Owner>()), device_(-1), device_gdn_(device_gdn) {
     cudaPointerAttributes attributes{};
     const auto status = cudaPointerGetAttributes(&attributes, model_.session().gdn_state);
     if (status != cudaSuccess) throw image_error(cudaGetErrorString(status));
     if (attributes.type != cudaMemoryTypeDevice) throw image_error("Model state is not device memory");
     device_ = attributes.device;
+    if (device_gdn_) {
+        std::string error;
+        const auto shape = describe(model_, error);
+        std::size_t bytes;
+        if (!shape || !product(bytes, {shape->carve.gdn_count, shape->gdn_row_bytes}) ||
+            bytes != GdnSnapshot::payload_bytes)
+            throw image_error("unsupported GDN snapshot size or session layout");
+        int current = -1;
+        const auto current_status = cudaGetDevice(&current);
+        if (current_status != cudaSuccess) throw image_error(cudaGetErrorString(current_status));
+        if (current != device_) throw image_error("wrong active CUDA device");
+        GdnSnapshot::self_test();
+    }
+}
+
+std::size_t SessionImages::gdn_device_bytes() const noexcept {
+    return resident_gdn_.expired() ? 0 : GdnSnapshot::storage_bytes;
 }
 
 std::size_t SessionImages::capture_bytes(std::uint64_t generation, std::int64_t next_position) const {
@@ -150,24 +168,35 @@ std::size_t SessionImages::capture_bytes(std::uint64_t generation, std::int64_t 
     std::string error;
     const auto shape = describe(model_, error);
     if (!shape) return 0;
+    std::size_t gdn_bytes;
+    if (device_gdn_ && (!product(gdn_bytes, {shape->carve.gdn_count, shape->gdn_row_bytes}) ||
+                        gdn_bytes != GdnSnapshot::payload_bytes)) return 0;
+    const auto device_bytes = device_gdn_ ? GdnSnapshot::storage_bytes : 0;
     const auto layout = Layout::make({generation, next_position, *shape},
-                                     std::numeric_limits<std::size_t>::max() - image_overhead);
-    return layout ? layout->bytes() + image_overhead : 0;
+                                     std::numeric_limits<std::size_t>::max() - image_overhead - device_bytes,
+                                     device_gdn_ ? Placement::device_gdn : Placement::host);
+    return layout ? layout->bytes() + image_overhead + device_bytes : 0;
 }
 
 std::shared_ptr<const SessionImage> SessionImages::capture(std::uint64_t generation, std::int64_t next_position,
                                                             std::size_t byte_cap, std::size_t metadata_bytes) {
-    transferred_ = 0;
+    transferred_ = gdn_d2d_bytes_ = gdn_status_bytes_ = 0;
     if (!usable_) throw image_error("destination session must be discarded");
-    if (byte_cap < image_overhead) return {};
+    if (device_gdn_ && !resident_gdn_.expired()) return {};
+    const auto device_bytes = device_gdn_ ? GdnSnapshot::storage_bytes : 0;
+    if (byte_cap < image_overhead + device_bytes) return {};
     std::string error;
     const auto shape = describe(model_, error);
     if (!shape) return {};
+    std::size_t gdn_bytes;
+    if (device_gdn_ && (!product(gdn_bytes, {shape->carve.gdn_count, shape->gdn_row_bytes}) ||
+                        gdn_bytes != GdnSnapshot::payload_bytes)) return {};
     const Stamp stamp{generation, next_position, *shape};
-    const auto layout = Layout::make(stamp, byte_cap - image_overhead);
+    const auto layout = Layout::make(stamp, byte_cap - image_overhead - device_bytes,
+                                     device_gdn_ ? Placement::device_gdn : Placement::host);
     if (!layout) return {};
-    const auto charge = layout->bytes() + image_overhead;
-    auto host_bytes = charge;
+    const auto charge = layout->bytes() + image_overhead + device_bytes;
+    auto host_bytes = layout->bytes() + image_overhead;
     if (!add(host_bytes, metadata_bytes)) return {};
 
     int current = -1;
@@ -184,6 +213,14 @@ std::shared_ptr<const SessionImage> SessionImages::capture(std::uint64_t generat
 
     auto image = std::shared_ptr<SessionImage>(new SessionImage(owner_, stamp, charge, layout->bytes()));
     auto& session = model_.session();
+    if (device_gdn_) {
+        try {
+            image->gdn_ = std::make_shared<GdnSnapshot>(session.gdn_state);
+        } catch (...) {
+            usable_ = false;
+            throw;
+        }
+    }
     if (!layout->visit([&](Range r) {
             return transfer.copy(image->payload_.get() + r.packed, address(session, r), r.bytes,
                                  cudaMemcpyDeviceToHost, host_part(r.part));
@@ -191,15 +228,20 @@ std::shared_ptr<const SessionImage> SessionImages::capture(std::uint64_t generat
         (void)cudaDeviceSynchronize();
         throw fail_transfer(cudaGetErrorString(transfer.status));
     }
-    transferred_ = transfer.bytes;
     image->checksum_ = checksum(std::span(image->payload_.get(), image->payload_bytes_));
     if (!pressure_allows(metadata_bytes)) return {};
+    transferred_ = transfer.bytes;
+    if (device_gdn_) {
+        resident_gdn_ = image->gdn_;
+        gdn_d2d_bytes_ = GdnSnapshot::payload_bytes;
+        gdn_status_bytes_ = sizeof(std::uint32_t);
+    }
     return image;
 }
 
 ImageRestore SessionImages::restore(const SessionImage& image, std::uint64_t generation, std::int64_t next_position,
                                     std::string* error) {
-    transferred_ = 0;
+    transferred_ = gdn_d2d_bytes_ = gdn_status_bytes_ = 0;
     const auto reject = [&](ImageRestore result, const char* message) {
         if (error) *error = message;
         return result;
@@ -212,6 +254,8 @@ ImageRestore SessionImages::restore(const SessionImage& image, std::uint64_t gen
     if (!shape) return reject(ImageRestore::incompatible, why.c_str());
     const Stamp expected{generation, next_position, *shape};
     if (!(expected == image.stamp_)) return reject(ImageRestore::incompatible, "checkpoint layer carve or layout differs");
+    if (device_gdn_ != static_cast<bool>(image.gdn_))
+        return reject(ImageRestore::incompatible, "checkpoint placement differs");
 
     Transfer transfer;
     int current = -1;
@@ -226,8 +270,20 @@ ImageRestore SessionImages::restore(const SessionImage& image, std::uint64_t gen
     }
     if (!pressure_allows(0)) return reject(ImageRestore::incompatible, "insufficient host memory for restore");
     auto& session = model_.session();
+    bool gdn_failed = false;
     const auto result = image_detail::restore(expected, image.stamp_,
         std::span<const std::byte>(image.payload_.get(), image.payload_bytes_), image.checksum_,
+        device_gdn_ ? Placement::device_gdn : Placement::host,
+        [&] {
+            if (!device_gdn_) return true;
+            try {
+                image.gdn_->validate();
+                return true;
+            } catch (...) {
+                gdn_failed = true;
+                return false;
+            }
+        },
         [&](Range r, std::span<const std::byte> bytes) {
             return transfer.copy(address(session, r), bytes.data(), bytes.size(), cudaMemcpyHostToDevice, host_part(r.part));
         },
@@ -236,12 +292,28 @@ ImageRestore SessionImages::restore(const SessionImage& image, std::uint64_t gen
             return transfer.copy(bytes.data(), address(session, r) + at, bytes.size(), cudaMemcpyDeviceToHost,
                                  host_part(r.part));
         });
-    if (result == Restore::incompatible) return reject(ImageRestore::incompatible, "checkpoint extent or checksum differs");
+    if (result == Restore::incompatible) {
+        if (device_gdn_) {
+            usable_ = false;
+            return reject(ImageRestore::discard_session, "checkpoint extent or checksum differs");
+        }
+        return reject(ImageRestore::incompatible, "checkpoint extent or checksum differs");
+    }
     if (result == Restore::transfer_failed) {
         usable_ = false;
         (void)cudaDeviceSynchronize();  // drain earlier H2D copies before releasing the caller's image
-        return reject(ImageRestore::discard_session, transfer.status == cudaSuccess
-            ? "checkpoint readback mismatch" : cudaGetErrorString(transfer.status));
+        return reject(ImageRestore::discard_session, gdn_failed ? "GDN prewrite validation failed" :
+            transfer.status == cudaSuccess ? "checkpoint readback mismatch" : cudaGetErrorString(transfer.status));
+    }
+    if (device_gdn_) {
+        try {
+            image.gdn_->restore(session.gdn_state);
+        } catch (...) {
+            usable_ = false;
+            return reject(ImageRestore::discard_session, "GDN restore or verification failed");
+        }
+        gdn_d2d_bytes_ = GdnSnapshot::payload_bytes;
+        gdn_status_bytes_ = 2 * sizeof(std::uint32_t);
     }
     if (error) error->clear();
     transferred_ = transfer.bytes;

@@ -16,9 +16,10 @@ objects = $(addprefix $(out)/,$(addsuffix .o,$(1)))
 binary := $(out)/infer-engine
 diagnostic := $(out)/infer-diagnostic
 reference := $(out)/infer-reference
-regular_objects := $(call objects,$(units))
+snapshot_object := $(out)/gdn_snapshot.o
+regular_objects := $(call objects,$(units)) $(snapshot_object)
 observed_objects := $(call objects,$(common_units) head head_capture)
-diagnostic_objects := $(call objects,main-diagnostic runtime prefill study placement session_image) $(observed_objects)
+diagnostic_objects := $(call objects,main-diagnostic runtime prefill study placement session_image) $(observed_objects) $(snapshot_object)
 reference_objects := $(call objects,main-reference reference) $(observed_objects)
 main_variants := $(call objects,main-diagnostic main-reference)
 cpu_tests := test_generation test_reference test_routes test_boundary test_boundary_bridge test_study test_placement \
@@ -50,6 +51,11 @@ variant_flags = $(if $(filter $(main_variants),$(1)),-DINFER_DIAGNOSTIC) \
 	$(if $(filter $(out)/main-reference.o,$(1)),-DINFER_REFERENCE)
 compile = $(CXX) $(CPPFLAGS) $(strata_cppflags) $(call variant_flags,$(1)) $(CXXFLAGS) $(native_cxxflags) \
 	-MMD -MP -MF '$(1:.o=.d)' -c '$(2)' -o '$(1)'
+# Ship SM86 machine code without a JIT fallback. Keep nvcc's process-specific
+# temporary filename out of the object so independent worker builds match.
+snapshot_compile = '$(CUDA_ROOT)/bin/nvcc' -ccbin '$(CXX)' $(NVCCFLAGS) -std=c++17 -O3 --objdir-as-tempdir \
+	--generate-code=arch=compute_86,code=sm_86 -MMD -MP -MF '$(snapshot_object:.o=.d)' \
+	-c '$(CURDIR)/gdn_snapshot.cu' -o '$(snapshot_object)'
 
 .PHONY: all diagnostics test test-head compdb check-geometry
 all: $(binary) $(binary).map
@@ -76,6 +82,9 @@ $(main_variants): $(CURDIR)/main.cpp $(makefile) $(geometry_header) | $(out) che
 
 $(call objects,$(units) $(diagnostic_units)): $(out)/%.o: $(CURDIR)/%.cpp $(makefile) $(geometry_header) | $(out) check-geometry
 	$(call compile,$@,$<)
+
+$(snapshot_object): $(CURDIR)/gdn_snapshot.cu $(CURDIR)/gdn_snapshot.hpp $(makefile) | $(out)
+	$(snapshot_compile)
 
 check-geometry: $(geometry_header)
 	@grep -q '/q4_lite\.hpp"$$' '$<' || { printf '%s\n' 'STRATA_BUILD must select q4_lite geometry' >&2; exit 1; }
@@ -121,6 +130,7 @@ compdb: | $(out)
 	@python3 -c 'import json, sys; args = sys.argv[1:]; starts = [i for i, arg in enumerate(args) if arg == "--entry"] + [len(args)]; json.dump([{"directory": args[0], "file": args[a+1], "arguments": args[a+2:b]} for a, b in zip(starts, starts[1:])], sys.stdout, indent=2); print()' \
 		'$(CURDIR)' $(foreach u,$(db_units),--entry '$(CURDIR)/$(u).cpp' $(call compile,$(out)/$(u).o,$(CURDIR)/$(u).cpp)) \
 		$(foreach obj,$(db_variants),--entry '$(CURDIR)/main.cpp' $(call compile,$(obj),$(CURDIR)/main.cpp)) \
+		--entry '$(CURDIR)/gdn_snapshot.cu' $(snapshot_compile) \
 		> '$(out)/compile_commands.json'
 
 native_objects := $(sort $(regular_objects) $(diagnostic_objects) $(reference_objects))

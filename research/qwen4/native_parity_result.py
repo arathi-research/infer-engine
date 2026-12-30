@@ -34,7 +34,8 @@ def arm_proof(run, plan, arm, earlier, seals, *, protocol=ticket, capture=native
     folder = run/'comparison'/arm
     guard.owned(folder, directory=True, mode=0o700)
     files = _receipts(folder)
-    proof = native_arm_proof.verify(folder, *protocol.command(run, plan, arm), plan['boot'])
+    proof = native_arm_proof.verify(folder, *protocol.command(run, plan, arm), plan['boot'],
+                                    gdn=protocol.TRACK == guard.NATIVE_GDN)
     require(files == _receipts(folder), 'native arm receipts changed')
     require(all(old['proof']['last'] < proof['first'] and
                 all(old['proof'][k] != proof[k] for k in ('invocation', 'unit')) for old in earlier),

@@ -127,6 +127,56 @@ void round_trips() {
     }
 }
 
+void compact_device_layout() {
+    auto source = make_source();
+    const auto full = Layout::make(stamp, 1024);
+    const auto compact = Layout::make(stamp, 1024, Placement::device_gdn);
+    require(full && compact && full->bytes() == compact->bytes() + 26, "wrong partition charge");
+    require(Layout::make(stamp, compact->bytes(), Placement::device_gdn).has_value(), "compact exact cap rejected");
+    require(!Layout::make(stamp, compact->bytes() - 1, Placement::device_gdn), "compact under-cap accepted");
+    require(!Layout::make(stamp, 1024, static_cast<Placement>(2)), "unknown placement accepted");
+
+    std::vector<std::byte> payload(compact->bytes());
+    std::size_t offset = 0;
+    require(compact->visit([&](Range r) {
+        require(r.part != Part::gdn && r.packed == offset, "compact range has a hole or GDN shadow");
+        offset += r.bytes;
+        std::ranges::copy(buffer(source, r), payload.data() + r.packed);
+        return true;
+    }) && offset == payload.size(), "compact packed length differs");
+
+    auto dest = make_dirty();
+    int prewrites = 0, writes = 0;
+    const auto load_compact = [&](bool allow, std::span<const std::byte> data, std::uint64_t check) {
+        return restore(stamp, stamp, data, check, Placement::device_gdn,
+            [&] { ++prewrites; return allow; },
+            [&](Range r, std::span<const std::byte> from) {
+                ++writes;
+                std::ranges::copy(from, buffer(dest, r).begin());
+                return true;
+            },
+            [] { return true; },
+            [&](Range r, std::size_t at, std::span<std::byte> into) {
+                std::ranges::copy(buffer(dest, r).subspan(at, into.size()), into.begin());
+                return true;
+            });
+    };
+    const auto check = checksum(payload);
+    require(load_compact(false, payload, check) == Restore::transfer_failed && prewrites == 1 && writes == 0 &&
+            dest == make_dirty(), "failed device prewrite touched destination");
+    prewrites = 0;
+    require(load_compact(true, std::span(payload).first(payload.size() - 1), check) == Restore::incompatible &&
+            prewrites == 0 && writes == 0 && dest == make_dirty(), "bad compact image reached device prewrite");
+    require(load_compact(true, payload, check) == Restore::restored && prewrites == 1, "compact restore failed");
+    for (std::size_t l = 0; l < dest.size(); ++l)
+        for (std::size_t p = 0; p < dest[l].size(); ++p)
+            for (std::size_t i = 0; i < dest[l][p].size(); ++i) {
+                const auto part = static_cast<Part>(p);
+                const bool live = part != Part::gdn && live_byte(l, part, i, stamp.next);
+                require(dest[l][p][i] == (live ? source[l][p][i] : poison), "compact restore touched wrong byte");
+            }
+}
+
 void invalid_images() {
     auto source = make_source();
     auto payload = capture(source, stamp);
@@ -177,6 +227,7 @@ void invalid_images() {
 
 int main() {
     round_trips();
+    compact_device_layout();
     invalid_images();
     std::cout << "session image layout tests passed\n";
 }

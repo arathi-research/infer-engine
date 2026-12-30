@@ -28,6 +28,9 @@ const Config& validate_config(const Config& config) {
         throw std::runtime_error("invalid runtime configuration");
     if (config.auto_expert_slots && config.workers != static_placement_workers)
         throw std::runtime_error("automatic expert placement requires 13 CPU workers");
+    if (config.session_gdn != SessionGdn::off &&
+        (config.context != max_context || config.session_cache_bytes != (std::size_t{512} << 20)))
+        throw std::runtime_error("GDN placement requires a 256K session with a 512 MiB cache");
     if (config.session_cache_bytes &&
         (config.session_cache_bytes > std::uint64_t{4096} * 1024 * 1024 ||
          config.workers != 13 || config.expert_slots != 4096 ||
@@ -71,7 +74,7 @@ struct Runtime::Impl {
         SessionCache cache;
 
         SessionMode(const Config& config, Model& model)
-            : driver(config), cache(model, config.session_cache_bytes) {}
+            : driver(config), cache(model, config.session_cache_bytes, config.session_gdn == SessionGdn::device) {}
     };
 
     Config config;

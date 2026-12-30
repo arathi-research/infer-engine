@@ -12,12 +12,12 @@ namespace infer {
 // owns the token tape and cursor, and must discard the Model on a device error.
 class SessionCache final {
 public:
-    explicit SessionCache(Model& model, std::size_t cap) : images_(model), store_(cap) {}
+    SessionCache(Model& model, std::size_t cap, bool device_gdn) : images_(model, device_gdn), store_(cap) {}
 
     // The caller has fenced exactly prefix.size() committed tokens. Always
     // take a fresh image; a failed replacement cannot expose the old image.
     bool capture(const PrefixScope& scope, std::span<const std::int32_t> prefix) {
-        transferred_ = 0;
+        transfers_ = {};
         require_usable();
         if (prefix.empty() || prefix.size() >= max_context) return cold();
         store_.retire(scope, prefix);
@@ -41,14 +41,14 @@ public:
         }
         // Only a capture that ran can supply fresh transfer accounting, even
         // if the completed image could not be retained.
-        if (attempted) transferred_ = images_.transferred();
+        if (attempted) record_transfers();
         return published || cold();
     }
 
     // Only call after a successful explicit Model reset. On hit the caller
     // publishes cut as its next input position and runs the remaining suffix.
     bool restore(const PrefixScope& scope, std::span<const std::int32_t> full, std::size_t cut) {
-        transferred_ = 0;
+        transfers_ = {};
         require_usable();
         auto lease = store_.lookup(scope, full, cut);
         if (!lease) return false;
@@ -73,19 +73,29 @@ public:
         lease = {};
         store_.fence();
         if (result != ImageRestore::restored) return cold();
-        transferred_ = images_.transferred();
+        record_transfers();
         return true;
     }
 
     void invalidate() {
-        transferred_ = 0;
+        transfers_ = {};
         store_.invalidate();
     }
 
     std::size_t bytes() const noexcept { return store_.bytes(); }
-    std::size_t transferred() const noexcept { return transferred_; }
+    std::size_t transferred() const noexcept { return transfers_.host; }
+    std::size_t gdn_d2d_bytes() const noexcept { return transfers_.d2d; }
+    std::size_t gdn_status_bytes() const noexcept { return transfers_.status; }
+    std::size_t gdn_device_bytes() const noexcept { return images_.gdn_device_bytes(); }
 
 private:
+    struct Transfers {
+        std::size_t host = 0, d2d = 0, status = 0;
+    };
+
+    void record_transfers() {
+        transfers_ = {images_.transferred(), images_.gdn_d2d_bytes(), images_.gdn_status_bytes()};
+    }
     void require_usable() const {
         if (!images_.usable()) throw std::runtime_error("session image: destination session must be discarded");
     }
@@ -97,7 +107,7 @@ private:
 
     SessionImages images_;
     PrefixStore<SessionImage> store_;
-    std::size_t transferred_ = 0;
+    Transfers transfers_;
 };
 
 } // namespace infer

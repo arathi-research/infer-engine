@@ -85,31 +85,39 @@ struct TokenBackend {
 struct TokenImage {
     std::vector<Token> prefix;
     std::uint64_t stamp;
+    std::size_t device_charge;
     std::uint64_t generation() const { return stamp; }
     std::int64_t next_position() const { return static_cast<std::int64_t>(prefix.size()); }
-    std::size_t bytes() const { return std::span(prefix).size_bytes(); }
+    std::size_t bytes() const { return std::span(prefix).size_bytes() + device_charge; }
 };
 
 struct TokenCache {
     enum class Restore { normal, pressure, dirty_failure };
+    static constexpr std::size_t gdn_payload = 64, gdn_allocation = 84;
     TokenBackend& backend;
     PrefixStore<TokenImage> store;
+    const std::size_t device_charge;
     Restore restore_mode = Restore::normal;
     bool late_capture_rejection = false, fail_capture = false;
     int invalidations = 0;
-    std::size_t copied = 0;
+    std::size_t copied = 0, d2d = 0, status = 0;
 
-    TokenCache(TokenBackend& b, std::size_t cap) : backend(b), store(cap) {}
+    TokenCache(TokenBackend& b, std::size_t cap, bool device)
+        : backend(b), store(cap), device_charge(device ? gdn_allocation : 0) {}
 
     bool capture(const PrefixScope& scope, Tokens prefix) {
         require(backend.fenced && std::ranges::equal(backend.state, prefix));
-        copied = 0;
+        copied = d2d = status = 0;
         store.retire(scope, prefix);
-        const bool kept = store.publish_capture(scope, prefix, prefix.size_bytes(),
+        const bool kept = store.publish_capture(scope, prefix, prefix.size_bytes() + device_charge,
             [&](std::size_t) -> std::shared_ptr<const TokenImage> {
                 if (fail_capture) throw std::runtime_error("interrupted capture");
-                auto image = std::make_shared<TokenImage>(backend.state, scope.generation);
-                copied = image->bytes();
+                auto image = std::make_shared<TokenImage>(backend.state, scope.generation, device_charge);
+                copied = prefix.size_bytes();
+                if (device_charge) {
+                    d2d = gdn_payload;
+                    status = 4;
+                }
                 if (late_capture_rejection) return {};
                 return image;
             });
@@ -119,7 +127,7 @@ struct TokenCache {
 
     bool restore(const PrefixScope& scope, Tokens full, std::size_t cut) {
         require(backend.fenced && backend.state.empty());
-        copied = 0;
+        copied = d2d = status = 0;
         auto image = store.lookup(scope, full, cut);
         if (!image) return false;
         if (restore_mode == Restore::pressure) {
@@ -135,7 +143,11 @@ struct TokenCache {
         }
         // Model the full destination readback as well as the copy into it.
         require(std::ranges::equal(backend.state, image.image().prefix));
-        copied = image.image().bytes() + std::span(backend.state).size_bytes();
+        copied = std::span(image.image().prefix).size_bytes() + std::span(backend.state).size_bytes();
+        if (device_charge) {
+            d2d = gdn_payload;
+            status = 8;
+        }
         image = {};
         store.fence();
         return true;
@@ -144,15 +156,19 @@ struct TokenCache {
     void invalidate() {
         ++invalidations;
         store.invalidate();
-        copied = 0;
+        copied = d2d = status = 0;
     }
     std::size_t bytes() const { return store.bytes(); }
     std::size_t transferred() const { return copied; }
+    std::size_t gdn_device_bytes() const { return bytes() ? device_charge : 0; }
+    std::size_t gdn_d2d_bytes() const { return d2d; }
+    std::size_t gdn_status_bytes() const { return status; }
 };
 
-Config config(int context) {
+Config config(int context, SessionGdn mode) {
     Config cfg;
     cfg.context = context;
+    cfg.session_gdn = mode;
     return cfg;
 }
 
@@ -161,13 +177,15 @@ struct Harness {
     TokenCache cache;
     SessionDriver driver;
 
-    explicit Harness(int context = max_context, std::size_t cap = 1u << 20)
-        : cache(backend, cap), driver(config(context)) {}
+    explicit Harness(int context = max_context, std::size_t cap = 1u << 20, SessionGdn mode = SessionGdn::off)
+        : cache(backend, cap, mode == SessionGdn::device), driver(config(context, mode)) {}
 
     SessionResult run(const SessionRequest& request, Tokens ids) {
         auto result = driver.run(request, ids, backend, cache);
         require(backend.fenced && result.committed == static_cast<std::int64_t>(backend.state.size()));
         require(result.first_ns > 0 && result.first_ns <= result.elapsed_ns);
+        require(result.capture_ns >= 0 && result.restore_ns >= 0 &&
+                result.capture_ns + result.restore_ns <= result.first_ns);
         return result;
     }
 };
@@ -188,7 +206,7 @@ void equivalent(const SessionResult& a, const SessionResult& b) {
             a.completion.stop_id == b.completion.stop_id && a.committed == b.committed && a.pending == b.pending);
 }
 
-void ordinal_matrix() {
+void ordinal_matrix(SessionGdn mode) {
     constexpr std::array cold_ops{SessionOp::split, SessionOp::split, SessionOp::split, SessionOp::split,
         SessionOp::split, SessionOp::reset, SessionOp::replay, SessionOp::reset, SessionOp::replay,
         SessionOp::split, SessionOp::split, SessionOp::split, SessionOp::reset};
@@ -199,7 +217,8 @@ void ordinal_matrix() {
     constexpr std::array<Token, 3> raw{30, 31, 32};
     auto arithmetic = prompt(19), repair = prompt(1036), marker = arithmetic;
     marker[8] = 900;
-    Harness cold, other;
+    Harness cold(max_context, 1u << 20, mode), other(max_context, 1u << 20, mode);
+    const bool timed = mode != SessionGdn::off, device = mode == SessionGdn::device;
     std::size_t held = 0;
     for (std::size_t i = 0; i < cold_ops.size(); ++i) {
         const bool continuation = i == 6 || i == 8;
@@ -215,14 +234,24 @@ void ordinal_matrix() {
         equivalent(a, b);
         require(cold.backend.state == other.backend.state);
         require(!a.reused && !a.captured_bytes && !a.restored_bytes && !a.cache_bytes);
+        require(!a.capture_ns && !a.restore_ns && !a.gdn_device_bytes && !a.gdn_d2d_bytes && !a.gdn_status_bytes);
         const auto prefix_bytes = static_cast<std::size_t>(cuts[i]) * sizeof(Token);
         const bool hit = i == 0 || i == 1 || i == 3 || i == 11;
+        const bool capture = i == 0 || i == 10;
         require(b.reused == (hit ? static_cast<std::size_t>(cuts[i]) : 0));
         require(b.restored_bytes == (hit ? 2 * prefix_bytes : 0));
-        require(b.captured_bytes == (i == 0 || i == 10 ? prefix_bytes : 0));
-        if (i == 0 || i == 10) { require(b.cache_bytes > prefix_bytes); held = b.cache_bytes; }
+        require(b.captured_bytes == (capture ? prefix_bytes : 0));
+        require((b.capture_ns > 0) == (timed && capture));
+        require((b.restore_ns > 0) == (timed && (i == 0 || row.op == SessionOp::reuse)));
+        require(b.gdn_d2d_bytes == (device ? (capture + hit) * TokenCache::gdn_payload : 0));
+        require(b.gdn_status_bytes == (device ? (capture ? 4u : 0u) + (hit ? 8u : 0u) : 0));
+        if (capture) {
+            require(b.cache_bytes > prefix_bytes + (device ? TokenCache::gdn_allocation : 0));
+            held = b.cache_bytes;
+        }
         if (i == 5 || i == 12) held = 0;
         require(b.cache_bytes == held);
+        require(b.gdn_device_bytes == (device && held ? TokenCache::gdn_allocation : 0));
         if (i == 5) require(b.completion.stop_id == end_of_turn && b.pending == -1 && b.committed == 21);
         if (i == 6) require(b.committed == 31 && b.completion.ids.size() == 8);
         if (i == 7) require(b.pending == 9001 && b.committed == 19);
@@ -313,12 +342,13 @@ void replay_and_continuation() {
 
 void pressure_fallbacks() {
     const auto ids = prompt(23);
-    Harness stock, too_small(max_context, 1), late, restore;
+    Harness stock, too_small(max_context, 1, SessionGdn::host), late, restore(max_context, 1u << 20, SessionGdn::host);
     const auto row = request(SessionOp::restore, 9, 1);
     const auto cold = stock.run(request(SessionOp::split, 9, 1), ids);
     const auto rejected = too_small.run(row, ids);
     equivalent(cold, rejected);
     require(!rejected.reused && !rejected.captured_bytes && !rejected.restored_bytes && !rejected.cache_bytes);
+    require(rejected.capture_ns > 0 && !rejected.restore_ns);
     require(too_small.backend.windows == stock.backend.windows && too_small.backend.resets == 1);
 
     late.cache.late_capture_rejection = true;
@@ -332,6 +362,7 @@ void pressure_fallbacks() {
     const auto missed = restore.run(row, ids);
     equivalent(cold, missed);
     require(!missed.reused && missed.captured_bytes == 9 * sizeof(Token) && !missed.restored_bytes && !missed.cache_bytes);
+    require(missed.capture_ns > 0 && missed.restore_ns > 0);
     require(restore.backend.windows == std::vector<Window>{{0, 8}, {8, 1}, {0, 8}, {8, 1}, {9, 8}, {17, 6}});
     require(restore.backend.state == stock.backend.state && restore.backend.resets == 2);
 }
@@ -440,7 +471,7 @@ void context_and_validation() {
 } // namespace
 
 int main() {
-    ordinal_matrix();
+    for (auto mode : {SessionGdn::off, SessionGdn::host, SessionGdn::device}) ordinal_matrix(mode);
     segments_and_shared_cut();
     replay_and_continuation();
     pressure_fallbacks();
