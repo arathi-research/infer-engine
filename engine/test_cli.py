@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -10,10 +11,13 @@ def main():
     if len(sys.argv) != 3:
         raise SystemExit("usage: test_cli.py BINARY PACK")
     binary, pack = sys.argv[1:]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("STRATA_")}
+    env["CUDA_VISIBLE_DEVICES"] = ""
 
     def run(*args, input=b""):
         return subprocess.run([binary, "--pack", pack, *map(str, args)], input=input,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                              timeout=30, env=env)
 
     def rejected(*args, input=b"", mentions=None):
         result = run(*args, input=input)
@@ -114,6 +118,77 @@ def main():
                 result = run(*guarded, *options, input=grant)
                 assert result.returncode != 0 and result.stdout == b"R", (result.stdout, result.stderr)
                 assert not trace.exists()
+
+        cache = ("--session-cache-mib", "512")
+        rejected(*model, *cache, mentions=b"requires --requests-file")
+        rejected(*guarded, *cache, mentions=b"invalid session requests JSON")
+        for value in ("0", "4097", "-1", "+1", "1x", "", "4294967297"):
+            rejected(*guarded, "--session-cache-mib", value, mentions=b"invalid --session-cache-mib")
+        rejected(*guarded, "--session-cache-mib", mentions=b"missing value")
+        rejected(*guarded, *cache, *cache, mentions=b"duplicate option")
+        for flags in (("--prefill-mode", "batched"), ("--expert-slots", "auto"),
+                      ("--expert-slots", "4095"), ("--workers", "12"), ("--raw",),
+                      ("--max-tokens", "1"), ("--prompt", "hello"), capture,
+                      ("--study-file", root / "study", "--study-id", binding)):
+            rejected(*guarded, *cache, *flags)
+        rejected("--tokenize", "--requests-file", batch, *cache, mentions=b"--session-cache-mib")
+        assert not trace.exists()
+
+        prompt = "hello world"
+        chat = run("--tokenize", "--prompt", prompt)
+        assert chat.returncode == 0, chat.stderr
+        chat_len = len(json.loads(chat.stdout)["ids"])
+        raw_len = len(tokenized["ids"])
+        split = dict(op="split", owner="owner", workspace="work", revision="r1",
+                     share="snapshot", branch="private", prompt=prompt, generation=1,
+                     cut=chat_len - 1, max_tokens=1)
+        reset = dict(split, op="reset", cut=0)
+        append = dict(reset, op="append")
+        replay = dict(reset, op="replay")
+
+        def write_rows(*rows):
+            batch.write_text(json.dumps(rows), encoding="utf-8")
+
+        for rows in ((), (append,), (split, replay), (reset, dict(append, branch="other")),
+                     (reset, dict(replay, generation=2)), (split, dict(split, owner="")),
+                     (split, dict(split, prompt="")), (split, dict(split, max_tokens=0)),
+                     (split, dict(split, generation=True)), (split, dict(split, cut=0)),
+                     (split, dict(reset, cut=1)), (split, dict(split, extra=1)),
+                     (split, {k: v for k, v in split.items() if k != "share"}), (split,) * 33):
+            write_rows(*rows)
+            rejected(*guarded, *cache, mentions=b"invalid session requests JSON")
+        write_rows(dict(split, max_tokens=8192), split)
+        rejected(*guarded, *cache, "--context", str(chat_len + 1),
+                 mentions=b"invalid session requests JSON")  # Caps sum before context clipping.
+        for content in (
+            json.dumps([split]).replace('"cut":', '"\\u0063ut": 1, "cut":').encode(),
+            json.dumps([split]).encode() + b" trailing",
+            json.dumps([split]).encode().replace(b"hello world", b"\xff"),
+        ):
+            batch.write_bytes(content)
+            rejected(*guarded, *cache, mentions=b"invalid session requests JSON")
+
+        for cut in (chat_len, chat_len + 1):
+            write_rows(split, dict(split, cut=cut))
+            rejected(*guarded, *cache, mentions=b"nonempty suffix")
+        write_rows(reset, replay)
+        rejected(*guarded, *cache, "--context", str(chat_len + raw_len),
+                 mentions=b"session prompt does not fit context")
+
+        with batch.open("wb") as stream:
+            stream.truncate(8 * 1024 * 1024 + 1)
+        rejected(*guarded, *cache, mentions=b"exceeds 8 MiB")
+        fifo = root / "pipe"
+        os.mkfifo(fifo)
+        rejected(*model, "--requests-file", fifo, "--guarded", *cache, mentions=b"regular file")
+
+        write_rows(split, reset, replay, append)
+        rejected(*guarded, mentions=b"invalid request object")  # Typed JSON is opt-in.
+        for value, deny in (("1", b""), ("4096", b"X")):
+            result = run(*guarded, "--session-cache-mib", value, "--json",
+                         "--context", str(chat_len + 2 * (raw_len + 1) + 1), input=deny)
+            assert result.returncode == 1 and result.stdout == b"R", (result.stdout, result.stderr)
+            assert b"guard grant" in result.stderr, result.stderr
 
 
 if __name__ == "__main__":

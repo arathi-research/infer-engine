@@ -9,10 +9,12 @@ The evaluation fixtures included here are public benchmark material, not unseen 
 ## Single-session diagnostics
 
 The [standalone engine](../../README.md#build-and-run-the-standalone-engine)
-loads one model and resets its own session before each request in a batch.
-Requests do not share a conversation. This does **not** reset a serving
-session, change the picker or reserve a GPU. The checks below run on the
-host without inference.
+loads one model. Ordinary batch requests reset its session and do not share
+a conversation. The separate opt-in typed session mode can reuse scoped
+prefixes or append within one private process; see the
+[engine instructions](../../README.md#build-and-run-the-standalone-engine).
+Neither mode resets a serving session, changes the picker or reserves a GPU.
+The checks below run on the host without inference.
 
 ### What the engine commits
 
@@ -31,8 +33,8 @@ For a prompt of `P` tokens and `V` visible output tokens:
   With a one-token cap only the prompt is committed. A tie between the
   output cap and context limit is reported as `length`.
 
-A continuation would have to consume the pending token exactly once at
-the committed position. The trace is not a checkpoint or a resume API.
+A continuation must consume the pending token exactly once at the committed
+position. The trace itself is not a checkpoint or a resume API.
 
 ### Private boundary capture
 
@@ -90,10 +92,10 @@ do not establish GPU performance, kernel identity or long-context quality.
 
 Run from the repository root. The first target needs C++20 and Python 3,
 not Strata, CUDA, a pack or OpenSSL. It covers both generation paths,
-routing and the C++ trace writer with its Python reader. `test-head` is
-also CPU-only. It and the optional `diagnostics` build need OpenSSL
-development headers and `libcrypto` for the logit fingerprints; the
-ordinary engine does not.
+routing, typed requests, session replay and the C++ trace writer with
+its Python reader. `test-head` is also CPU-only. It and the optional
+`diagnostics` build need OpenSSL development headers and `libcrypto`
+for the logit fingerprints; the ordinary engine does not.
 
 ```bash
 make -C engine test

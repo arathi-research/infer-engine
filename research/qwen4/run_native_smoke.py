@@ -510,7 +510,7 @@ def _recover(h, isolation, operator, window, recovery, until):
         h.attest(row, plan['cfg'], STOCK_SHA, profile=Profile.SOLO)
         router = h._router_owner()
         _verify_window_return(window, owner, router)
-        if (plan.get('track') in (guard.NATIVE_PARITY, guard.NATIVE_PREFILL) and
+        if (plan.get('track') in guard.NATIVE_COMPARISONS and
                 os.path.lexists(recovery/'pollers-return.json')):
             # suspend() raised after restoring the collectors. Authenticate
             # handback only: this receipt cannot cover a measured interval.

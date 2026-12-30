@@ -24,6 +24,8 @@ def _capture_panel(h, win, records, *, protocol, capture, arm_proof, check_prefi
     plan, run = win.plan, win.run
     require(smoke._sealed(win.work/'router-before.json') == plan['router'], 'picker changed before comparison')
     bundles = {}
+    # The ticket, not the supplied request inventory, fixes the worker's row bound.
+    rows = protocol.NROWS if protocol.TRACK == guard.NATIVE_SESSION else 5
     for i, arm in enumerate(native_inputs.ORDER):
         win.budget((len(native_inputs.ORDER)-i) * protocol.ARM_SECONDS)
         isolation.paused(h)
@@ -31,7 +33,7 @@ def _capture_panel(h, win, records, *, protocol, capture, arm_proof, check_prefi
         smoke._unchanged(plan)
         binary, argv, digest = protocol.command(run, plan, arm)
         print(f'{arm}: starting isolated worker', flush=True)
-        native_worker.run_worker(win, binary, argv, digest, 5, arm=arm)
+        native_worker.run_worker(win, binary, argv, digest, rows, arm=arm)
         require(win.pending_unit is None, 'incomplete parity drain')
         isolation.paused(h)
         h._router_closed()

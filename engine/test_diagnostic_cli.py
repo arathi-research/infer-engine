@@ -25,6 +25,7 @@ def check(binary, pack, root, diagnostic):
     guarded = (*inputs, "--guarded")
     capture = ("--boundary-file", trace, "--boundary-id", "a" * 64)
     observed = (*guarded, *capture)
+    cache = ("--session-cache-mib", "512")
 
     def rejected(*args, expected=b"", deny=b"", override=None, occupied_logits=False, error=None):
         result = subprocess.run([binary, "--pack", pack, *map(str, args)],
@@ -108,7 +109,17 @@ def check(binary, pack, root, diagnostic):
         batch.write_text(json.dumps([dict(request, max_tokens=8193)]), encoding="utf-8")
         rejected(*guarded, *study_args, error=b"study batch exceeds pick limit")
         rejected(*guarded, *study_args, "--context", "256", expected=b"R")  # Cap picks by context.
+
+        typed = dict(request, op="reuse", owner="o", workspace="w", revision="r",
+                     share="s", branch="b", generation=1, cut=1)
+        batch.write_text(json.dumps([dict(typed, max_tokens=256)] * 32), encoding="utf-8")
+        for key in ("STRATA_VHEAD_BITPLANE", "STRATA_PREFILL_CPU_SHARE", "STRATA_UNKNOWN"):
+            rejected(*guarded, *cache, override={key: "1"}, error=override_error)
+        reject_default_overrides(*guarded, *cache)
+        rejected(*guarded, *cache, "--prefill-mode", "verifier", expected=b"R")
         return
+    rejected(*observed, *cache, error=b"unknown option: --session-cache-mib")
+    rejected("--tokenize", "--requests-file", batch, *cache, error=b"unknown option: --session-cache-mib")
     rejected(*observed, "--prefill-mode", "verifier")
     rejected(*observed, *study_args)
 

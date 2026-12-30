@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -20,6 +21,7 @@ struct Config {
     int expert_slots = 4096;
     bool batched_prefill = false;
     bool auto_expert_slots = false;
+    std::size_t session_cache_bytes = 0;
 };
 
 struct Completion {

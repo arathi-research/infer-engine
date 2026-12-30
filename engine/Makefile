@@ -10,7 +10,7 @@ endif
 out := $(abspath $(OUT))
 makefile := $(lastword $(MAKEFILE_LIST))
 common_units := model ple experts tokenizer boundary
-units := main runtime prefill study placement $(common_units)
+units := main runtime prefill study placement session_image session_request $(common_units)
 diagnostic_units := reference head head_capture
 objects = $(addprefix $(out)/,$(addsuffix .o,$(1)))
 binary := $(out)/infer-engine
@@ -18,12 +18,13 @@ diagnostic := $(out)/infer-diagnostic
 reference := $(out)/infer-reference
 regular_objects := $(call objects,$(units))
 observed_objects := $(call objects,$(common_units) head head_capture)
-diagnostic_objects := $(call objects,main-diagnostic runtime prefill study placement) $(observed_objects)
+diagnostic_objects := $(call objects,main-diagnostic runtime prefill study placement session_image) $(observed_objects)
 reference_objects := $(call objects,main-reference reference) $(observed_objects)
 main_variants := $(call objects,main-diagnostic main-reference)
-cpu_tests := test_generation test_reference test_routes test_boundary test_boundary_bridge test_study test_placement
+cpu_tests := test_generation test_reference test_routes test_boundary test_boundary_bridge test_study test_placement \
+	test_session_driver test_image_layout test_prefix_store test_session_tape test_session_request
 cpu_binaries := $(addprefix $(out)/,$(cpu_tests))
-cpu_objects := $(addprefix $(out)/cpu/,$(addsuffix .o,$(cpu_tests) boundary test_head head))
+cpu_objects := $(addprefix $(out)/cpu/,$(addsuffix .o,$(cpu_tests) boundary test_head head session_request))
 
 cuda_target := $(CUDA_ROOT)/targets/x86_64-linux
 cuda_lib := $(CUDA_ROOT)/lib64
@@ -89,10 +90,17 @@ test: $(cpu_binaries)
 	'$(out)/test_boundary'
 	'$(out)/test_study'
 	'$(out)/test_placement'
+	'$(out)/test_session_driver'
+	'$(out)/test_image_layout'
+	'$(out)/test_prefix_store'
+	'$(out)/test_session_tape'
+	'$(out)/test_session_request'
 	python3 -B '$(CURDIR)/../research/qwen4/test_native_bridge.py' '$(out)/test_boundary_bridge'
 
 test-head: $(out)/test_head
 	'$(out)/test_head'
+
+$(out)/test_session_request: $(out)/cpu/session_request.o
 
 $(out)/test_head: $(out)/cpu/test_head.o $(out)/cpu/head.o
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $^ -o '$@' -lcrypto $(LDLIBS)

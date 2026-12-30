@@ -134,6 +134,8 @@ jobs:
           test_native_capture test_native_arm_proof test_native_parity
           test_native_study test_native_study_capture test_native_prefill_plan test_native_prefill_result
           test_native_placement_replay
+          test_native_session_capture test_native_session_inputs test_native_session_oracle
+          test_native_session_plan test_native_session_result
 
   epoch:
     if: github.event_name == 'pull_request' && (startsWith(github.head_ref, 'epoch/') || contains(github.event.pull_request.labels.*.name, 'epoch'))

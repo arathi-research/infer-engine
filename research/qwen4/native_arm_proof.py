@@ -10,9 +10,9 @@ from math import isfinite
 from pathlib import Path
 import re
 
-from native_worker import MAX_OUTPUT, PROPERTIES, TRIAL_SECONDS
+from native_worker import (MAX_OUTPUT, PROPERTIES, TRIAL_SECONDS, _ARM_NAMES,
+                           _bound_session_command, _has_session_option)
 
-_ARM_NAMES = ('A1', 'B1', 'B2', 'A2')
 _PHASES = ('startup', 'R', 'initializing', 'G', 'running', 'D')
 _GIB = 1 << 30
 
@@ -67,7 +67,9 @@ def _command(folder, binary, argv, unit):
           isinstance(argv, list) and all(isinstance(arg, str) and '\0' not in arg for arg in argv) and
           argv.count('--guarded') == 1 and Path(_arg(argv, '--requests-file')).is_absolute(),
           'invalid native parity invocation')
-    if '--study-file' in argv:
+    if _has_session_option(argv):
+        _need(_bound_session_command(folder, binary, argv), 'invalid native session invocation')
+    elif '--study-file' in argv:
         _need(binary == folder.parent.parent / 'infer-engine' and
               argv[-6:] == ['--prefill-mode', 'verifier' if folder.name[0] == 'A' else 'batched',
                             '--study-file', str(folder / 'study.jsonl'), '--study-id',
@@ -229,11 +231,16 @@ def verify(folder: Path, binary: Path, argv: list[str], binary_sha: str, boot: s
         first = timeline.memory(request['before'])
         _need(_floor(request['before'], 8), 'unsafe native admission sample')
 
+        session = _has_session_option(argv)
+        rows = 5
+        if session:
+            from native_session_inputs import NROWS
+            rows = NROWS
         receipt = _records(folder, 'receipt.json', single=True)
         size = receipt['bytes']
         load, output, elapsed = (receipt[key] for key in ('load_at', 'output_at', 'elapsed_s'))
         _need(type(receipt['rc']) is int and receipt['rc'] == 0 and
-              type(receipt['rows']) is int and receipt['rows'] == 5 and _int(size, 15) and size <= MAX_OUTPUT and
+              type(receipt['rows']) is int and receipt['rows'] == rows and _int(size, 3 * rows) and size <= MAX_OUTPUT and
               all(_time(x) for x in (load, output, elapsed, receipt['load_and_generate_s'])) and load < output and
               receipt['load_and_generate_s'] == output - load, 'unsuccessful native worker receipt')
         (first_sample, first_live), last_live, device = _safety(_records(folder, 'safety.jsonl'), timeline, first,
@@ -244,9 +251,12 @@ def verify(folder: Path, binary: Path, argv: list[str], binary_sha: str, boot: s
         # deadline, and the elapsed receipt is taken after the last drain row.
         _need(max(first, first_live - 3, last - elapsed) <= first_sample and
               last_live - first_sample < TRIAL_SECONDS, 'inconsistent native launch or exit timing')
-        return dict(invocation=owner['invocation'], unit=owner['unit'], first=float(first), last=float(last),
-                    samples=timeline.samples, min_gpu_mib=timeline.min_gpu,
-                    min_available_bytes=timeline.min_available, bytes=size)
+        proof = dict(invocation=owner['invocation'], unit=owner['unit'], first=float(first), last=float(last),
+                     samples=timeline.samples, min_gpu_mib=timeline.min_gpu,
+                     min_available_bytes=timeline.min_available, bytes=size)
+        if session:
+            proof['load_and_generate_s'] = receipt['load_and_generate_s']
+        return proof
     except (OSError, KeyError, TypeError, AttributeError, OverflowError, RecursionError, UnicodeError,
             json.JSONDecodeError):
         raise ValueError('invalid native proof evidence') from None

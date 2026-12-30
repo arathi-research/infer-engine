@@ -88,6 +88,10 @@ class Reference:
         need(self.decode(ids) == text, 'reference prompt decoding mismatch')
         return text, ids
 
+    def raw(self, text):
+        """Encode a literal continuation without chat framing or special-token parsing."""
+        return self._tokenizer.encode(text, parse_special=False)
+
     def decode(self, ids):
         return self._tokenizer.decode(ids)
 

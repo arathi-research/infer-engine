@@ -12,6 +12,10 @@
 #ifndef INFER_DIAGNOSTIC
 #include "study.hpp"
 #endif
+#if !defined(INFER_DIAGNOSTIC) && !defined(INFER_REFERENCE)
+#define INFER_SESSION_CLI
+#include "session_request.hpp"
+#endif
 
 #include <cuda_runtime_api.h>
 #include <json-c/json.h>
@@ -108,6 +112,9 @@ Options parse(int argc, char** argv) {
 #else
             std::cout << "Usage: infer-engine --pack PATH [--native PATH --ple-gguf PATH] [--context N] [--max-tokens N] [--workers N] [--expert-slots N|auto] [--raw] [--prompt TEXT | --prompt-file PATH | --requests-file PATH] [--json] [--tokenize] [--prefill-mode verifier|batched] [--guarded [--boundary-file PATH --boundary-id HEX | --study-file PATH --study-id HEX]]\n"
                       << "Expert slots: 0-10240 (default 4096), or auto for conservative static placement (13 workers; no tokenization, boundary capture or STRATA_ overrides).\n";
+#ifdef INFER_SESSION_CLI
+            std::cout << "Session requests: --requests-file PATH --session-cache-mib N (1-4096), optionally --guarded.\n";
+#endif
 #endif
             return o;
         }
@@ -122,6 +129,9 @@ Options parse(int argc, char** argv) {
                 key != "--requests-file" && key != "--boundary-file" && key != "--boundary-id"
 #ifndef INFER_DIAGNOSTIC
                 && key != "--prefill-mode" && key != "--study-file" && key != "--study-id"
+#endif
+#ifdef INFER_SESSION_CLI
+                && key != "--session-cache-mib"
 #endif
                 )
                 fail("unknown option: " + key);
@@ -143,6 +153,10 @@ Options parse(int argc, char** argv) {
             else if (key == "--prompt") o.prompt = value;
             else if (key == "--prompt-file") o.prompt_file = value;
             else if (key == "--requests-file") o.requests_file = value;
+#ifdef INFER_SESSION_CLI
+            else if (key == "--session-cache-mib")
+                o.config.session_cache_bytes = static_cast<size_t>(number(value, 1, 4096, key)) * 1024 * 1024;
+#endif
             else if (key == "--boundary-file") o.boundary_file = value;
             else if (key == "--boundary-id") o.boundary_id = value;
 #ifndef INFER_DIAGNOSTIC
@@ -159,6 +173,16 @@ Options parse(int argc, char** argv) {
     if (sources > 1) fail("prompt sources are mutually exclusive");
     if (o.seen.count("--requests-file") && (o.raw || o.seen.count("--max-tokens"))) fail("requests-file disallows raw and max-tokens");
     if (o.guarded && (!o.seen.count("--requests-file") || o.tokenize)) fail("guarded requires inference with requests-file");
+#ifdef INFER_SESSION_CLI
+    if (o.config.session_cache_bytes) {
+        if (!o.seen.count("--requests-file") || o.tokenize || o.config.batched_prefill ||
+            o.seen.count("--boundary-file") || o.seen.count("--boundary-id") ||
+            o.seen.count("--study-file") || o.seen.count("--study-id"))
+            fail("--session-cache-mib requires --requests-file with verifier inference and no boundary or study");
+        if (o.config.auto_expert_slots || o.config.expert_slots != 4096 || o.config.workers != 13)
+            fail("--session-cache-mib requires 4096 expert slots and 13 workers");
+    }
+#endif
 #ifndef INFER_DIAGNOSTIC
     if (o.config.auto_expert_slots) {
         if (o.tokenize) fail("auto expert slots do not support tokenization");
@@ -223,6 +247,42 @@ std::string read_file(const std::string& path) {
     return read_stream(in);
 }
 
+#ifdef INFER_SESSION_CLI
+std::string read_session_file(const std::string& path) {
+    constexpr off_t limit = 8 * 1024 * 1024;
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) fail("cannot open session requests file");
+    struct File {
+        int fd;
+        ~File() { ::close(fd); }
+    } file{fd};
+    struct stat status{};
+    if (::fstat(file.fd, &status) != 0 || !S_ISREG(status.st_mode))
+        fail("session requests file must be a regular file");
+    if (status.st_size < 0 || status.st_size > limit) fail("session requests file exceeds 8 MiB");
+
+    const auto read = [fd](char* out, size_t count) {
+        ssize_t n;
+        do { n = ::read(fd, out, count); } while (n < 0 && errno == EINTR);
+        if (n < 0) fail("cannot read session requests file");
+        return static_cast<size_t>(n);
+    };
+    std::string data(static_cast<size_t>(status.st_size), '\0');
+    for (size_t pos = 0; pos < data.size();) {
+        const auto n = read(data.data() + pos, data.size() - pos);
+        if (n == 0) fail("session requests file changed during read");
+        pos += n;
+    }
+    char extra;
+    if (read(&extra, 1)) fail("session requests file changed during read");
+    return data;
+}
+
+bool session_raw(infer::SessionOp op) {
+    return op == infer::SessionOp::append || op == infer::SessionOp::replay;
+}
+#endif
+
 Json requests(const std::string& path, bool allow_empty) {
     std::string data = read_file(path);
     if (data.size() >= static_cast<size_t>(INT_MAX)) fail("requests file is too large");
@@ -275,8 +335,8 @@ Json ids_json(const std::vector<std::int32_t>& ids) {
     for (auto id : ids) json_object_array_add(array.get(), json_object_new_int(id));
     return array;
 }
-void print_json(const std::vector<std::int32_t>& ids, const std::string& text,
-                const infer::Completion* completion, size_t prompt_tokens) {
+Json output_json(const std::vector<std::int32_t>& ids, const std::string& text,
+                 const infer::Completion* completion, size_t prompt_tokens) {
     if (text.size() > static_cast<size_t>(INT_MAX)) fail("output too large for JSON");
     Json result(json_object_new_object(), json_object_put);
     if (!result) fail("cannot allocate JSON object");
@@ -289,6 +349,40 @@ void print_json(const std::vector<std::int32_t>& ids, const std::string& text,
         json_object_object_add(result.get(), "finish_reason", json_object_new_string(completion->finish_reason.c_str()));
         json_object_object_add(result.get(), "stop_id", completion->stop_id < 0 ? nullptr : json_object_new_int(completion->stop_id));
     }
+    return result;
+}
+
+#ifdef INFER_SESSION_CLI
+const char* session_op_name(infer::SessionOp op) {
+    switch (op) {
+    case infer::SessionOp::split: return "split";
+    case infer::SessionOp::save: return "save";
+    case infer::SessionOp::restore: return "restore";
+    case infer::SessionOp::reuse: return "reuse";
+    case infer::SessionOp::append: return "append";
+    case infer::SessionOp::reset: return "reset";
+    case infer::SessionOp::replay: return "replay";
+    }
+    fail("invalid session operation");
+}
+
+Json session_json(infer::SessionOp op, const infer::SessionResult& result) {
+    Json obj(json_object_new_object(), json_object_put);
+    if (!obj) fail("cannot allocate JSON object");
+    json_object_object_add(obj.get(), "op", json_object_new_string(session_op_name(op)));
+    json_object_object_add(obj.get(), "committed", json_object_new_int64(result.committed));
+    json_object_object_add(obj.get(), "pending", result.pending == -1 ? nullptr : json_object_new_int(result.pending));
+    json_object_object_add(obj.get(), "reused", json_object_new_uint64(result.reused));
+    json_object_object_add(obj.get(), "captured_bytes", json_object_new_uint64(result.captured_bytes));
+    json_object_object_add(obj.get(), "restored_bytes", json_object_new_uint64(result.restored_bytes));
+    json_object_object_add(obj.get(), "cache_bytes", json_object_new_uint64(result.cache_bytes));
+    json_object_object_add(obj.get(), "first_ns", json_object_new_int64(result.first_ns));
+    json_object_object_add(obj.get(), "elapsed_ns", json_object_new_int64(result.elapsed_ns));
+    return obj;
+}
+#endif
+
+void print_json(const Json& result) {
     std::cout << json_object_to_json_string_ext(result.get(), JSON_C_TO_STRING_PLAIN) << '\n';
     if (!std::cout) fail("stdout write failed");
 }
@@ -296,10 +390,11 @@ void print_json(const std::vector<std::int32_t>& ids, const std::string& text,
 int run(int argc, char** argv) {
     Options o = parse(argc, argv);
     if (o.seen.count("--help")) return 0;
+    const bool session_requested = o.config.session_cache_bytes != 0;
 #ifdef INFER_DIAGNOSTIC
     const bool isolated = true;
 #else
-    const bool isolated = !o.study_file.empty();
+    const bool isolated = !o.study_file.empty() || session_requested;
 #endif
 #ifdef INFER_DIAGNOSTIC
     const bool check_overrides = isolated;
@@ -315,7 +410,8 @@ int run(int argc, char** argv) {
             const auto eq = variable.find('=');
             if (eq == std::string_view::npos || variable.substr(eq) != "=1" ||
                 std::find(injected.begin(), injected.end(), variable.substr(0, eq)) == injected.end())
-                fail("diagnostics, study and auto expert slots disallow STRATA_ environment overrides");
+                fail(session_requested ? "session requests disallow STRATA_ environment overrides"
+                                       : "diagnostics, study and auto expert slots disallow STRATA_ environment overrides");
         }
     }
     if (isolated) {
@@ -327,13 +423,21 @@ int run(int argc, char** argv) {
 #endif
     Json batch(nullptr, json_object_put);
     std::string single;
+#ifdef INFER_SESSION_CLI
+    std::vector<infer::SessionRequest> session_batch;
+    if (session_requested) session_batch = infer::session_requests(read_session_file(o.requests_file));
+    else
+#endif
     if (o.seen.count("--requests-file")) batch = requests(o.requests_file, o.tokenize);
     else if (o.seen.count("--prompt")) single = o.prompt;
     else if (o.seen.count("--prompt-file")) single = read_file(o.prompt_file);
     else single = read_stream(std::cin);
-    if (!batch && single.empty() && !o.tokenize) fail("prompt must not be empty");
+    if (!session_requested && !batch && single.empty() && !o.tokenize) fail("prompt must not be empty");
 
-    const size_t count = batch ? json_object_array_length(batch.get()) : 1;
+    size_t count = batch ? json_object_array_length(batch.get()) : 1;
+#ifdef INFER_SESSION_CLI
+    if (session_requested) count = session_batch.size();
+#endif
 #ifndef INFER_DIAGNOSTIC
     const bool study_requested = !o.study_file.empty();
     // Match the request and panel-pick limits enforced by StudyFile.
@@ -355,7 +459,7 @@ int run(int argc, char** argv) {
             total += ids.size();
             encoded.push_back(std::move(ids));
         }
-        for (const auto& ids : encoded) print_json(ids, tokenizer.decode(ids), nullptr, 0);
+        for (const auto& ids : encoded) print_json(output_json(ids, tokenizer.decode(ids), nullptr, 0));
         return 0;
     }
     // Validate every request before acquiring a GPU or loading model weights. Do not retain batch token vectors.
@@ -365,7 +469,24 @@ int run(int argc, char** argv) {
 #else
     int remaining_picks = 8192;
 #endif
+#ifdef INFER_SESSION_CLI
+    size_t minimum_input = 0;
+#endif
     for (size_t i = 0; i < count; ++i) {
+#ifdef INFER_SESSION_CLI
+        if (session_requested) {
+            const auto& row = session_batch[i];
+            const bool raw = session_raw(row.op);
+            const auto ids = tokenizer.encode(row.prompt, raw);
+            // Continuations must fit even if all earlier requests stopped immediately.
+            // Runtime checks the actual cursor (including emitted tokens) at generation.
+            minimum_input = (raw ? minimum_input : 0) + ids.size();
+            if (ids.empty() || minimum_input >= static_cast<size_t>(o.config.context))
+                fail("session prompt does not fit context");
+            if (static_cast<size_t>(row.cut) >= ids.size()) fail("session cut must leave a nonempty suffix");
+            continue;
+        }
+#endif
         auto ids = tokenizer.encode(prompt_at(i), o.raw);
         if (ids.empty() || ids.size() >= static_cast<size_t>(o.config.context)) fail("prompt does not fit context");
 #ifdef INFER_DIAGNOSTIC
@@ -401,6 +522,18 @@ int run(int argc, char** argv) {
 #endif
         Session runtime(o.config);
         for (size_t i = 0; i < count; ++i) {
+#ifdef INFER_SESSION_CLI
+            if (session_requested) {
+                const auto& row = session_batch[i];
+                const auto ids = tokenizer.encode(row.prompt, session_raw(row.op));
+                const auto session = runtime.generate_session(row, ids);
+                auto result = output_json(session.completion.ids, tokenizer.decode(session.completion.ids),
+                                          &session.completion, ids.size());
+                json_object_object_add(result.get(), "session", session_json(row.op, session).release());
+                print_json(result);
+                continue;
+            }
+#endif
             auto ids = batch ? tokenizer.encode(prompt_at(i), o.raw) : std::move(single_ids);
             int limit = batch ? request_limit(json_object_array_get_idx(batch.get(), i)) : o.max_tokens;
 #ifdef INFER_DIAGNOSTIC
@@ -410,7 +543,7 @@ int run(int argc, char** argv) {
                                                study ? &*study : nullptr);
 #endif
             std::string text = tokenizer.decode(completion.ids);
-            if (o.json || batch) print_json(completion.ids, text, &completion, ids.size());
+            if (o.json || batch) print_json(output_json(completion.ids, text, &completion, ids.size()));
             else { std::cout << text; if (!std::cout) fail("stdout write failed"); }
         }
         std::cout.flush();
