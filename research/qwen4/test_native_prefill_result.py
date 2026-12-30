@@ -3,6 +3,7 @@ from contextlib import contextmanager, nullcontext
 import hashlib
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from threading import Event
@@ -147,6 +148,16 @@ class PrefillController(unittest.TestCase):
             self.assertEqual((report['outcome'], report['difference'], report['coding']), ('mismatch', _MISMATCH, None))
             with self.assertRaisesRegex(RuntimeError, 'incomplete study comparison'):
                 result.finalize(self.run, self.plan, dict(captured, difference=None), self.proof, None)
+
+    def test_standalone_replay_refuses_wrong_seal_without_host_or_inherited_modules(self):
+        smoke._durable(self.run/'diagnostic.json', {})
+        result = subprocess.run(
+            [sys.executable, '-B', controller.__file__, 'replay', '--run', str(self.run),
+             '--decision-sha256', '0'*64], cwd=self.data, env={'INFER_DATA_DIR': str(self.data)},
+            capture_output=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b'')
+        self.assertIn(b'unrecognized study decision seal', result.stderr)
 
     def test_replay_preserves_grade_without_grading_or_accepting_stale_seals(self):
         captured = self.capture(self.oracle)

@@ -5,7 +5,6 @@ from pathlib import Path
 
 import deep256_campaign_guard as guard
 from deep256_campaign_guard import require
-from deep256_campaign_handoff import _Evidence
 import native_inputs
 import native_parity_result as parity
 import native_prefill_plan as ticket
@@ -72,7 +71,7 @@ def replay(run, decision_sha):
     """Recheck a decision by its private file SHA-256 without a live ledger or grader."""
     root = Path(os.environ['INFER_DATA_DIR'])/'qwen4-trial/optimization'
     guard.private(run, root, ticket.ISSUE)
-    files = _Evidence(run)
+    files = parity.handoff._Evidence(run)
     raw = files.read('diagnostic.json')
     require(files.files['diagnostic.json'] == decision_sha, 'unrecognized study decision seal')
     saved = json.loads(raw)
