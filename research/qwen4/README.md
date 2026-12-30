@@ -155,6 +155,21 @@ python3 -B research/qwen4/run_native_repairs.py replay \
   --run "$RUN213" --decision-sha256 "$DECISION_SHA256"
 ```
 
+### Native checkpoint payback · public 215
+
+[The payback comparison](run_native_payback.py) varies the saved prefix,
+not the repair prompts. The first request includes the cost of saving;
+the next two use distinct branches. Compare the cumulative cost after one,
+two and three tasks at each cut. The revision-only miss and return to the
+original revision are correctness controls, not additional solutions.
+
+To check the original evidence without reserving the GPU or regrading:
+
+```bash
+python3 -B research/qwen4/run_native_payback.py replay \
+  --run "$RUN215" --decision-sha256 "$DECISION_SHA256"
+```
+
 ### Historical offline fixtures
 
 Historical artifact locations are supplied explicitly, without defaults. Set only

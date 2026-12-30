@@ -37,10 +37,14 @@ class Ledger(session._Ledger):
         super().__init__(run, attempt, plan, issue=ISSUE, track=TRACK, validate=validate)
 
 
-def _check_identity(plan):
+def _check_ticket(plan, *, issue, track, parent, kind):
     require(type(plan) is dict and type(plan.get('issue')) is int and
             (plan['issue'], plan.get('track'), plan.get('parent'), plan.get('binary_sha256')) ==
-            (ISSUE, TRACK, PARENT, BINARY_SHA), 'unapproved repair ticket, parent or binary')
+            (issue, track, parent, BINARY_SHA), f'unapproved {kind} ticket, parent or binary')
+
+
+def _check_identity(plan):
+    _check_ticket(plan, issue=ISSUE, track=TRACK, parent=PARENT, kind='repair')
 
 
 def validate(plan, digest, now):
@@ -54,6 +58,16 @@ def command(run, plan, arm):
     return session.command(run, plan, arm)
 
 
+def _clean_completed(result, *, parent, handoff, outcome):
+    host = result['host']
+    return (result['plan_sha256'] == parent and result['proof_sha256'] == handoff and
+            result['outcome'] == outcome and type(result['arms']) is int and result['arms'] == 4 and
+            result['difference'] is None and result['interruption'] == 'completed' and
+            result['restored'] is True and result['deployment'] is False and
+            host['clean'] is True and host['observer_warning'] is False and
+            host['swap_in_pages'] == host['swap_out_pages'] == host['terminal_swap_in'] == 0)
+
+
 def _predecessor(h, parent):
     import native_session_result
 
@@ -61,14 +75,9 @@ def _predecessor(h, parent):
                                           plan_sha=PARENT, proof_sha=HANDOFF, receipts=RECEIPTS)
     require(previous['binary_sha256'] == BINARY_SHA, 'wrong session parent binary')
     result = native_session_result.replay(parent, RECEIPTS['diagnostic.json'])
-    host, coding = result['host'], result['coding']
-    require(result['plan_sha256'] == PARENT and result['proof_sha256'] == HANDOFF and
-            result['outcome'] == 'equal' and type(result['arms']) is int and result['arms'] == 4 and
-            result['difference'] is None and result['interruption'] == 'completed' and
-            result['restored'] is True and result['deployment'] is False and
-            type(coding) is dict and coding.get('verified') is True and
-            host['clean'] is True and host['observer_warning'] is False and
-            host['swap_in_pages'] == host['swap_out_pages'] == host['terminal_swap_in'] == 0,
+    coding = result['coding']
+    require(_clean_completed(result, parent=PARENT, handoff=HANDOFF, outcome='equal') and
+            type(coding) is dict and coding.get('verified') is True,
             'unrecognized session result or unverified clean handback')
     return previous, session.smoke._sealed(parent/'recovery/verified.json')
 

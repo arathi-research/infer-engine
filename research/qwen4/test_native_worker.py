@@ -148,6 +148,8 @@ class ArmFolderTest(unittest.TestCase):
                     ('native-session', argv, 13, 'A1', 'requires a bound arm'),
                     ('native-repairs', argv, 13, None, 'requires an arm'),
                     ('native-repairs', argv, 13, 'A1', 'requires a bound arm'),
+                    ('native-payback', argv, 13, None, 'requires an arm'),
+                    ('native-payback', argv, 13, 'A1', 'requires a bound arm'),
                     ('native-cli', [*argv, '--session-cache-mib', '512'], 5, None, 'requires a bound arm'),
                     ('native-cli', [*argv, '--session-cache-mib=512'], 5, None, 'requires a bound arm'),
                     ('native-parity', [*argv, '--session-cache-mib', '512'], 5, 'A1', 'requires a bound arm'),
@@ -211,14 +213,15 @@ class SessionArmFolderTest(unittest.TestCase):
                 self.assertEqual(self.create(arm), self.window.work/arm)
         self.assertFalse((self.root/'requests.json').exists())
 
-    def test_repair_ticket_cannot_borrow_the_earlier_session_grant(self):
-        self.plan['track'] = 'native-repairs'
-        with self.assertRaises(ValueError):
-            self.create()
-        self.plan['issue'] = 213
-        with self.assertRaises(RuntimeError):
-            self.create()
-        self.assertFalse((self.window.work/'A1').exists())
+    def test_new_comparisons_cannot_borrow_an_earlier_session_grant(self):
+        for track, issue in (('native-repairs', 213), ('native-payback', 215)):
+            self.plan['track'] = track
+            with self.subTest(track=track), self.assertRaises(ValueError):
+                self.create()
+            self.plan['issue'] = issue
+            with self.subTest(issue=issue), self.assertRaises(RuntimeError):
+                self.create()
+            self.assertFalse((self.window.work/'A1').exists())
 
     def test_rejects_unbound_requests_flags_binary_and_rows(self):
         argv = self.args('A1')
