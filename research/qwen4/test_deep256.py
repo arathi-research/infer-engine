@@ -138,6 +138,16 @@ class HandoffTest(unittest.TestCase):
             self.assertEqual([x.args for x in ctl.call_args_list],[('stop',h.guard.ROUTER),('start',h.guard.ROUTER)])
             self.assertEqual(h.guard.load(Path(d)/'router-after.json')['invocation'],'new')
 
+    def test_no_stop_after_replacement_since_freeze(self):
+        with (tempfile.TemporaryDirectory() as d, patch.object(h.hr, 'assert_switch_lease'),
+              patch.object(h, '_router_owner', return_value={'invocation': 'replacement'}),
+              patch.object(h.rt, 'systemctl') as ctl):
+            with self.assertRaisesRegex(h.Blocked, 'generation changed'):
+                with h._private_router(Path(d), expected={'invocation': 'frozen'}):
+                    self.fail('accepted replacement picker')
+            ctl.assert_not_called()
+            self.assertFalse((Path(d)/'router-before.json').exists())
+
     def test_no_router_stop_on_client_or_generation_drift(self):
         for target in ('clients','same_owner'):
             with tempfile.TemporaryDirectory() as d, patch.object(h.hr,'assert_switch_lease'), \

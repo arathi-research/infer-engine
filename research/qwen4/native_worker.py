@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import select
 import shutil
+import stat
 import subprocess
 
 MAX_OUTPUT = 4 << 20
@@ -57,7 +58,53 @@ def _receive(proc, marker, limit, rows, deadline, observe, now):
             return payload
 
 
-def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int) -> list[dict]:
+def _arm_folder(window, binary, argv, binary_sha, rows, arm):
+    import native_parity_plan as ticket
+
+    plan = window.plan
+    if (plan['track'] != ticket.TRACK or type(plan['issue']) is not int or plan['issue'] != ticket.ISSUE or
+            arm not in ticket.native_inputs.ORDER or rows != 5 or window.pending_unit is not None):
+        raise ValueError('invalid native parity arm')
+
+    run = window.run
+    work = run/'comparison'
+    folder = work/arm
+    requests = run/'requests.json'
+    spec = plan['diagnostic']['specs'][arm]
+    base = plan['argv']
+    if (window.work != work or len(spec['requests']) != rows or
+            base[-3:] != ['--requests-file', str(requests), '--guarded'] or
+            '--boundary-file' in base or '--boundary-id' in base or
+            (binary, argv, binary_sha) != ticket.command(run, plan, arm)):
+        raise ValueError('unbound native parity invocation')
+
+    for path in (run, work):
+        st = path.lstat()
+        if (path.resolve(strict=True) != path or not stat.S_ISDIR(st.st_mode) or
+                stat.S_IMODE(st.st_mode) != 0o700 or st.st_uid != os.getuid()):
+            raise ValueError('unprotected native parity directory')
+    request_stat = requests.lstat()
+    if not stat.S_ISREG(request_stat.st_mode) or request_stat.st_uid != os.getuid() or request_stat.st_nlink != 1:
+        raise ValueError('invalid native parity requests file')
+
+    # Never reopen or clean up an arm that was started, including a failed arm.
+    parent = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if not os.path.samestat(os.fstat(parent), st):
+            raise ValueError('native parity directory changed')
+        os.mkdir(arm, mode=0o700, dir_fd=parent)
+        created = os.stat(arm, dir_fd=parent, follow_symlinks=False)
+        if (not stat.S_ISDIR(created.st_mode) or stat.S_IMODE(created.st_mode) != 0o700 or
+                created.st_uid != os.getuid() or folder.resolve(strict=True) != folder or
+                not os.path.samestat(created, folder.lstat())):
+            raise ValueError('invalid native parity arm directory')
+    finally:
+        os.close(parent)
+    return folder
+
+
+def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int, *,
+               arm: str | None = None) -> list[dict]:
     # Imports are deferred so independent framing checks remain portable.
     import deep256_campaign_device as device
     import deep256_host as h
@@ -71,6 +118,7 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
          argv.count('--requests-file') == 1, 'invalid native invocation')
     index = argv.index('--requests-file')
     need(index + 1 < len(argv) and Path(argv[index + 1]).is_absolute(), 'invalid requests path')
+    need(arm is not None or window.plan['track'] != 'native-parity', 'native parity requires an arm')
     need(guard.sha(binary) == binary_sha, 'native binary drift')
     window.budget(185)
     h.hr.assert_switch_lease(h.rt, retained=True)
@@ -84,8 +132,11 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
     before = h.rt.memory_sample()
     need(before['gpu_free_mib'] >= 1536 and before['mem_available_bytes'] >= 8 << 30 and
          shutil.disk_usage(window.work).free >= 16 << 30, 'native admission floor')
-    folder = window.work / 'native-worker'
-    folder.mkdir(mode=0o700)
+    if arm is None:
+        folder = window.work/'native-worker'
+        folder.mkdir(mode=0o700)
+    else:
+        folder = _arm_folder(window, binary, argv, binary_sha, rows, arm)
     env = {'HOME': str(folder), 'PATH': '/usr/bin:/bin', 'CUDA_VISIBLE_DEVICES': '0',
            'CUDA_DEVICE_ORDER': 'PCI_BUS_ID'}
     command = ['systemd-run', '--user', '--quiet', '--pipe', '--collect', '--wait', '--unit='+unit,

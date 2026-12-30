@@ -152,11 +152,12 @@ def _router_closed():
 
 
 @contextmanager
-def _private_router(work):
+def _private_router(work, *, expected=None):
     # Discovery GETs can open sockets even with the exclusive switch lease.
     # Close the public listener, not the client guard. Never change enablement.
     hr.assert_switch_lease(rt,retained=True)
     owner = _router_owner()
+    need(expected is None or owner == expected, 'picker generation changed before stop')
     save(work/'router-before.json',owner)
     clients()
     same_owner(rt.unit_info(guard.ROUTER),owner)
@@ -631,7 +632,7 @@ def window(run, work, *, campaign=None):
         released = False
         result = owner
         try:
-            with _private_router(work):
+            with _private_router(work, expected=campaign.plan.get('router') if campaign else None):
                 try:
                     if campaign:
                         campaign.before_stop(owner, previous)
