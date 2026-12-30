@@ -24,6 +24,9 @@ jobs:
           persist-credentials: false
       - name: Test native generation without CUDA
         run: make -C engine OUT="$RUNNER_TEMP/infer-engine" test
+      - name: Test local canary input validation and private listener
+        working-directory: scripts
+        run: python3 -B -m unittest -v test_native_chat test_native_canary
       - name: Test streaming, raw grading and promotion decisions
         working-directory: research/qwen4
         run: >-
@@ -147,6 +150,7 @@ jobs:
           test_native_qualify_inputs test_native_qualify_plan test_native_qualify_oracle test_native_qualify_score
           test_native_release test_native_tail
           test_native_long_inputs test_native_long_oracle test_native_long_plan
+          test_native_canary_cases test_native_canary_projects test_native_canary_result
 
   epoch:
     if: github.event_name == 'pull_request' && (startsWith(github.head_ref, 'epoch/') || contains(github.event.pull_request.labels.*.name, 'epoch'))

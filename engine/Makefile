@@ -3,30 +3,34 @@ OUT ?= build
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
 
-ifneq ($(filter all diagnostics compdb,$(or $(MAKECMDGOALS),all)),)
+ifneq ($(filter all canary diagnostics compdb,$(or $(MAKECMDGOALS),all)),)
 $(foreach var,STRATA_SRC STRATA_BUILD CUDA_ROOT,$(if $($(var)),,$(error Set $(var) to build the native engine; see README.md)))
 endif
 
 out := $(abspath $(OUT))
 makefile := $(lastword $(MAKEFILE_LIST))
 common_units := model ple experts tokenizer boundary
-units := main runtime prefill study placement session_image session_request $(common_units)
+runtime_units := runtime prefill study placement session_image
+units := main $(runtime_units) session_request $(common_units)
+canary_units := canary canary_protocol
 diagnostic_units := reference head head_capture
 objects = $(addprefix $(out)/,$(addsuffix .o,$(1)))
 binary := $(out)/infer-engine
+canary := $(out)/infer-canary
 diagnostic := $(out)/infer-diagnostic
 reference := $(out)/infer-reference
 snapshot_object := $(out)/gdn_snapshot.o
 regular_objects := $(call objects,$(units)) $(snapshot_object)
+canary_objects := $(call objects,$(canary_units) $(runtime_units) $(filter-out tokenizer,$(common_units))) $(snapshot_object)
 observed_objects := $(call objects,$(common_units) head head_capture)
-diagnostic_objects := $(call objects,main-diagnostic runtime prefill study placement session_image) $(observed_objects) $(snapshot_object)
+diagnostic_objects := $(call objects,main-diagnostic $(runtime_units)) $(observed_objects) $(snapshot_object)
 reference_objects := $(call objects,main-reference reference) $(observed_objects)
 main_variants := $(call objects,main-diagnostic main-reference)
-cpu_tests := test_generation test_reference test_routes test_boundary test_boundary_bridge test_study test_placement \
+cpu_tests := test_generation test_canary test_reference test_routes test_boundary test_boundary_bridge test_study test_placement \
 	test_session_driver test_image_layout test_prefix_store test_session_tape test_session_request test_first_profile \
 	test_session_probe
 cpu_binaries := $(addprefix $(out)/,$(cpu_tests))
-cpu_objects := $(addprefix $(out)/cpu/,$(addsuffix .o,$(cpu_tests) boundary test_head head session_request))
+cpu_objects := $(addprefix $(out)/cpu/,$(addsuffix .o,$(cpu_tests) boundary canary_protocol test_head head session_request))
 
 cuda_target := $(CUDA_ROOT)/targets/x86_64-linux
 cuda_lib := $(CUDA_ROOT)/lib64
@@ -58,8 +62,9 @@ snapshot_compile = '$(CUDA_ROOT)/bin/nvcc' -ccbin '$(CXX)' $(NVCCFLAGS) -std=c++
 	--generate-code=arch=compute_86,code=sm_86 -MMD -MP -MF '$(snapshot_object:.o=.d)' \
 	-c '$(CURDIR)/gdn_snapshot.cu' -o '$(snapshot_object)'
 
-.PHONY: all diagnostics test test-head compdb check-geometry
+.PHONY: all canary diagnostics test test-canary test-head compdb check-geometry
 all: $(binary) $(binary).map
+canary: $(canary) $(canary).map
 diagnostics: $(diagnostic) $(diagnostic).map $(reference) $(reference).map
 
 link_deps := $(strata_libs) $(cuda_shared) $(cuda_static) $(cuda_driver) $(makefile)
@@ -72,6 +77,9 @@ link = $(CXX) $(CXXFLAGS) -O3 -DNDEBUG $(LDFLAGS) -o '$(1)' -Wl,-Map,'$(1).map' 
 $(binary) $(binary).map &: $(regular_objects) $(link_deps)
 	$(call link,$(binary),$(regular_objects))
 
+$(canary) $(canary).map &: $(canary_objects) $(link_deps)
+	$(call link,$(canary),$(canary_objects))
+
 $(diagnostic) $(diagnostic).map &: $(diagnostic_objects) $(link_deps)
 	$(call link,$(diagnostic),$(diagnostic_objects),-lcrypto)
 
@@ -81,7 +89,7 @@ $(reference) $(reference).map &: $(reference_objects) $(link_deps)
 $(main_variants): $(CURDIR)/main.cpp $(makefile) $(geometry_header) | $(out) check-geometry
 	$(call compile,$@,$<)
 
-$(call objects,$(units) $(diagnostic_units)): $(out)/%.o: $(CURDIR)/%.cpp $(makefile) $(geometry_header) | $(out) check-geometry
+$(call objects,$(units) $(canary_units) $(diagnostic_units)): $(out)/%.o: $(CURDIR)/%.cpp $(makefile) $(geometry_header) | $(out) check-geometry
 	$(call compile,$@,$<)
 
 $(snapshot_object): $(CURDIR)/gdn_snapshot.cu $(CURDIR)/gdn_snapshot.hpp $(makefile) | $(out)
@@ -95,6 +103,7 @@ $(out) $(out)/cpu:
 
 test: $(cpu_binaries)
 	'$(out)/test_generation'
+	'$(out)/test_canary'
 	'$(out)/test_reference'
 	'$(out)/test_routes'
 	'$(out)/test_boundary'
@@ -112,6 +121,10 @@ test: $(cpu_binaries)
 test-head: $(out)/test_head
 	'$(out)/test_head'
 
+test-canary: $(out)/test_canary
+	'$(out)/test_canary'
+
+$(out)/test_canary: $(out)/cpu/canary_protocol.o
 $(out)/test_session_request: $(out)/cpu/session_request.o
 
 $(out)/test_head: $(out)/cpu/test_head.o $(out)/cpu/head.o
@@ -127,7 +140,7 @@ $(cpu_objects): $(out)/cpu/%.o: $(CURDIR)/%.cpp $(makefile) | $(out)/cpu
 		-c '$<' -o '$@'
 
 # Export the production compile recipe as argv arrays, without compiling.
-db_units := $(units) $(if $(filter diagnostics,$(MAKECMDGOALS)),$(diagnostic_units))
+db_units := $(units) $(if $(filter canary,$(MAKECMDGOALS)),$(canary_units)) $(if $(filter diagnostics,$(MAKECMDGOALS)),$(diagnostic_units))
 db_variants := $(if $(filter diagnostics,$(MAKECMDGOALS)),$(main_variants))
 compdb: | $(out)
 	@python3 -c 'import json, sys; args = sys.argv[1:]; starts = [i for i, arg in enumerate(args) if arg == "--entry"] + [len(args)]; json.dump([{"directory": args[0], "file": args[a+1], "arguments": args[a+2:b]} for a, b in zip(starts, starts[1:])], sys.stdout, indent=2); print()' \
@@ -136,5 +149,5 @@ compdb: | $(out)
 		--entry '$(CURDIR)/gdn_snapshot.cu' $(snapshot_compile) \
 		> '$(out)/compile_commands.json'
 
-native_objects := $(sort $(regular_objects) $(diagnostic_objects) $(reference_objects))
+native_objects := $(sort $(regular_objects) $(canary_objects) $(diagnostic_objects) $(reference_objects))
 -include $(native_objects:.o=.d) $(cpu_objects:.o=.d)

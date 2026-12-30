@@ -130,6 +130,27 @@ class ArmProofTest(unittest.TestCase):
                 self.assertEqual(self.check(records)['load_and_generate_s'],
                                  records['receipt.json'][0]['load_and_generate_s'])
 
+    def test_canary_cannot_run_a_file_panel_or_reuse_an_old_grant(self):
+        for arm in ('A1', 'A2', 'B1'):
+            self.session(arm)
+            self.track = guard.NATIVE_CANARY
+            binary = self.folder.parent.parent/'infer-canary'
+            base = [*self.argv[:6], '--guarded']
+            for argv in (base, [*base, '--requests-file', '/other'], [*base, '--session-cache-mib', '512']):
+                records = self.invocation(self.folder, binary, argv, 27)
+                with self.assertRaisesRegex(ValueError, 'invocation|command'):
+                    self.check(records)
+                cmd = records['request.json'][0]['command']
+                cmd[cmd.index('--property=RuntimeMaxSec=145s')] = '--property=RuntimeMaxSec=240s'
+                if arm == 'A1' and argv == base:
+                    self.assertEqual(self.check(records)['samples'], 17)
+                    records['receipt.json'][0]['rows'] -= 1
+                    with self.assertRaisesRegex(ValueError, 'receipt'):
+                        self.check(records)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'canary invocation'):
+                        self.check(records)
+
     def test_long_grant_cannot_be_substituted_for_a_short_arm_or_repeated(self):
         for arm in ('A1', 'B1', 'A2'):
             self.session(arm)

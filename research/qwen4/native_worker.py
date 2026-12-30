@@ -17,6 +17,8 @@ _ARM_NAMES = ('A1', 'B1', 'B2', 'A2')
 
 
 def trial_seconds(track):
+    if track == campaign.NATIVE_CANARY:
+        return 240
     return 5400 if track == campaign.NATIVE_LONG else TRIAL_SECONDS
 
 
@@ -32,6 +34,13 @@ def _has_session_option(argv):
 
 def _session_requests(run, arm):
     return run / ('requests-' + arm[0] + '.json')
+
+
+def _bound_canary_command(folder, binary, argv):
+    return (folder.is_absolute() and '..' not in folder.parts and folder.parent.name == 'comparison' and
+            folder.name == 'A1' and binary == folder.parent.parent/'infer-canary' and
+            argv[:6:2] == ['--pack', '--native', '--ple-gguf'] and argv[6:] == ['--guarded'] and
+            all('\0' not in arg and Path(arg).is_absolute() for arg in argv[1:6:2]))
 
 
 def _bound_session_command(folder, binary, argv, *, track):
@@ -81,7 +90,7 @@ def _rows(payload, count):
     return result
 
 
-def _receive(proc, marker, limit, rows, deadline, observe, now):
+def _receive(proc, marker, limit, rows, deadline, observe, now, *, bare=False):
     data = bytearray()
     while True:
         observe()
@@ -96,7 +105,7 @@ def _receive(proc, marker, limit, rows, deadline, observe, now):
         data.extend(chunk)
         if len(data) > limit + 1:
             raise ValueError('native output exceeds bound')
-        if marker != b'D':
+        if marker != b'D' or bare:
             if data != marker:
                 raise ValueError('invalid native checkpoint')
             return b''
@@ -110,7 +119,10 @@ def _arm_folder(window, binary, argv, binary_sha, rows, arm):
     plan = window.plan
     track = plan['track']
     session = track in campaign.NATIVE_SESSIONS
-    if track == campaign.NATIVE_SESSION:
+    canary = track == campaign.NATIVE_CANARY
+    if canary:
+        import native_canary_plan as ticket
+    elif track == campaign.NATIVE_SESSION:
         import native_session_plan as ticket
     elif track == campaign.NATIVE_REPAIRS:
         import native_repair_plan as ticket
@@ -134,22 +146,25 @@ def _arm_folder(window, binary, argv, binary_sha, rows, arm):
         import native_prefill_plan as ticket
     else:
         raise ValueError('invalid native arm ticket')
-    expected_rows = ticket.NROWS if session else 5
+    expected_rows = ticket.NROWS if session or canary else 5
     if (plan['track'] != ticket.TRACK or type(plan['issue']) is not int or plan['issue'] != ticket.ISSUE or
-            arm not in _ARM_NAMES or rows != expected_rows or window.pending_unit is not None):
+            arm not in _ARM_NAMES or (canary and arm != 'A1') or rows != expected_rows or window.pending_unit is not None):
         raise ValueError('invalid native parity arm')
 
     run = window.run
     work = run/'comparison'
     folder = work/arm
     template = run/'requests.json'
-    requests = _session_requests(run, arm) if session else template
+    requests = _session_requests(run, arm) if session or canary else template
     spec = plan['diagnostic']['specs'][arm]
     base = plan['argv']
-    allowed = (_bound_session_command(folder, binary, argv, track=track)
-               if session else not _has_session_option(argv))
-    if (not allowed or window.work != work or len(spec['requests']) != expected_rows or
-            base[-3:] != ['--requests-file', str(template), '--guarded'] or _has_session_option(base) or
+    if canary:
+        allowed = _bound_canary_command(folder, binary, argv) and argv == base
+    else:
+        allowed = (_bound_session_command(folder, binary, argv, track=track)
+                   if session else not _has_session_option(argv))
+        allowed = allowed and base[-3:] == ['--requests-file', str(template), '--guarded']
+    if (not allowed or window.work != work or len(spec['requests']) != expected_rows or _has_session_option(base) or
             any(option in base for option in ('--boundary-file', '--boundary-id', '--prefill-mode',
                                                '--study-file', '--study-id'))):
         raise ValueError('unbound native parity invocation')
@@ -161,7 +176,7 @@ def _arm_folder(window, binary, argv, binary_sha, rows, arm):
             raise ValueError('unprotected native parity directory')
     request_stat = requests.lstat()
     if (not stat.S_ISREG(request_stat.st_mode) or request_stat.st_uid != os.getuid() or request_stat.st_nlink != 1 or
-            (session and stat.S_IMODE(request_stat.st_mode) != 0o400)):
+            ((session or canary) and stat.S_IMODE(request_stat.st_mode) != 0o400)):
         raise ValueError('invalid native parity requests file')
     if (binary, argv, binary_sha) != ticket.command(run, plan, arm):
         raise ValueError('unbound native parity invocation')
@@ -192,12 +207,14 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
     need, now, guard = h.need, h.now, h.guard
     binary = Path(binary)
     need(binary.is_absolute() and binary.resolve() == binary and binary.is_file(), 'invalid native binary')
+    track = window.plan['track']
+    canary = track == campaign.NATIVE_CANARY
     need(type(rows) is int and rows > 0 and isinstance(argv, list) and
          all(isinstance(arg, str) for arg in argv) and argv.count('--guarded') == 1 and
-         argv.count('--requests-file') == 1, 'invalid native invocation')
-    index = argv.index('--requests-file')
-    need(index + 1 < len(argv) and Path(argv[index + 1]).is_absolute(), 'invalid requests path')
-    track = window.plan['track']
+         argv.count('--requests-file') == (0 if canary else 1), 'invalid native invocation')
+    if not canary:
+        index = argv.index('--requests-file')
+        need(index + 1 < len(argv) and Path(argv[index + 1]).is_absolute(), 'invalid requests path')
     need(arm is not None or track not in campaign.NATIVE_COMPARISONS, 'native comparison requires an arm')
     need(_has_session_option(argv) == (track in campaign.NATIVE_SESSIONS), 'native session requires a bound arm')
     need(arm is not None or rows == 5, 'invalid native worker row count')
@@ -319,8 +336,12 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
             raise
         try:
             for marker in (b'R', b'G', b'D'):
-                payload = _receive(proc, marker, MAX_OUTPUT if marker == b'D' else 0, rows,
-                                   started+seconds, observe, now)
+                if canary and marker == b'D':
+                    import native_canary_http
+                    payload = native_canary_http.receive(proc, identity, h, window.plan, rows, started+seconds, observe)
+                else:
+                    payload = _receive(proc, marker, MAX_OUTPUT if marker == b'D' else 0, rows,
+                                       started+seconds, observe, now)
                 if marker == b'D':
                     output_at = now()
                 if marker == b'R':

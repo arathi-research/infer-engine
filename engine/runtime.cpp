@@ -25,6 +25,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace infer {
 namespace core = strata::core;
@@ -101,10 +102,11 @@ struct Runtime::Impl {
     std::optional<SessionMode> session;
     std::uint64_t generation = 0;
     bool failed = false;
+    const bool canary;
 
-    explicit Impl(const Config& cfg)
+    explicit Impl(const Config& cfg, bool canary_mode = false)
         : config(validate_config(cfg)), model(config), placement(configure_placement(config, model)),
-          experts(config, model.geometry()) {
+          experts(config, model.geometry()), canary(canary_mode) {
         check_placement(PlacementPhase::after_experts);
         std::string err;
         if (!verifier.init(model.weights(), model.geometry(), model.session(), experts.hits(), model.head(),
@@ -127,6 +129,11 @@ struct Runtime::Impl {
             if (!has_full_head() || !verifier.last_stage() || verifier.ar_live())
                 throw std::runtime_error("unsupported native session verifier or head");
             session.emplace(config, model);
+        }
+        if (canary) {
+            if (!has_full_head() || !verifier.last_stage() || verifier.ar_live())
+                throw std::runtime_error("unsupported canary verifier or head");
+            reset();
         }
         check_placement(PlacementPhase::after_verifier);
     }
@@ -234,12 +241,23 @@ struct Runtime::Impl {
 };
 
 Runtime::Runtime(const Config& config) : impl_(std::make_unique<Impl>(config)) {}
+
+Runtime::Runtime(CanaryPaths paths)
+    : impl_(std::make_unique<Impl>(Config{
+          .pack = std::move(paths.pack), .native = std::move(paths.native),
+          .ple_gguf = std::move(paths.ple_gguf), .context = max_context, .workers = 13,
+          .expert_slots = 4096, .batched_prefill = false, .auto_expert_slots = false,
+          .session_cache_bytes = 0, .session_gdn = SessionGdn::off, .session_first = false,
+      }, true)) {}
+
 Runtime::~Runtime() = default;
 
 Completion Runtime::generate(std::span<const std::int32_t> prompt, int max_tokens,
                              BoundarySink* trace, HeadObserver* numerical, StudyFile* study) {
     if (impl_->session)
         throw std::runtime_error("ordinary generation is disabled in native session mode");
+    if (impl_->canary)
+        throw std::runtime_error("ordinary generation is disabled in canary mode");
 
     struct NativeSession {
         Impl& p;
@@ -297,6 +315,23 @@ Completion Runtime::generate(std::span<const std::int32_t> prompt, int max_token
 
     return generation_detail::run_session(prompt, max_tokens, impl_->config.context, impl_->failed, session,
                                           impl_->config.batched_prefill);
+}
+
+Completion Runtime::generate_canary(std::span<const std::int32_t> prompt, int max_tokens, TokenStream stream) {
+    auto& p = *impl_;
+    if (!p.canary) throw std::runtime_error("canary generation is disabled");
+    struct ThrowawaySession : Impl::SessionBackend {
+        // Startup resets the first request; each fenced request resets its successor.
+        void fence(const Completion&, const GenerationProgress&) { reset(); }
+    } session{{p, nullptr}};
+    struct StreamOutput {
+        TokenStream stream;
+        bool cancelled() const { return stream.cancelled(stream.context); }
+        void token(Completion&, std::int32_t id) const { stream.token(stream.context, id); }
+    };
+
+    return generation_detail::run_session(prompt, max_tokens, p.config.context, p.failed, session, false,
+                                          StreamOutput{stream});
 }
 
 SessionResult Runtime::generate_session(const SessionRequest& request, std::span<const std::int32_t> ids,

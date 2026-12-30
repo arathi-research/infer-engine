@@ -67,6 +67,50 @@ The [first-prediction comparison](research/qwen4/README.md#native-first-predicti
 
 The regular engine also accepts `--prefill-mode verifier|batched`; verifier remains the default. Batched prefill is experimental, single-session and greedy, without MTP. It cannot be combined with boundary capture or tokenization. For guarded studies, pair `--study-file PATH --study-id HEX` with `--guarded --requests-file PATH`, where HEX is 64 lowercase hexadecimal digits. Study capture cannot be combined with boundary capture or full expert residency, and rejects inherited `STRATA_*` environment variables. Both PATH and PATH.logits must be new files under existing directories without symlinks. They contain private request evidence and prompt-end logits; keep them private and outside Git. The guarded protocol must grant R, G and D; evidence files are closed before D. The diagnostic and reference executables do not accept these options. This experiment makes no quality or performance claim and does not change the separately managed server.
 
+## Local native API canary
+
+For a separate, idle GPU host, build the opt-in `infer-canary` worker with
+the same toolchain and pack as above. The default CLI build does not open a
+port. The [private HTTP adapter](scripts/native_canary.py) needs Python 3.11+
+with `regex`, Jinja2 and the pinned Strata terminal tokenizer and template.
+Use a fresh private key, never the picker's credentials. Do not start a
+second copy alongside a loaded model or use a canary as the boot preset.
+
+```bash
+make -C engine OUT="$OUT" STRATA_SRC="$STRATA_SRC" \
+  STRATA_BUILD="$STRATA_BUILD" CUDA_ROOT="$CUDA_ROOT" canary
+(
+  umask 077
+  key=$(mktemp) || exit 1
+  trap 'rm -f -- "$key"' EXIT
+  python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > "$key" || exit 1
+  printf 'Private client key file: %s\n' "$key"
+  python3 -B scripts/native_canary.py --sdk-terminal "$STRATA_SRC/terminal" \
+    --worker "$OUT/infer-canary" --pack "$PACK" --native "$NATIVE_GGUF" \
+    --ple-gguf "$PLE_GGUF" --key-file "$key"
+)
+```
+
+The adapter prints its ephemeral IPv4 loopback endpoint. Configure a local
+client with that URL plus `/v1`, the bearer from the key file, model
+`native-canary`, temperature zero and reasoning off. `GET /v1/models` and
+`POST /v1/chat/completions` require authentication. One request at a time;
+a concurrent generation gets 429. Plain text streams use SSE. Tool calls
+and stop strings are buffered until complete. The model can **request** a
+tool, never run it. Cancel by disconnecting. A new request starts from a
+reset state; send the message history each turn. No MTP, shared cache or
+picker routing. Stop the adapter with Ctrl-C to release the worker.
+
+The default 300-second generation deadline includes prefill. For long
+prompts on a dedicated host, set `--request-timeout` explicitly (up to
+5,400 seconds) and configure the client accordingly. Both the HTTP body
+and the worker frame are limited to 2 MiB. A token count alone does not
+guarantee that a request fits. The private qualification driver has its
+own shorter, fixed deadline; the CLI option cannot extend a grant.
+
+On the managed host use only the [isolated qualification path](research/qwen4/README.md#private-api-canary--public-225).
+Passing that panel alone is not a production release.
+
 ## Use the separately managed server
 
 OpenAI-compatible inference on **infer** (RTX 3090, 24 GiB VRAM, 64 GiB RAM). The picker serves one model at a time. The boot preset is **`qwen4-256k`**, a single 262,144-token Strata session with Qwen4 35B-A3B IQ4_XS and an MTP draft.

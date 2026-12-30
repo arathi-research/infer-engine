@@ -12,7 +12,7 @@ import re
 
 import deep256_campaign_guard as guard
 from native_worker import (MAX_OUTPUT, properties, trial_seconds, _ARM_NAMES,
-                           _bound_session_command, _has_session_option)
+                           _bound_canary_command, _bound_session_command, _has_session_option)
 
 _PHASES = ('startup', 'R', 'initializing', 'G', 'running', 'D')
 _GIB = 1 << 30
@@ -66,9 +66,12 @@ def _arg(args, name):
 def _command(folder, binary, argv, unit, *, track):
     _need(folder.is_absolute() and folder.name in _ARM_NAMES and binary.is_absolute() and
           isinstance(argv, list) and all(isinstance(arg, str) and '\0' not in arg for arg in argv) and
-          argv.count('--guarded') == 1 and Path(_arg(argv, '--requests-file')).is_absolute(),
+          argv.count('--guarded') == 1 and
+          (track == guard.NATIVE_CANARY or Path(_arg(argv, '--requests-file')).is_absolute()),
           'invalid native parity invocation')
-    if track in guard.NATIVE_SESSIONS or _has_session_option(argv):
+    if track == guard.NATIVE_CANARY:
+        _need(_bound_canary_command(folder, binary, argv), 'invalid native canary invocation')
+    elif track in guard.NATIVE_SESSIONS or _has_session_option(argv):
         _need(_bound_session_command(folder, binary, argv, track=track), 'invalid native session invocation')
     elif track == guard.NATIVE_PREFILL:
         _need(binary == folder.parent.parent / 'infer-engine' and
@@ -235,7 +238,10 @@ def verify(folder: Path, binary: Path, argv: list[str], binary_sha: str, boot: s
 
         session = track in guard.NATIVE_SESSIONS
         rows = 5
-        if track in (guard.NATIVE_RELEASE, guard.NATIVE_TAIL):
+        if track == guard.NATIVE_CANARY:
+            from native_canary_inputs import NROWS
+            rows = NROWS
+        elif track in (guard.NATIVE_RELEASE, guard.NATIVE_TAIL):
             from native_release_inputs import NROWS
             rows = NROWS
         elif track == guard.NATIVE_LONG:
