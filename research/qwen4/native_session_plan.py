@@ -112,11 +112,11 @@ def _arm_bindings(plan):
     common = {key: plan[key] for key in ('issue', 'track', 'run', 'revision', 'parent', 'boot', 'argv',
                                          'inputs', 'diagnostic', 'binary_sha256', 'program')}
     return {arm: guard.digest(dict(common=common, arm=arm, request_file=_REQUEST_FILES[arm[0]], cache_mib=CACHE_MIB))
-            for arm in native_inputs.ORDER}
+            for arm in native_inputs.execution_order(plan['track'])}
 
 
 def command(run, plan, arm):
-    require(arm in native_inputs.ORDER and str(run) == plan['run'] and
+    require(arm in native_inputs.execution_order(plan['track']) and str(run) == plan['run'] and
             plan['bindings'] == _arm_bindings(plan), 'unknown or unbound session arm')
     argv = plan['argv']
     require(argv == smoke.worker_args(run, plan['cfg']), 'changed session command template')

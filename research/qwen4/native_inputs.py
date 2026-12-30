@@ -7,18 +7,23 @@ from pathlib import Path
 import re
 import subprocess
 
+import deep256_campaign_guard as guard
 import deep256_static_residency as placement
 import native_boundary as boundary
 import native_coding as coding
 import native_worker
 
-ORDER = ('A1', 'B1', 'B2', 'A2')
+ORDER = ('A1', *guard.PROBE_TAIL)
 _ROLES = ('reference', 'native')
 _CONTEXT, _SLOTS = 262144, 4096
 # Freeze the public arithmetic control without importing the live smoke controller.
 _ARITHMETIC = ('Add 17 and 25. Reply using the exact format "The sum is N", replacing N with the result. '
                'Do not add punctuation or explain.')
 _ANSWER = 'The sum is 42'
+
+
+def execution_order(track):
+    return guard.PROBE_TAIL if track == guard.NATIVE_TAIL else ORDER
 
 
 def _hex(value, size):

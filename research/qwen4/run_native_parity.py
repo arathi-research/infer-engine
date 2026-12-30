@@ -26,8 +26,9 @@ def _capture_panel(h, win, records, *, protocol, capture, arm_proof, check_prefi
     bundles = {}
     # The ticket, not the supplied request inventory, fixes the worker's row bound.
     rows = protocol.NROWS if protocol.TRACK in guard.NATIVE_SESSIONS else 5
-    for i, arm in enumerate(native_inputs.ORDER):
-        win.budget((len(native_inputs.ORDER)-i) * protocol.ARM_SECONDS)
+    order = native_inputs.execution_order(protocol.TRACK)
+    for i, arm in enumerate(order):
+        win.budget((len(order)-i) * protocol.ARM_SECONDS)
         isolation.paused(h)
         h._router_closed()
         smoke._unchanged(plan)

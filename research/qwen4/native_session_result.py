@@ -35,12 +35,12 @@ def observe(plan, records, bundles, reference):
     return observed
 
 
-def _check_with(run, plan, captured, reference, arm_proof, observe):
+def _check_with(run, plan, captured, reference, arm_proof, observe, *, order=native_inputs.ORDER):
     records = captured['records']
     arms = tuple(record['arm'] for record in records)
-    require(arms and arms == native_inputs.ORDER[:len(arms)], 'missing or reordered session arms')
+    require(arms and arms == order[:len(arms)], 'missing or reordered session arms')
     difference = captured['difference']
-    require(difference is not None or arms == native_inputs.ORDER, 'incomplete session comparison')
+    require(difference is not None or arms == order, 'incomplete session comparison')
 
     def read_arm(run, plan, arm, earlier, seals):
         record, bundle = arm_proof(run, plan, arm, earlier, seals)
