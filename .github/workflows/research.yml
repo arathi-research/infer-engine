@@ -107,6 +107,7 @@ jobs:
           test_deep256_adaptive_replay test_deep256_adaptive_study
           test_deep256_matrix_shapes test_deep256_vnni_build test_deep256_vnni_study
           test_deep256_matrix_score test_deep256_dense_score
+          test_native_ptx
           test_deep256_packed_census
           test_deep256_q8_stage
           test_deep256_single_study
