@@ -121,18 +121,17 @@ def _tokenize_raw(path, digest, pack, raw):
                 raise ValueError('raw session tokenizer preflight failed')
 
 
-def preflight(diagnostic, reference, binary, binary_sha, pack):
-    """Authenticate chat and raw tokens with the pinned host renderer and executable."""
+def _preflight(diagnostic, reference, binary, binary_sha, pack, check, *, raw_ops=()):
     if type(reference) is not coding.Reference or not native._hex(binary_sha, 64):
         raise ValueError('expected official session renderer and executable digest')
-    check_plan(diagnostic, reference)
+    check(diagnostic, reference)
     binary = Path(binary).resolve(strict=True)
     pack = Path(pack).resolve(strict=True)
     chat, expected_chat, raw = [], [], []
     for request, spec in zip(diagnostic['requests']['A'], diagnostic['specs']['A1']['requests'], strict=True):
         ids = spec['prompt_ids']
         expected = dict(text=reference.decode(ids), ids=ids)
-        if request['op'] in _RAW_OPS:
+        if request['op'] in raw_ops:
             raw.append((request['prompt'], expected))
         else:
             chat.append(_plain(request))
@@ -143,4 +142,10 @@ def preflight(diagnostic, reference, binary, binary_sha, pack):
         fcntl.fcntl(batch, fcntl.F_ADD_SEALS, fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW |
                     fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
         native._tokenize(binary, binary_sha, pack, batch.fileno(), expected_chat)
-    _tokenize_raw(binary, binary_sha, pack, raw)
+    if raw_ops:
+        _tokenize_raw(binary, binary_sha, pack, raw)
+
+
+def preflight(diagnostic, reference, binary, binary_sha, pack):
+    """Authenticate chat and raw tokens with the pinned host renderer and executable."""
+    _preflight(diagnostic, reference, binary, binary_sha, pack, check_plan, raw_ops=_RAW_OPS)

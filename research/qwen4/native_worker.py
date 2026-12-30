@@ -7,12 +7,13 @@ import shutil
 import stat
 import subprocess
 
+import deep256_campaign_guard as campaign
+
 MAX_OUTPUT = 4 << 20
 TRIAL_SECONDS = 145
 PROPERTIES = ('Type=exec', 'KillMode=control-group', 'RuntimeMaxSec=145s',
               'TimeoutStopSec=5s', 'MemoryMax=53G', 'MemorySwapMax=0',
               'TasksMax=512', 'LimitCORE=0', 'UMask=0077', 'Restart=no')
-_SESSION_TRACK = 'native-session'
 _SESSION_OPTION = '--session-cache-mib'
 _ARM_NAMES = ('A1', 'B1', 'B2', 'A2')
 
@@ -84,12 +85,15 @@ def _receive(proc, marker, limit, rows, deadline, observe, now):
 
 def _arm_folder(window, binary, argv, binary_sha, rows, arm):
     plan = window.plan
-    session = (plan['track'], plan['issue']) == (_SESSION_TRACK, 205)
-    if session:
+    track = plan['track']
+    session = track in campaign.NATIVE_SESSIONS
+    if track == campaign.NATIVE_SESSION:
         import native_session_plan as ticket
-    elif (plan['track'], plan['issue']) == ('native-parity', 201):
+    elif track == campaign.NATIVE_REPAIRS:
+        import native_repair_plan as ticket
+    elif track == campaign.NATIVE_PARITY:
         import native_parity_plan as ticket
-    elif (plan['track'], plan['issue']) == ('native-prefill', 203):
+    elif track == campaign.NATIVE_PREFILL:
         import native_prefill_plan as ticket
     else:
         raise ValueError('invalid native arm ticket')
@@ -156,9 +160,8 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
     index = argv.index('--requests-file')
     need(index + 1 < len(argv) and Path(argv[index + 1]).is_absolute(), 'invalid requests path')
     track = window.plan['track']
-    need(arm is not None or track not in ('native-parity', 'native-prefill', _SESSION_TRACK),
-         'native comparison requires an arm')
-    need(_has_session_option(argv) == (track == _SESSION_TRACK), 'native session requires a bound arm')
+    need(arm is not None or track not in campaign.NATIVE_COMPARISONS, 'native comparison requires an arm')
+    need(_has_session_option(argv) == (track in campaign.NATIVE_SESSIONS), 'native session requires a bound arm')
     need(arm is not None or rows == 5, 'invalid native worker row count')
     need(arm is not None or not any(option in argv for option in
                                     ('--prefill-mode', '--study-file', '--study-id')),
