@@ -141,6 +141,7 @@
 | [Public 197 · Protect Qwen's resident pages during native qualification](epochs/public-197.md) | Released 2,010 MiB of unused cache. All four outputs matched. Four host page-ins outside the worker phase invalidated timing. Public return verified. |
 | [Public 199 · Compare native Qwen4 generation with a direct verifier](epochs/public-199.md) | Retain the offline diagnostic. Both tokenizers matched five requests. All coding scores were synthetic; no device comparison or serving change. |
 | [Public 201 · Single-session Qwen4 parity on the RTX 3090](epochs/public-201.md) | Four fresh GPU runs agreed at all 1,337 positions and the unforced repair passed both checks. Retain the cursor for prefill research; 256K serving restored. |
+| [Public 206 · Paired shared-memory loads for Q8 projection](epochs/public-206.md) | Host oracle matched and SM86 compilation reduced shared-load instruction sites without changing bytes or the CTA ceiling. Device parity and timing unmeasured; retain lead only. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
