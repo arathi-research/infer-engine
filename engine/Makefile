@@ -23,7 +23,7 @@ diagnostic_objects := $(call objects,main-diagnostic runtime prefill study place
 reference_objects := $(call objects,main-reference reference) $(observed_objects)
 main_variants := $(call objects,main-diagnostic main-reference)
 cpu_tests := test_generation test_reference test_routes test_boundary test_boundary_bridge test_study test_placement \
-	test_session_driver test_image_layout test_prefix_store test_session_tape test_session_request
+	test_session_driver test_image_layout test_prefix_store test_session_tape test_session_request test_first_profile
 cpu_binaries := $(addprefix $(out)/,$(cpu_tests))
 cpu_objects := $(addprefix $(out)/cpu/,$(addsuffix .o,$(cpu_tests) boundary test_head head session_request))
 
@@ -99,6 +99,7 @@ test: $(cpu_binaries)
 	'$(out)/test_boundary'
 	'$(out)/test_study'
 	'$(out)/test_placement'
+	'$(out)/test_first_profile'
 	'$(out)/test_session_driver'
 	'$(out)/test_image_layout'
 	'$(out)/test_prefix_store'

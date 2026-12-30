@@ -76,8 +76,8 @@ class PrefillController(unittest.TestCase):
                     stream.write(arm.encode())
             path.chmod(0o600)
 
-    def verify_worker(self, folder, binary, argv, digest, boot, *, gdn):
-        self.assertIs(gdn, False)
+    def verify_worker(self, folder, binary, argv, digest, boot, *, track):
+        self.assertEqual(track, ticket.TRACK)
         arm = folder.name
         self.assertEqual((binary, argv, digest, boot), (*ticket.command(self.run, self.plan, arm), 'boot'))
         first = 120 + 10*native_inputs.ORDER.index(arm)

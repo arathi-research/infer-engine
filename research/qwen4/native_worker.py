@@ -14,7 +14,7 @@ TRIAL_SECONDS = 145
 PROPERTIES = ('Type=exec', 'KillMode=control-group', 'RuntimeMaxSec=145s',
               'TimeoutStopSec=5s', 'MemoryMax=53G', 'MemorySwapMax=0',
               'TasksMax=512', 'LimitCORE=0', 'UMask=0077', 'Restart=no')
-_SESSION_OPTIONS = ('--session-cache-mib', '--session-gdn')
+_SESSION_OPTIONS = ('--session-cache-mib', '--session-gdn', '--session-first')
 _ATTACHED_OPTIONS = tuple(option + '=' for option in _SESSION_OPTIONS)
 _ARM_NAMES = ('A1', 'B1', 'B2', 'A2')
 
@@ -27,18 +27,24 @@ def _session_requests(run, arm):
     return run / ('requests-' + arm[0] + '.json')
 
 
-def _bound_session_command(folder, binary, argv, *, gdn):
+def _bound_session_command(folder, binary, argv, *, track):
     """Recognize only the canonical session invocation, independently of its receipt."""
     run = folder.parent.parent
-    if gdn and argv[17:] != ['--session-gdn', 'host' if folder.name.startswith('A') else 'device']:
+    if track not in campaign.NATIVE_SESSIONS or folder.name not in _ARM_NAMES:
         return False
+    candidate = folder.name[0] == 'B'
+    slots = '8192' if track == campaign.NATIVE_FIRST and candidate else '4096'
+    suffix = []
+    if track == campaign.NATIVE_GDN:
+        suffix = ['--session-gdn', 'device' if candidate else 'host']
+    elif track == campaign.NATIVE_FIRST:
+        suffix = ['--session-gdn', 'host', '--session-first']
     return (folder.is_absolute() and '..' not in folder.parts and folder.parent.name == 'comparison' and
-            folder.name in _ARM_NAMES and binary == run / 'infer-engine' and len(argv) == (19 if gdn else 17) and
-            argv[:6:2] == ['--pack', '--native', '--ple-gguf'] and
+            binary == run / 'infer-engine' and argv[:6:2] == ['--pack', '--native', '--ple-gguf'] and
             all('\0' not in arg and Path(arg).is_absolute() for arg in argv[1:6:2]) and
-            argv[6:17] == ['--context', '262144', '--workers', '13', '--expert-slots', '4096',
-                           '--requests-file', str(_session_requests(run, folder.name)), '--guarded',
-                           '--session-cache-mib', '512'])
+            argv[6:] == ['--context', '262144', '--workers', '13', '--expert-slots', slots,
+                         '--requests-file', str(_session_requests(run, folder.name)), '--guarded',
+                         '--session-cache-mib', '512', *suffix])
 
 
 def _rows(payload, count):
@@ -97,6 +103,8 @@ def _arm_folder(window, binary, argv, binary_sha, rows, arm):
         import native_payback_plan as ticket
     elif track == campaign.NATIVE_GDN:
         import native_gdn_plan as ticket
+    elif track == campaign.NATIVE_FIRST:
+        import native_first_plan as ticket
     elif track == campaign.NATIVE_PARITY:
         import native_parity_plan as ticket
     elif track == campaign.NATIVE_PREFILL:
@@ -115,7 +123,7 @@ def _arm_folder(window, binary, argv, binary_sha, rows, arm):
     requests = _session_requests(run, arm) if session else template
     spec = plan['diagnostic']['specs'][arm]
     base = plan['argv']
-    allowed = (_bound_session_command(folder, binary, argv, gdn=track == campaign.NATIVE_GDN)
+    allowed = (_bound_session_command(folder, binary, argv, track=track)
                if session else not _has_session_option(argv))
     if (not allowed or window.work != work or len(spec['requests']) != expected_rows or
             base[-3:] != ['--requests-file', str(template), '--guarded'] or _has_session_option(base) or

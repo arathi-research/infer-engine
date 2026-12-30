@@ -176,10 +176,11 @@ const char* rejection(PlacementReject reason) {
     switch (reason) {
     case PlacementReject::none: return "none";
     case PlacementReject::empty_profile: return "no ranked experts";
+    case PlacementReject::insufficient_ranks: return "fixed slot count exceeds ranked placement limit";
     case PlacementReject::invalid_stride: return "empty expert blobs";
     case PlacementReject::overflow: return "byte budget overflow";
     case PlacementReject::host_headroom: return "insufficient host headroom";
-    case PlacementReject::device_headroom: return "insufficient device headroom for one slot";
+    case PlacementReject::device_headroom: return "insufficient device headroom for expert cache";
     }
     return "invalid budget";
 }
@@ -232,7 +233,7 @@ PlacementPlan plan_static_residency(const Config& cfg, Model& model, bool batche
     plan.before = sample_memory(device);
     in.device_free = plan.before.device_free;
     in.host_available = plan.before.host_available;
-    plan.budget = budget_static_residency(in);
+    plan.budget = budget_static_residency(in, cfg.session_first ? cfg.expert_slots : 0);
     if (!plan.budget) {
         throw std::runtime_error(std::string("static placement: ") + rejection(plan.budget.reject) +
             " (VRAM free " + std::to_string(in.device_free) + ", minimum before cache " +

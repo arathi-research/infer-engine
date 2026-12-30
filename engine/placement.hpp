@@ -38,7 +38,7 @@ struct PlacementInputs {
     PlacementCost prefill;          // peak owned scratch, zero for verifier-only prefill
 };
 
-enum class PlacementReject { none, empty_profile, invalid_stride, overflow, host_headroom, device_headroom };
+enum class PlacementReject { none, empty_profile, insufficient_ranks, invalid_stride, overflow, host_headroom, device_headroom };
 
 struct PlacementBudget {
     PlacementReject reject = PlacementReject::none;
@@ -63,12 +63,17 @@ constexpr bool charge(std::uint64_t& device, std::uint64_t& host, const Placemen
 }
 }  // namespace placement_detail
 
-// Select the largest ranked prefix that fits the safety target; no lower-headroom
-// fallback, heuristic slot retries, or cap based on the CUDA device's total VRAM.
-constexpr PlacementBudget budget_static_residency(const PlacementInputs& in) noexcept {
+// Zero selects the largest safe ranked prefix. A fixed comparison must fit the
+// requested prefix exactly: no smaller fallback or retry at reduced headroom.
+constexpr PlacementBudget budget_static_residency(const PlacementInputs& in, std::uint64_t fixed_slots = 0) noexcept {
     PlacementBudget out;
     if (!in.ranked_pairs) {
         out.reject = PlacementReject::empty_profile;
+        return out;
+    }
+    const auto ranks = std::min(in.ranked_pairs, std::uint64_t{static_placement_slot_cap});
+    if (fixed_slots > ranks) {
+        out.reject = PlacementReject::insufficient_ranks;
         return out;
     }
     if (!in.slot_bytes) {
@@ -95,12 +100,12 @@ constexpr PlacementBudget budget_static_residency(const PlacementInputs& in) noe
     // the slot product and its rounded-up charge even at UINT64_MAX inputs.
     const auto room = in.device_free - out.minimum_device_free;
     const auto pages = room / placement_cuda_page;
-    out.slots = static_cast<int>(std::min({in.ranked_pairs, std::uint64_t{static_placement_slot_cap},
-                                          pages * placement_cuda_page / in.slot_bytes}));
-    if (!out.slots) {
+    const auto capacity = std::min<std::uint64_t>(ranks, pages * placement_cuda_page / in.slot_bytes);
+    if (!capacity || fixed_slots > capacity) {
         out.reject = PlacementReject::device_headroom;
         return out;
     }
+    out.slots = static_cast<int>(fixed_slots ? fixed_slots : capacity);
     out.cache_bytes = static_cast<std::uint64_t>(out.slots) * in.slot_bytes;
     out.cache_charge = (out.cache_bytes / placement_cuda_page + (out.cache_bytes % placement_cuda_page != 0))
                        * placement_cuda_page;

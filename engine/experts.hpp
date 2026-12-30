@@ -16,6 +16,7 @@ namespace infer {
 
 class BatchedPrefill;
 struct Config;
+struct FirstProfile;
 
 class Experts {
 public:
@@ -32,6 +33,9 @@ public:
 
     void start_routes();
     std::span<const std::uint16_t> finish_routes();
+    void begin_first(FirstProfile& profile, int width);
+    void end_first();
+    void discard_first() noexcept;
 
 private:
     friend class BatchedPrefill;

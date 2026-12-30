@@ -1,6 +1,7 @@
 #include "experts.hpp"
 
 #include "config.hpp"
+#include "first_profile.hpp"
 #include "routes.hpp"
 #include "strata/core/expert_cache.hpp"
 #include "strata/core/expert_source.hpp"
@@ -10,6 +11,7 @@
 
 #include <cuda_runtime.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstring>
 #include <exception>
@@ -48,8 +50,10 @@ struct Experts::Impl {
     const core::Verifier* verifier = nullptr;
     std::exception_ptr callback_error;
     std::unique_ptr<RouteWindow> routes;
+    FirstMeter first;
 
-    RouteWindow::Counters counters() const noexcept {
+    template<class Counters = RouteWindow::Counters>
+    Counters counters() const noexcept {
         return {work.cache_hits, work.multi_entries, work.multi_misses,
                 work.offload_entries, work.tail_skipped};
     }
@@ -194,6 +198,17 @@ std::span<const std::uint16_t> Experts::finish_routes() {
     return impl_->routes->finish();
 }
 
+void Experts::begin_first(FirstProfile& profile, int width) {
+    auto& p = *impl_;
+    if (!p.static_local()) {
+        throw std::runtime_error("first profile requires static local expert placement");
+    }
+    p.first.begin(profile, width, p.counters<FirstMeter::Counters>());
+}
+
+void Experts::end_first() { impl_->first.end(); }
+void Experts::discard_first() noexcept { impl_->first.discard(); }
+
 void Experts::dispatch(void* user, const float* x, const std::int32_t* ids, std::int64_t n_tok,
                        std::int64_t k, float* out, std::int64_t layer) noexcept {
     auto& p = *static_cast<Experts*>(user)->impl_;
@@ -207,7 +222,17 @@ void Experts::dispatch(void* user, const float* x, const std::int32_t* ids, std:
     }
     // Let the verifier finish its host/device handshake before propagating a callback failure.
     try {
-        core::expert_pool_dispatch_multi(p.work, x, ids, n_tok, k, out);
+        if (p.first.active()) [[unlikely]] {
+            const auto start = std::chrono::steady_clock::now();
+            core::expert_pool_dispatch_multi(p.work, x, ids, n_tok, k, out);
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            if (!p.work.failed) {
+                p.first.record(layer, n_tok, k, p.counters<FirstMeter::Counters>(),
+                               std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
+            }
+        } else {
+            core::expert_pool_dispatch_multi(p.work, x, ids, n_tok, k, out);
+        }
         // Inside the callback, after the pool returns but before the verifier releases
         // this ring slot (and can reset cpu_jobs). Never interrupt the flag handshake.
         if (p.routes && p.routes->active() && !p.work.failed) {

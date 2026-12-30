@@ -14,8 +14,11 @@
 #include <strata/core/verify.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cinttypes>
+#include <cmath>
 #include <cstdio>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -31,9 +34,15 @@ const Config& validate_config(const Config& config) {
     if (config.session_gdn != SessionGdn::off &&
         (config.context != max_context || config.session_cache_bytes != (std::size_t{512} << 20)))
         throw std::runtime_error("GDN placement requires a 256K session with a 512 MiB cache");
+    if (config.session_first &&
+        (config.context != max_context || config.workers != 13 ||
+         (config.expert_slots != 4096 && config.expert_slots != 8192) ||
+         config.session_cache_bytes != (std::size_t{512} << 20) ||
+         config.session_gdn != SessionGdn::host || config.auto_expert_slots || config.batched_prefill))
+        throw std::runtime_error("unsupported first-token session configuration");
     if (config.session_cache_bytes &&
         (config.session_cache_bytes > std::uint64_t{4096} * 1024 * 1024 ||
-         config.workers != 13 || config.expert_slots != 4096 ||
+         config.workers != 13 || (!config.session_first && config.expert_slots != 4096) ||
          config.auto_expert_slots || config.batched_prefill))
         throw std::runtime_error("unsupported native session configuration");
     if (!core::Verifier::nan_guard_on())
@@ -58,8 +67,10 @@ void report_placement(const char* phase, const PlacementPlan& plan, const Placem
 }
 
 std::optional<PlacementPlan> configure_placement(Config& config, Model& model) {
-    if (!config.auto_expert_slots) return std::nullopt;
+    if (!config.auto_expert_slots && !config.session_first) return std::nullopt;
     auto plan = plan_static_residency(config, model, config.batched_prefill);
+    if (config.session_first && plan.budget.slots != config.expert_slots)
+        throw std::runtime_error("first-token placement changed the requested slot count");
     config.expert_slots = plan.budget.slots;
     report_placement("plan", plan, {plan.before, plan.budget.minimum_device_free + plan.budget.cache_charge,
                                     plan.budget.minimum_host_available,
@@ -97,12 +108,12 @@ struct Runtime::Impl {
         if (verifier.vocab() != vocabulary_size)
             throw std::runtime_error("verifier vocabulary does not match model contract");
         experts.bind(verifier);
-        check_placement(PlacementPhase::after_verifier);
         if (config.session_cache_bytes) {
             if (!has_full_head() || !verifier.last_stage() || verifier.ar_live())
                 throw std::runtime_error("unsupported native session verifier or head");
             session.emplace(config, model);
         }
+        check_placement(PlacementPhase::after_verifier);
     }
 
     bool has_full_head() const {
@@ -123,25 +134,61 @@ struct Runtime::Impl {
 
     template<class BeforeCommit>
     std::size_t run(std::span<const std::int32_t> tokens, std::int64_t pos,
-                    std::span<std::int32_t> out, const BeforeCommit& before_commit) {
+                    std::span<std::int32_t> out, const BeforeCommit& before_commit, FirstProfile* first = nullptr) {
+        using Clock = std::chrono::steady_clock;
+        const auto ns_since = [](Clock::time_point start) {
+            return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
+        };
         std::string err;
         const auto width = static_cast<int>(tokens.size());
-        if (!verifier.run(width, tokens.data(), pos, &Experts::dispatch, &experts, out.data(), err))
-            throw std::runtime_error("verifier run: " + err);
-        experts.check();
+        const auto verify = [&] {
+            if (!verifier.run(width, tokens.data(), pos, &Experts::dispatch, &experts, out.data(), err))
+                throw std::runtime_error("verifier run: " + err);
+        };
+        if (first) {
+            // The SDK times each doorbell wait before dispatching that layer.
+            // Its broader pool timer includes PLE gathers, so time dispatch separately.
+            const double before = verifier.ms_wait;
+            experts.begin_first(*first, width);
+            try {
+                const auto started = Clock::now();
+                verify();
+                first->run_ns += ns_since(started);
+                experts.check();
+            } catch (...) {
+                experts.discard_first();
+                throw;
+            }
+            experts.end_first();
+            const double delta = (verifier.ms_wait - before) * 1000000.0;
+            if (!std::isfinite(delta) || delta < 0 ||
+                delta >= static_cast<double>(std::numeric_limits<std::int64_t>::max()))
+                throw std::runtime_error("invalid verifier doorbell timing");
+            first->doorbell_ns += static_cast<std::uint64_t>(std::llround(delta));
+        } else {
+            verify();
+            experts.check();
+        }
         if (verifier.nonfinite_row() >= 0)
             throw std::runtime_error("nonfinite verifier logits");
         for (auto id : out)
             if (!generation_detail::valid_token(id))
                 throw std::runtime_error("missing or out-of-vocabulary verifier pick");
         before_commit();
+        const auto started = first ? Clock::now() : Clock::time_point{};
         if (!verifier.commit(width, err))
             throw std::runtime_error("verifier commit: " + err);
+        if (first) first->commit_ns += ns_since(started);
         return tokens.size();
     }
 
     std::size_t run(std::span<const std::int32_t> tokens, std::int64_t pos, std::span<std::int32_t> out) {
         return run(tokens, pos, out, [] {});
+    }
+
+    std::size_t run_first(std::span<const std::int32_t> tokens, std::int64_t pos,
+                          std::span<std::int32_t> out, FirstProfile& profile) {
+        return run(tokens, pos, out, [] {}, &profile);
     }
 
     void check_placement(PlacementPhase phase) const {
@@ -151,7 +198,7 @@ struct Runtime::Impl {
         const auto reading = measure_static_residency(*placement, experts.hits(), phase);
         report_placement(name, *placement, reading);
         if (!reading.acceptable())
-            throw std::runtime_error(std::string("automatic expert placement: insufficient headroom at ") + name);
+            throw std::runtime_error(std::string("expert placement: insufficient headroom at ") + name);
     }
 };
 
@@ -226,7 +273,9 @@ SessionResult Runtime::generate_session(const SessionRequest& request, std::span
     if (!p.session) throw std::runtime_error("native session mode is disabled");
     if (p.failed) throw std::runtime_error("runtime cannot be reused after inference failure");
     try {
-        return p.session->driver.run(request, ids, p, p.session->cache);
+        auto result = p.session->driver.run(request, ids, p, p.session->cache);
+        if (p.config.session_first) p.check_placement(PlacementPhase::request_fence);
+        return result;
     } catch (...) {
         p.failed = true;
         throw;

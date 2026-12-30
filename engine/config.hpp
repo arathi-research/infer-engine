@@ -25,6 +25,7 @@ struct Config {
     bool auto_expert_slots = false;
     std::size_t session_cache_bytes = 0;
     SessionGdn session_gdn = SessionGdn::off;
+    bool session_first = false;
 };
 
 struct Completion {

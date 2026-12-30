@@ -1,0 +1,65 @@
+"""Bind first-prediction accounting to sealed panel and handback evidence."""
+import hashlib
+import json
+
+import native_boundary as boundary
+import native_first_oracle as oracle
+import native_first_plan as ticket
+import native_first_score as score
+import native_gdn_result as gdn
+import native_parity_result as parity
+import native_repair_result as repairs
+import native_session_capture as capture
+import native_session_result as session
+
+
+def _placement(data, arm):
+    """Match the actual allocation fences, not just the requested slot count."""
+    mib = 1 << 20
+    slots = 4096 if arm[0] == 'A' else 8192
+    phases = ['plan', 'after_experts', 'after_verifier'] + ['request_fence'] * ticket.NROWS
+    readings = [json.loads(line[10:], object_pairs_hook=boundary._pairs)
+                for line in data.splitlines() if line.startswith(b'placement ')]
+    if [r['phase'] for r in readings] != phases:
+        raise ValueError('incomplete placement fences')
+    for r in readings:
+        if (r['slots'] != slots or r['stride'] != 1_703_936 or r['cache_bytes'] != slots * r['stride'] or
+                r['device_floor'] != 1536 * mib or r['device_target'] != 2048 * mib or
+                r['graph_bytes'] != 512 * mib or r['prefill_bytes'] != 0 or
+                r['planned_device_free'] < r['device_target'] or
+                not r['device_free'] >= r['device_required'] >= r['device_target'] or
+                not r['host_free'] >= r['host_required'] >= 8192 * mib or
+                r['hard_floor_met'] is not True or r['acceptable'] is not True):
+            raise ValueError('invalid fixed placement or memory reserve')
+
+
+def arm_proof(run, plan, arm, earlier, seals):
+    record, bundle = parity.arm_proof(run, plan, arm, earlier, seals, protocol=ticket, capture=capture)
+    data = (run/'comparison'/arm/'stderr.log').read_bytes()
+    if hashlib.sha256(data).hexdigest() != record['files']['stderr.log']:
+        raise ValueError('changed placement receipt')
+    _placement(data, arm)
+    return record, bundle
+
+
+def observe(plan, records, bundles, reference):
+    observed = oracle.check(plan['diagnostic'], bundles, reference, grade=False)
+    session._check_intervals(observed, records)
+    return observed
+
+
+def _check(run, plan, captured, reference):
+    return session._check_with(run, plan, captured, reference, arm_proof, observe)
+
+
+def finalize(run, plan, captured, proof, reference):
+    return repairs._finalize(run, plan, captured, proof, reference, protocol=ticket,
+                             check=_check, grader=oracle, evaluate=score.evaluate)
+
+
+def replay(run, decision_sha):
+    return repairs._replay(run, decision_sha, protocol=ticket, check=_check, evaluate=score.evaluate)
+
+
+def public(decision):
+    return gdn.public(decision)

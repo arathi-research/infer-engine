@@ -31,6 +31,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <linux/openat2.h>
@@ -68,7 +69,7 @@ struct Options {
     std::string prompt, prompt_file, requests_file;
     std::string boundary_file, boundary_id;
     std::string study_file, study_id;
-    std::set<std::string> seen;
+    std::set<std::string, std::less<>> seen;
 };
 
 [[noreturn]] void fail(const std::string& message) { throw std::runtime_error(message); }
@@ -114,7 +115,8 @@ Options parse(int argc, char** argv) {
                       << "Expert slots: 0-10240 (default 4096), or auto for conservative static placement (13 workers; no tokenization, boundary capture or STRATA_ overrides).\n";
 #ifdef INFER_SESSION_CLI
             std::cout << "Session requests: --requests-file PATH --session-cache-mib N (1-4096), optionally --guarded.\n"
-                      << "GDN comparison: --guarded --session-cache-mib 512 --session-gdn host|device (context 262144, 4096 expert slots, 13 workers).\n";
+                      << "GDN comparison: --guarded --session-cache-mib 512 --session-gdn host|device (context 262144, 4096 expert slots, 13 workers).\n"
+                      << "First prediction profile: --pack PATH --native PATH --ple-gguf PATH --context 262144 --workers 13 --expert-slots 4096|8192 --requests-file PATH --guarded --session-cache-mib 512 --session-gdn host --session-first (save, reuse and reset only).\n";
 #endif
 #endif
             return o;
@@ -123,6 +125,9 @@ Options parse(int argc, char** argv) {
         else if (key == "--json") o.json = true;
         else if (key == "--tokenize") o.tokenize = true;
         else if (key == "--guarded") o.guarded = true;
+#ifdef INFER_SESSION_CLI
+        else if (key == "--session-first") o.config.session_first = true;
+#endif
         else {
             if (key != "--pack" && key != "--native" && key != "--ple-gguf" &&
                 key != "--context" && key != "--max-tokens" && key != "--workers" &&
@@ -180,16 +185,32 @@ Options parse(int argc, char** argv) {
     if (o.seen.count("--requests-file") && (o.raw || o.seen.count("--max-tokens"))) fail("requests-file disallows raw and max-tokens");
     if (o.guarded && (!o.seen.count("--requests-file") || o.tokenize)) fail("guarded requires inference with requests-file");
 #ifdef INFER_SESSION_CLI
-    if (o.config.session_gdn != infer::SessionGdn::off &&
-        (!o.guarded || o.config.session_cache_bytes != 512u * 1024 * 1024 || o.config.context != infer::max_context))
-        fail("--session-gdn requires --guarded, --session-cache-mib 512 and context 262144");
-    if (o.config.session_cache_bytes) {
-        if (!o.seen.count("--requests-file") || o.tokenize || o.config.batched_prefill ||
-            o.seen.count("--boundary-file") || o.seen.count("--boundary-id") ||
-            o.seen.count("--study-file") || o.seen.count("--study-id"))
-            fail("--session-cache-mib requires --requests-file with verifier inference and no boundary or study");
-        if (o.config.auto_expert_slots || o.config.expert_slots != 4096 || o.config.workers != 13)
-            fail("--session-cache-mib requires 4096 expert slots and 13 workers");
+    constexpr size_t checkpoint_bytes = 512u * 1024 * 1024;
+    if (o.config.session_first) {
+        constexpr std::string_view required[] = {
+            "--pack", "--native", "--ple-gguf", "--context", "--workers", "--expert-slots",
+            "--requests-file", "--guarded", "--session-cache-mib", "--session-gdn", "--session-first",
+        };
+        if (o.seen.size() != std::size(required) ||
+            !std::ranges::all_of(required, [&](std::string_view key) { return o.seen.contains(key); }) ||
+            o.config.context != infer::max_context || o.config.workers != 13 ||
+            o.config.auto_expert_slots || (o.config.expert_slots != 4096 && o.config.expert_slots != 8192) ||
+            o.config.session_cache_bytes != checkpoint_bytes || o.config.session_gdn != infer::SessionGdn::host)
+            fail("--session-first requires guarded host sessions with explicit model and request paths, "
+                 "--context 262144, --workers 13, --expert-slots 4096 or 8192, --session-cache-mib 512 "
+                 "and no extra options");
+    } else {
+        if (o.config.session_gdn != infer::SessionGdn::off &&
+            (!o.guarded || o.config.session_cache_bytes != checkpoint_bytes || o.config.context != infer::max_context))
+            fail("--session-gdn requires --guarded, --session-cache-mib 512 and context 262144");
+        if (o.config.session_cache_bytes) {
+            if (!o.seen.count("--requests-file") || o.tokenize || o.config.batched_prefill ||
+                o.seen.count("--boundary-file") || o.seen.count("--boundary-id") ||
+                o.seen.count("--study-file") || o.seen.count("--study-id"))
+                fail("--session-cache-mib requires --requests-file with verifier inference and no boundary or study");
+            if (o.config.auto_expert_slots || o.config.expert_slots != 4096 || o.config.workers != 13)
+                fail("--session-cache-mib requires 4096 expert slots and 13 workers");
+        }
     }
 #endif
 #ifndef INFER_DIAGNOSTIC
@@ -375,7 +396,44 @@ const char* session_op_name(infer::SessionOp op) {
     fail("invalid session operation");
 }
 
-Json session_json(infer::SessionOp op, const infer::SessionResult& result, infer::SessionGdn mode) {
+Json first_json(const infer::FirstProfile& profile) {
+    Json obj(json_object_new_object(), json_object_put);
+    if (!obj) fail("cannot allocate JSON object");
+    const auto add = [&](const char* key, std::uint64_t count) {
+        Json value(json_object_new_uint64(count), json_object_put);
+        if (!value || json_object_object_add(obj.get(), key, value.get()) != 0)
+            fail("cannot write first profile JSON");
+        value.release();
+    };
+    add("slots", profile.slots);
+    add("windows", profile.windows);
+    add("calls", profile.calls);
+    add("cpu_jobs", profile.cpu_jobs);
+    add("cpu_rows", profile.cpu_rows);
+    add("gpu_rows", profile.gpu_rows);
+    add("run_ns", profile.run_ns);
+    add("doorbell_ns", profile.doorbell_ns);
+    add("dispatch_ns", profile.dispatch_ns);
+    add("commit_ns", profile.commit_ns);
+    add("wait_ns", profile.wait_ns);
+    add("wait_calls", profile.wait_calls);
+    add("reset_ns", profile.reset_ns);
+
+    Json widths(json_object_new_array_ext(static_cast<int>(profile.widths.size())), json_object_put);
+    if (!widths) fail("cannot allocate JSON array");
+    for (auto count : profile.widths) {
+        Json value(json_object_new_uint64(count), json_object_put);
+        if (!value || json_object_array_add(widths.get(), value.get()) != 0)
+            fail("cannot write first profile widths");
+        value.release();
+    }
+    if (json_object_object_add(obj.get(), "widths", widths.get()) != 0)
+        fail("cannot write first profile widths");
+    widths.release();
+    return obj;
+}
+
+Json session_json(infer::SessionOp op, const infer::SessionResult& result, const infer::Config& config) {
     Json obj(json_object_new_object(), json_object_put);
     if (!obj) fail("cannot allocate JSON object");
     json_object_object_add(obj.get(), "op", json_object_new_string(session_op_name(op)));
@@ -387,6 +445,7 @@ Json session_json(infer::SessionOp op, const infer::SessionResult& result, infer
     json_object_object_add(obj.get(), "cache_bytes", json_object_new_uint64(result.cache_bytes));
     json_object_object_add(obj.get(), "first_ns", json_object_new_int64(result.first_ns));
     json_object_object_add(obj.get(), "elapsed_ns", json_object_new_int64(result.elapsed_ns));
+    const auto mode = config.session_gdn;
     if (mode != infer::SessionGdn::off) {
         json_object_object_add(obj.get(), "gdn_mode", json_object_new_string(mode == infer::SessionGdn::host ? "host" : "device"));
         json_object_object_add(obj.get(), "capture_ns", json_object_new_int64(result.capture_ns));
@@ -394,6 +453,12 @@ Json session_json(infer::SessionOp op, const infer::SessionResult& result, infer
         json_object_object_add(obj.get(), "gdn_device_bytes", json_object_new_uint64(result.gdn_device_bytes));
         json_object_object_add(obj.get(), "gdn_d2d_bytes", json_object_new_uint64(result.gdn_d2d_bytes));
         json_object_object_add(obj.get(), "gdn_status_bytes", json_object_new_uint64(result.gdn_status_bytes));
+    }
+    if (config.session_first) {
+        auto first = first_json(result.first);
+        if (json_object_object_add(obj.get(), "first", first.get()) != 0)
+            fail("cannot write first profile JSON");
+        first.release();
     }
     return obj;
 }
@@ -442,8 +507,14 @@ int run(int argc, char** argv) {
     std::string single;
 #ifdef INFER_SESSION_CLI
     std::vector<infer::SessionRequest> session_batch;
-    if (session_requested) session_batch = infer::session_requests(read_session_file(o.requests_file));
-    else
+    if (session_requested) {
+        session_batch = infer::session_requests(read_session_file(o.requests_file));
+        if (o.config.session_first && std::ranges::any_of(session_batch, [](const auto& row) {
+                using enum infer::SessionOp;
+                return row.op != save && row.op != reuse && row.op != reset;
+            }))
+            fail("--session-first accepts only save, reuse and reset requests");
+    } else
 #endif
     if (o.seen.count("--requests-file")) batch = requests(o.requests_file, o.tokenize);
     else if (o.seen.count("--prompt")) single = o.prompt;
@@ -546,7 +617,7 @@ int run(int argc, char** argv) {
                 const auto session = runtime.generate_session(row, ids);
                 auto result = output_json(session.completion.ids, tokenizer.decode(session.completion.ids),
                                           &session.completion, ids.size());
-                json_object_object_add(result.get(), "session", session_json(row.op, session, o.config.session_gdn).release());
+                json_object_object_add(result.get(), "session", session_json(row.op, session, o.config).release());
                 print_json(result);
                 continue;
             }

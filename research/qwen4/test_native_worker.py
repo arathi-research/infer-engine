@@ -152,6 +152,10 @@ class ArmFolderTest(unittest.TestCase):
                     ('native-payback', argv, 13, 'A1', 'requires a bound arm'),
                     ('native-gdn', argv, 13, None, 'requires an arm'),
                     ('native-gdn', argv, 13, 'A1', 'requires a bound arm'),
+                    ('native-first', argv, 13, None, 'requires an arm'),
+                    ('native-first', argv, 13, 'A1', 'requires a bound arm'),
+                    ('native-cli', [*argv, '--session-first=1'], 5, None, 'requires a bound arm'),
+                    ('native-parity', [*argv, '--session-first'], 5, 'A1', 'requires a bound arm'),
                     ('native-cli', [*argv, '--session-gdn=device'], 5, None, 'requires a bound arm'),
                     ('native-parity', [*argv, '--session-gdn', 'host'], 5, 'A1', 'requires a bound arm'),
                     ('native-cli', [*argv, '--session-cache-mib', '512'], 5, None, 'requires a bound arm'),
@@ -218,16 +222,19 @@ class SessionArmFolderTest(unittest.TestCase):
         self.assertFalse((self.root/'requests.json').exists())
 
     def test_new_comparisons_cannot_borrow_an_earlier_session_grant(self):
-        for track, issue in (('native-repairs', 213), ('native-payback', 215), ('native-gdn', 217)):
+        for track, issue in (('native-repairs', 213), ('native-payback', 215), ('native-gdn', 217),
+                             ('native-first', 219)):
             self.plan['track'] = track
             with self.subTest(track=track), self.assertRaises(ValueError):
                 self.create()
             self.plan['issue'] = issue
             args = self.args('A1')
-            if track == 'native-gdn':
+            if track in ('native-gdn', 'native-first'):
                 with self.assertRaisesRegex(ValueError, 'unbound'):
                     self.create()
                 args.extend(['--session-gdn', 'host'])
+            if track == 'native-first':
+                args.append('--session-first')
             with self.subTest(issue=issue), self.assertRaises(RuntimeError):
                 self.create(argv=args)
             self.assertFalse((self.window.work/'A1').exists())

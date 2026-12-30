@@ -191,6 +191,31 @@ python3 -B research/qwen4/run_native_gdn.py replay \
   --run "$RUN217" --decision-sha256 "$DECISION_SHA256"
 ```
 
+### Native first prediction · public 219
+
+[The fixed-placement comparison](run_native_first.py) keeps the 512 MiB
+checkpoint in RAM. The only difference between arms is how many ranked
+experts are resident on the GPU: 4096 in A and 8192 in B. Both use
+`--session-gdn host --session-first` and the same saved-prefix requests.
+The worker checks the full cache budget before allocation and checks actual
+headroom after allocation and at request boundaries.
+
+`session.first` reports unreused prompt windows by width, routed CPU and GPU
+rows, distinct CPU expert jobs summed across layer-windows, and host wall
+times through the first prediction. `dispatch_ns` (expert pool) and
+`doorbell_ns` (waiting for layers to publish work) are **inside** `run_ns`;
+do not add them to it. GPU work can overlap dispatch. The separate
+`wait_ns` measures explicit commit fences, not total time stalled on CUDA.
+The post-first interval is `elapsed_ns - first_ns`. These are worker
+measurements, not client latency or per-kernel timings.
+
+Replay the sealed result without starting inference or regrading:
+
+```bash
+python3 -B research/qwen4/run_native_first.py replay \
+  --run "$RUN219" --decision-sha256 "$DECISION_SHA256"
+```
+
 ### Historical offline fixtures
 
 Historical artifact locations are supplied explicitly, without defaults. Set only
