@@ -9,10 +9,15 @@
 #include "runtime.hpp"
 #endif
 #include "tokenizer.hpp"
+#ifndef INFER_DIAGNOSTIC
+#include "study.hpp"
+#endif
 
 #include <cuda_runtime_api.h>
 #include <json-c/json.h>
+#include <strata/prefill/own_only_switches.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <charconv>
 #include <climits>
@@ -58,6 +63,7 @@ struct Options {
     bool raw = false, json = false, tokenize = false, guarded = false;
     std::string prompt, prompt_file, requests_file;
     std::string boundary_file, boundary_id;
+    std::string study_file, study_id;
     std::set<std::string> seen;
 };
 
@@ -73,8 +79,8 @@ int number(std::string_view value, int minimum, int maximum, const std::string& 
 
 // Read-only preflight. The writer repeats the no-symlink lookup and creates
 // the file exclusively after the grants, even if the path changes meanwhile.
-void check_boundary_path(const std::filesystem::path& path) {
-    if (!path.has_filename()) fail("--boundary-file requires a filename");
+void check_boundary_path(const std::filesystem::path& path, const char* option = "--boundary-file") {
+    if (!path.has_filename()) fail(std::string(option) + " requires a filename");
     const auto parent = path.parent_path();
     const auto name = path.filename();
     open_how how{};
@@ -82,10 +88,10 @@ void check_boundary_path(const std::filesystem::path& path) {
     how.resolve = RESOLVE_NO_SYMLINKS;
     const int fd = static_cast<int>(::syscall(SYS_openat2, AT_FDCWD, parent.empty() ? "." : parent.c_str(),
                                               &how, sizeof(how)));
-    if (fd < 0) fail("--boundary-file requires an existing parent directory without symlinks");
+    if (fd < 0) fail(std::string(option) + " requires an existing parent directory without symlinks");
     struct stat status;
     const bool missing = ::fstatat(fd, name.c_str(), &status, AT_SYMLINK_NOFOLLOW) == -1 && errno == ENOENT;
-    if (::close(fd) != 0 || !missing) fail("--boundary-file must name a new file");
+    if (::close(fd) != 0 || !missing) fail(std::string(option) + " must name a new file");
 }
 
 Options parse(int argc, char** argv) {
@@ -100,7 +106,7 @@ Options parse(int argc, char** argv) {
                       << "       " << program << " --pack PATH --native PATH --ple-gguf PATH --guarded --requests-file PATH --boundary-file PATH --boundary-id HEX\n"
                       << "Inference writes PATH and PATH.head for --boundary-file PATH. Requires context 262144, 4096 expert slots and 13 workers.\n";
 #else
-            std::cout << "Usage: infer-engine --pack PATH [--native PATH --ple-gguf PATH] [--context N] [--max-tokens N] [--workers N] [--expert-slots N] [--raw] [--prompt TEXT | --prompt-file PATH | --requests-file PATH] [--json] [--tokenize] [--guarded [--boundary-file PATH --boundary-id HEX]]\n";
+            std::cout << "Usage: infer-engine --pack PATH [--native PATH --ple-gguf PATH] [--context N] [--max-tokens N] [--workers N] [--expert-slots N] [--raw] [--prompt TEXT | --prompt-file PATH | --requests-file PATH] [--json] [--tokenize] [--prefill-mode verifier|batched] [--guarded [--boundary-file PATH --boundary-id HEX | --study-file PATH --study-id HEX]]\n";
 #endif
             return o;
         }
@@ -112,7 +118,11 @@ Options parse(int argc, char** argv) {
             if (key != "--pack" && key != "--native" && key != "--ple-gguf" &&
                 key != "--context" && key != "--max-tokens" && key != "--workers" &&
                 key != "--expert-slots" && key != "--prompt" && key != "--prompt-file" &&
-                key != "--requests-file" && key != "--boundary-file" && key != "--boundary-id")
+                key != "--requests-file" && key != "--boundary-file" && key != "--boundary-id"
+#ifndef INFER_DIAGNOSTIC
+                && key != "--prefill-mode" && key != "--study-file" && key != "--study-id"
+#endif
+                )
                 fail("unknown option: " + key);
             if (++i == argc) fail("missing value for " + key);
             std::string value = argv[i];
@@ -127,13 +137,39 @@ Options parse(int argc, char** argv) {
             else if (key == "--prompt-file") o.prompt_file = value;
             else if (key == "--requests-file") o.requests_file = value;
             else if (key == "--boundary-file") o.boundary_file = value;
-            else o.boundary_id = value;
+            else if (key == "--boundary-id") o.boundary_id = value;
+#ifndef INFER_DIAGNOSTIC
+            else if (key == "--study-file") o.study_file = value;
+            else if (key == "--study-id") o.study_id = value;
+            else if (key == "--prefill-mode") {
+                if (value != "verifier" && value != "batched") fail("invalid --prefill-mode");
+                o.config.batched_prefill = value == "batched";
+            }
+#endif
         }
     }
     int sources = o.seen.count("--prompt") + o.seen.count("--prompt-file") + o.seen.count("--requests-file");
     if (sources > 1) fail("prompt sources are mutually exclusive");
     if (o.seen.count("--requests-file") && (o.raw || o.seen.count("--max-tokens"))) fail("requests-file disallows raw and max-tokens");
     if (o.guarded && (!o.seen.count("--requests-file") || o.tokenize)) fail("guarded requires inference with requests-file");
+#ifndef INFER_DIAGNOSTIC
+    if (o.tokenize && o.seen.count("--prefill-mode")) fail("tokenize does not accept --prefill-mode");
+    if (o.config.batched_prefill && (o.seen.count("--boundary-file") || o.seen.count("--boundary-id")))
+        fail("batched prefill does not support boundary capture");
+    if (o.config.batched_prefill && o.config.expert_slots == 40 * 256)
+        fail("batched prefill does not support full expert residency");
+    if (o.seen.count("--study-file") || o.seen.count("--study-id")) {
+        if (!o.guarded || o.study_file.empty() || o.study_id.empty())
+            fail("study requires --guarded, --study-file and --study-id");
+        if (o.seen.count("--boundary-file") || o.seen.count("--boundary-id"))
+            fail("study does not support boundary capture");
+        if (o.study_id.size() != 64 || o.study_id.find_first_not_of("0123456789abcdef") != std::string::npos)
+            fail("--study-id must be 64 lowercase hexadecimal digits");
+        if (o.config.expert_slots == 40 * 256) fail("study does not support full expert residency");
+        check_boundary_path(o.study_file, "--study-file");
+        check_boundary_path(o.study_file + ".logits", "--study-file");
+    }
+#endif
     if (o.seen.count("--boundary-file") || o.seen.count("--boundary-id")) {
         if (!o.guarded || o.boundary_file.empty() || o.boundary_id.empty())
             fail("boundary capture requires --guarded, --boundary-file and --boundary-id");
@@ -248,10 +284,26 @@ int run(int argc, char** argv) {
     Options o = parse(argc, argv);
     if (o.seen.count("--help")) return 0;
 #ifdef INFER_DIAGNOSTIC
-    for (char** entry = environ; *entry; ++entry)
-        if (std::string_view(*entry).starts_with("STRATA_"))
-            fail("diagnostics disallow STRATA_ environment overrides");
-    if (::setenv("STRATA_VHEAD_BITPLANE", "0", 1) != 0) fail("cannot pin full-logit projection");
+    const bool isolated = true;
+#else
+    const bool isolated = !o.study_file.empty();
+#endif
+    if (isolated) {
+        // Own-only SDK builds inject defaults before main, but never record user-supplied values.
+        const auto& injected = strata::prefill::own_only_recorded();
+        for (char** entry = environ; *entry; ++entry) {
+            const std::string_view variable(*entry);
+            if (!variable.starts_with("STRATA_")) continue;
+            const auto eq = variable.find('=');
+            if (eq == std::string_view::npos || variable.substr(eq) != "=1" ||
+                std::find(injected.begin(), injected.end(), variable.substr(0, eq)) == injected.end())
+                fail("diagnostics and study disallow STRATA_ environment overrides");
+        }
+        if (::setenv("STRATA_VHEAD_BITPLANE", "0", 1) != 0) fail("cannot pin full-logit projection");
+    }
+#ifndef INFER_DIAGNOSTIC
+    if ((isolated || o.config.batched_prefill) && ::setenv("STRATA_PREFILL_CPU_SHARE", "0", 1) != 0)
+        fail("cannot pin prefill CPU share");
 #endif
     Json batch(nullptr, json_object_put);
     std::string single;
@@ -261,8 +313,13 @@ int run(int argc, char** argv) {
     else single = read_stream(std::cin);
     if (!batch && single.empty() && !o.tokenize) fail("prompt must not be empty");
 
+    const size_t count = batch ? json_object_array_length(batch.get()) : 1;
+#ifndef INFER_DIAGNOSTIC
+    const bool study_requested = !o.study_file.empty();
+    // Match the request and panel-pick limits enforced by StudyFile.
+    if (study_requested && count > 32) fail("study batch exceeds request limit");
+#endif
     infer::Tokenizer tokenizer(o.config.pack);
-    size_t count = batch ? json_object_array_length(batch.get()) : 1;
     auto prompt_at = [&](size_t i) -> std::string_view {
         return batch ? request_prompt(json_object_array_get_idx(batch.get(), i)) : std::string_view(single);
     };
@@ -285,6 +342,8 @@ int run(int argc, char** argv) {
     std::vector<std::int32_t> single_ids;
 #ifdef INFER_DIAGNOSTIC
     size_t remaining_rows = 8192;
+#else
+    int remaining_picks = 8192;
 #endif
     for (size_t i = 0; i < count; ++i) {
         auto ids = tokenizer.encode(prompt_at(i), o.raw);
@@ -293,6 +352,13 @@ int run(int argc, char** argv) {
         const size_t rows = ids.size() + request_limit(json_object_array_get_idx(batch.get(), i));
         if (rows > remaining_rows) fail("diagnostic batch exceeds head capture limit");
         remaining_rows -= rows;
+#else
+        if (study_requested) {
+            const int picks = std::min(request_limit(json_object_array_get_idx(batch.get(), i)),
+                                       o.config.context - static_cast<int>(ids.size()));
+            if (picks > remaining_picks) fail("study batch exceeds pick limit");
+            remaining_picks -= picks;
+        }
 #endif
         if (!batch) single_ids = std::move(ids);
     }
@@ -309,11 +375,20 @@ int run(int argc, char** argv) {
 #else
         infer::HeadObserver* numerical = nullptr;
 #endif
+#ifndef INFER_DIAGNOSTIC
+        std::optional<infer::StudyFile> study;
+        if (!o.study_file.empty()) study.emplace(o.study_file, o.study_id);
+#endif
         Session runtime(o.config);
         for (size_t i = 0; i < count; ++i) {
             auto ids = batch ? tokenizer.encode(prompt_at(i), o.raw) : std::move(single_ids);
             int limit = batch ? request_limit(json_object_array_get_idx(batch.get(), i)) : o.max_tokens;
+#ifdef INFER_DIAGNOSTIC
             auto completion = runtime.generate(ids, limit, boundary ? &*boundary : nullptr, numerical);
+#else
+            auto completion = runtime.generate(ids, limit, boundary ? &*boundary : nullptr, numerical,
+                                               study ? &*study : nullptr);
+#endif
             std::string text = tokenizer.decode(completion.ids);
             if (o.json || batch) print_json(completion.ids, text, &completion, ids.size());
             else { std::cout << text; if (!std::cout) fail("stdout write failed"); }
@@ -324,6 +399,9 @@ int run(int argc, char** argv) {
         head.close();
 #endif
         if (boundary) boundary->close();
+#ifndef INFER_DIAGNOSTIC
+        if (study) study->close();
+#endif
         if (o.guarded) grant('D');
     }
     return 0;

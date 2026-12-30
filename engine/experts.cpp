@@ -45,12 +45,19 @@ struct Experts::Impl {
     std::optional<cpu::ExpertPool> pool;
     core::ExpertDispatch work;
     core::VerifyHits hits;
+    const core::Verifier* verifier = nullptr;
     std::exception_ptr callback_error;
     std::unique_ptr<RouteWindow> routes;
 
     RouteWindow::Counters counters() const noexcept {
         return {work.cache_hits, work.multi_entries, work.multi_misses,
                 work.offload_entries, work.tail_skipped};
+    }
+
+    bool static_local() const noexcept {
+        return work.plan && work.n_expert == 256 && work.host_res == residency.data() &&
+               !work.pcie_num && !work.pcie_model.on && !work.peer && !work.remote_count &&
+               !work.fs && !work.res_mut && core::tail_skip_rank() == 0;
     }
 
     Impl(const Config& cfg, const core::ModelGeometry& g) {
@@ -152,14 +159,29 @@ const core::VerifyHits& Experts::hits() const { return impl_->hits; }
 void Experts::bind(core::Verifier& verifier) {
     verifier.set_no_pcie_share(true);
     impl_->work.plan = verifier.plan_sink();
+    impl_->verifier = &verifier;
+}
+
+Experts::PrefillBinding Experts::prefill_binding() const {
+    auto& p = *impl_;
+    const auto slots = p.cache.slots();
+    if (!p.static_local() || !p.verifier->stream() || p.cache.sealed() ||
+        slots != p.hits.n_slots || slots != p.cache.full_slots() || slots != p.cache.resident() ||
+        p.cache.valid() != (slots != 0) || p.hits.h_res != p.residency.data()) {
+        throw std::runtime_error("batched prefill requires static local GGUF expert placement and a bound verifier");
+    }
+    if (slots == static_cast<std::int64_t>(p.residency.size()))
+        throw std::runtime_error("batched prefill does not support full expert residency");
+
+    // Use the verifier's host table and original cache, not a second map or
+    // slot-stride arithmetic. With zero slots every entry is kNotResident.
+    return {&p.source, slots == 0 ? nullptr : &p.cache, p.hits.h_res,
+            p.verifier->stream(), p.verifier->device()};
 }
 
 void Experts::start_routes() {
     auto& p = *impl_;
-    const auto& w = p.work;
-    if (!w.plan || w.n_expert != 256 || w.host_res != p.residency.data() ||
-        w.pcie_num || w.pcie_model.on || w.peer || w.remote_count || w.fs || w.res_mut ||
-        core::tail_skip_rank() != 0) {
+    if (!p.static_local()) {
         throw std::runtime_error("route recording requires static local expert placement");
     }
     if (!p.routes) p.routes = std::make_unique<RouteWindow>(p.residency, p.hits.n_slots);

@@ -45,8 +45,9 @@ MATCHED = 'matched-window'
 RECLAIM_TRACKS = (PROJECT, MATCHED)
 NATIVE_CLI = 'native-cli'
 NATIVE_PARITY = 'native-parity'
+NATIVE_PREFILL = 'native-prefill'
 ENGINE_CAPS = {ENGINE: ENGINE_CAP, REVISION: ENGINE_CAP, HARD: 900, ARENA: 900, NATIVE_CLI: 420,
-               NATIVE_PARITY: 1080,
+               NATIVE_PARITY: 1080, NATIVE_PREFILL: 1080,
                **dict.fromkeys(RECLAIM_TRACKS, 900), **dict.fromkeys(VERIFIER_TRACKS, 480)}
 
 

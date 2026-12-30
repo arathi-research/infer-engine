@@ -59,9 +59,13 @@ def _receive(proc, marker, limit, rows, deadline, observe, now):
 
 
 def _arm_folder(window, binary, argv, binary_sha, rows, arm):
-    import native_parity_plan as ticket
-
     plan = window.plan
+    if (plan['track'], plan['issue']) == ('native-parity', 201):
+        import native_parity_plan as ticket
+    elif (plan['track'], plan['issue']) == ('native-prefill', 203):
+        import native_prefill_plan as ticket
+    else:
+        raise ValueError('invalid native arm ticket')
     if (plan['track'] != ticket.TRACK or type(plan['issue']) is not int or plan['issue'] != ticket.ISSUE or
             arm not in ticket.native_inputs.ORDER or rows != 5 or window.pending_unit is not None):
         raise ValueError('invalid native parity arm')
@@ -74,7 +78,8 @@ def _arm_folder(window, binary, argv, binary_sha, rows, arm):
     base = plan['argv']
     if (window.work != work or len(spec['requests']) != rows or
             base[-3:] != ['--requests-file', str(requests), '--guarded'] or
-            '--boundary-file' in base or '--boundary-id' in base or
+            any(option in base for option in ('--boundary-file', '--boundary-id', '--prefill-mode',
+                                               '--study-file', '--study-id')) or
             (binary, argv, binary_sha) != ticket.command(run, plan, arm)):
         raise ValueError('unbound native parity invocation')
 
@@ -118,7 +123,11 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
          argv.count('--requests-file') == 1, 'invalid native invocation')
     index = argv.index('--requests-file')
     need(index + 1 < len(argv) and Path(argv[index + 1]).is_absolute(), 'invalid requests path')
-    need(arm is not None or window.plan['track'] != 'native-parity', 'native parity requires an arm')
+    need(arm is not None or window.plan['track'] not in ('native-parity', 'native-prefill'),
+         'native comparison requires an arm')
+    need(arm is not None or not any(option in argv for option in
+                                    ('--prefill-mode', '--study-file', '--study-id')),
+         'native prefill requires a bound arm')
     need(guard.sha(binary) == binary_sha, 'native binary drift')
     window.budget(185)
     h.hr.assert_switch_lease(h.rt, retained=True)

@@ -74,20 +74,30 @@ public:
     }
 
     template <class Step>
-    Completion drive(const Step& step, GenerationProgress* progress) const {
+    Completion drive(const Step& step, GenerationProgress* progress, bool batched = false) const {
         GenerationProgress cursor;
-        Completion result;
-        result.finish_reason = context_limited_ ? "context" : "length";
-
         std::array<std::int32_t, verifier_width> out;
-        for (auto left = prompt_; !left.empty();) {
+        auto left = prompt_;
+        if (batched) {
+            cursor.committed = static_cast<std::int64_t>(prompt_.size() - 1);
+            left = prompt_.last(1);
+        }
+        for (; !left.empty();) {
             const auto count = std::min(out.size(), left.size());
             step(left.first(count), cursor.committed, std::span(out).first(count));
             cursor.committed += static_cast<std::int64_t>(count);
             left = left.subspan(count);
         }
+        const auto next = out[batched ? 0 : (prompt_.size() - 1) % out.size()];
+        return continue_generation(step, cursor, next, progress);
+    }
 
-        auto next = out[(prompt_.size() - 1) % out.size()];
+private:
+    template <class Step>
+    Completion continue_generation(const Step& step, GenerationProgress cursor,
+                                   std::int32_t next, GenerationProgress* progress) const {
+        Completion result;
+        result.finish_reason = context_limited_ ? "context" : "length";
         for (int i = 0; i < limit_; ++i) {
             if (stop_token(next)) {
                 result.finish_reason = "stop";
@@ -102,7 +112,6 @@ public:
         return result;
     }
 
-private:
     std::span<const std::int32_t> prompt_;
     int limit_;
     bool context_limited_;
@@ -111,18 +120,25 @@ private:
 // Share the publication ordering and failure latch with the portable harness.
 template <class Session>
 Completion run_session(std::span<const std::int32_t> prompt, int max_tokens, int context,
-                       bool& failed, Session& session) {
+                       bool& failed, Session& session, bool batched = false) {
     const Request request(prompt, max_tokens, context);
     if (failed) throw std::runtime_error("runtime cannot be reused after inference failure");
     try {
         session.wait();
-        session.begin(max_tokens, prompt.size());
+        if constexpr (requires { session.begin(max_tokens, prompt); })
+            session.begin(max_tokens, prompt);
+        else
+            session.begin(max_tokens, prompt.size());
+        if constexpr (requires { session.prefix(prompt, batched); })
+            session.prefix(prompt, batched);
+        else if (batched)
+            throw std::runtime_error("session does not support batched prefill");
         auto run = [&session](auto tokens, auto pos, auto out) { return session.run(tokens, pos, out); };
         const auto step = checked_step(run, [&session](auto pos, auto tokens, auto picks) {
             session.window(pos, tokens, picks);
         });
         GenerationProgress progress;
-        auto result = request.drive(step, &progress);
+        auto result = request.drive(step, &progress, batched);
         session.wait();
         session.fence(result, progress);
         return result;

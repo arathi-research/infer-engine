@@ -510,13 +510,14 @@ def _recover(h, isolation, operator, window, recovery, until):
         h.attest(row, plan['cfg'], STOCK_SHA, profile=Profile.SOLO)
         router = h._router_owner()
         _verify_window_return(window, owner, router)
-        if plan.get('track') == guard.NATIVE_PARITY and os.path.lexists(recovery/'pollers-return.json'):
+        if (plan.get('track') in (guard.NATIVE_PARITY, guard.NATIVE_PREFILL) and
+                os.path.lexists(recovery/'pollers-return.json')):
             # suspend() raised after restoring the collectors. Authenticate
             # handback only: this receipt cannot cover a measured interval.
             pollers = _sealed(recovery/'pollers-return.json')
             guard.require(not os.path.lexists(recovery/'pollers.json') and
                           guard._time(pollers['resumed']) and
-                          until-guard.limit(guard.NATIVE_PARITY) <= pollers['resumed'] <= guard.clock(),
+                          until-guard.limit(plan['track']) <= pollers['resumed'] <= guard.clock(),
                           'unverified return-only polling receipt')
         else:
             pollers = _sealed(recovery/'pollers.json')

@@ -10,7 +10,7 @@ import threading
 
 import deep256_agent_qwen as qwen
 from deep256_campaign_guard import (ENGINE, RESERVE, REVISION, HARD, ARENA, PROJECT, MATCHED, TRACE,
-                                    NATIVE_CLI, NATIVE_PARITY, VERIFIER_TRACKS, Lane, clock, digest, limit)
+                                    NATIVE_CLI, NATIVE_PARITY, NATIVE_PREFILL, VERIFIER_TRACKS, Lane, clock, digest, limit)
 from deep256_campaign_profile import Profile
 import deep256_host as h
 from deep256_host import guard, need, now, save
@@ -391,7 +391,7 @@ class Window:
             if 'after_paging' in self.plan or 'predecessor' in self.plan:
                 need(self.owner == self.plan['predecessor'], 'stock generation changed between windows')
         trace = None
-        if self.plan['track'] in (NATIVE_CLI, NATIVE_PARITY):
+        if self.plan['track'] in (NATIVE_CLI, NATIVE_PARITY, NATIVE_PREFILL):
             from native_paging import Trace
             trace = Trace()
         self.host = safety.Host(h.pager, h.rt.boot_id, trace=trace)

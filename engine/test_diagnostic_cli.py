@@ -14,6 +14,8 @@ def check(binary, pack, root, diagnostic):
     native, ple = root / "native", root / "ple"
     batch, trace = root / "requests.json", root / "boundary"
     head = root / "boundary.head"
+    study = root / "study"
+    logits = root / "study.logits"
     native.touch()
     ple.touch()
     request = {"prompt": "hello", "max_tokens": 1}
@@ -24,21 +26,79 @@ def check(binary, pack, root, diagnostic):
     capture = ("--boundary-file", trace, "--boundary-id", "a" * 64)
     observed = (*guarded, *capture)
 
-    def rejected(*args, expected=b"", deny=b"", override=None):
+    def rejected(*args, expected=b"", deny=b"", override=None, occupied_logits=False, error=None):
         result = subprocess.run([binary, "--pack", pack, *map(str, args)],
                                 input=deny, capture_output=True, timeout=30,
                                 env=env if override is None else env | override)
         assert result.returncode == 1 and result.stdout == expected, (args, result.stderr, result.stdout)
         if expected:
             assert b"guard grant" in result.stderr, result.stderr
+        if error is not None:
+            assert error in result.stderr, (args, result.stderr)
         assert not os.path.lexists(trace)
         assert not os.path.lexists(head)
+        assert not os.path.lexists(study)
+        if not occupied_logits:
+            assert not os.path.lexists(logits)
+
+    override_error = b"disallow STRATA_ environment overrides"
+
+    def reject_default_overrides(*args):
+        # The own-only CUDA SDK supplies this default when the user does not name it.
+        for value in ("1", "0", ""):
+            rejected(*args, override={"STRATA_PF_FUSED": value}, error=override_error)
 
     full = ("--expert-slots", "10240")
     rejected(*observed, *full)
+    study_args = ("--study-file", study, "--study-id", "a" * 64)
     if not diagnostic:
+        batched = ("--prefill-mode", "batched")
         rejected(*guarded, *full, expected=b"R")
+        rejected(*guarded, *batched, expected=b"R")
+        rejected(*guarded, *batched, *full, error=b"batched prefill does not support full expert residency")
+        rejected(*guarded, *study_args, *full)
+        rejected(*guarded, *study_args, *batched, *full)
+        rejected(*guarded, *study_args, *capture)
+        rejected(*guarded, *capture, *batched)
+        rejected(*guarded, "--study-file", study)
+        rejected(*guarded, "--study-id", "a" * 64)
+        rejected(*inputs, *study_args)
+        rejected("--tokenize", "--requests-file", batch, *study_args)
+        rejected("--tokenize", "--prefill-mode", "batched")
+        rejected(*guarded, "--prefill-mode", "other")
+        for binding in ("", "a" * 63, "A" * 64, "g" * 64):
+            rejected(*guarded, "--study-file", study, "--study-id", binding)
+        alias = root / "alias"
+        alias.symlink_to(root, target_is_directory=True)
+        for path in ("", native, root / "missing" / "study", alias / "study"):
+            rejected(*guarded, "--study-file", path, "--study-id", "a" * 64)
+        for key in ("STRATA_VHEAD_BITPLANE", "STRATA_PREFILL_CPU_SHARE", "STRATA_UNKNOWN"):
+            rejected(*guarded, *study_args, override={key: "1"}, error=override_error)
+        reject_default_overrides(*guarded, *study_args, *batched)
+        logits.write_bytes(b"existing")
+        rejected(*guarded, *study_args, occupied_logits=True)
+        assert logits.read_bytes() == b"existing"
+        logits.unlink()
+        logits.symlink_to(head)
+        rejected(*guarded, *study_args, occupied_logits=True)
+        assert logits.is_symlink()
+        logits.unlink()
+        for mode in ("verifier", "batched"):
+            rejected(*guarded, *study_args, "--prefill-mode", mode, expected=b"R")
+
+        batch.write_text(json.dumps([request] * 33), encoding="utf-8")
+        rejected(*guarded, *study_args, error=b"study batch exceeds request limit")
+        batch.write_text(json.dumps([dict(request, max_tokens=256)] * 32), encoding="utf-8")
+        rejected(*guarded, *study_args, expected=b"R")  # Exactly 32 requests and 8192 picks.
+        batch.write_text(json.dumps([dict(request, max_tokens=4096),
+                                     dict(request, max_tokens=4097)]), encoding="utf-8")
+        rejected(*guarded, *study_args, error=b"study batch exceeds pick limit")
+        batch.write_text(json.dumps([dict(request, max_tokens=8193)]), encoding="utf-8")
+        rejected(*guarded, *study_args, error=b"study batch exceeds pick limit")
+        rejected(*guarded, *study_args, "--context", "256", expected=b"R")  # Cap picks by context.
         return
+    rejected(*observed, "--prefill-mode", "verifier")
+    rejected(*observed, *study_args)
 
     rejected(*model, "--prompt", "hello")
     rejected(*inputs)
@@ -52,7 +112,9 @@ def check(binary, pack, root, diagnostic):
     for key, value in (("--context", "8192"), ("--expert-slots", "4095"), ("--workers", "12")):
         rejected(*observed, key, value)
     for key in ("STRATA_VHEAD_BITPLANE", "STRATA_ADMIT_MERGE_FIRST"):
-        rejected(*observed, override={key: "1"})
+        rejected(*observed, override={key: "1"}, error=override_error)
+    reject_default_overrides(*observed)
+    reject_default_overrides("--tokenize", "--prompt", "hello")
 
     # The boundary itself is free, but its derived .head destination is not.
     conflict = root / "occupied"
