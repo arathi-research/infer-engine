@@ -15,10 +15,12 @@ def main():
         return subprocess.run([binary, "--pack", pack, *map(str, args)], input=input,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
 
-    def rejected(*args, input=b""):
+    def rejected(*args, input=b"", mentions=None):
         result = run(*args, input=input)
         assert result.returncode != 0, (args, result.stdout, result.stderr)
         assert result.stdout == b"", (args, result.stdout)
+        if mentions is not None:
+            assert mentions in result.stderr, (args, result.stderr)
 
     help_result = subprocess.run([binary, "--help"], capture_output=True, check=False)
     assert help_result.returncode == 0 and b"--tokenize" in help_result.stdout
@@ -72,10 +74,40 @@ def main():
         rejected(*model, "--requests-file", batch, "--raw")
         rejected(*model, "--requests-file", batch, "--max-tokens", "1")
         rejected(*model, "--requests-file", batch, "--context", "1", "--guarded")
-        result = run(*model, "--requests-file", batch, "--guarded", input=b"")
-        assert result.returncode != 0 and result.stdout == b"R", (result.stdout, result.stderr)
-        result = run(*model, "--requests-file", batch, "--guarded", input=b"X")
-        assert result.returncode != 0 and result.stdout == b"R", (result.stdout, result.stderr)
+
+        trace = root / "boundary.jsonl"
+        binding = "0123456789abcdef" * 4
+        capture = ("--boundary-file", trace, "--boundary-id", binding)
+        guarded = (*model, "--requests-file", batch, "--guarded")
+        rejected(*model, "--requests-file", batch, *capture, mentions=b"--guarded")
+        rejected(*model, "--prompt", "hello", "--guarded", *capture)
+        rejected("--tokenize", "--requests-file", batch, *capture)
+        rejected("--tokenize", "--requests-file", batch, "--guarded", *capture)
+        rejected(*guarded, "--boundary-file", trace)
+        rejected(*guarded, "--boundary-id", binding)
+        rejected(*guarded, *capture, "--boundary-id", binding)
+        rejected(*guarded, *capture, "--boundary-file", trace)
+        rejected(*guarded, *capture, "--context", "1")
+        dangling = root / "dangling"
+        dangling.symlink_to(trace)
+        for path in ("", native, dangling, root / "missing" / "trace"):
+            rejected(*guarded, "--boundary-file", path, "--boundary-id", binding)
+        real = root / "real"
+        (real / "a" / "b").mkdir(parents=True)
+        alias = root / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+        for parent in (alias, alias / "a" / "b"):
+            path = parent / "trace"
+            rejected(*guarded, "--boundary-file", path, "--boundary-id", binding)
+            assert not path.exists()
+        for invalid in ("", binding[:-1], binding + "0", binding.upper(), "g" + binding[1:]):
+            rejected(*guarded, "--boundary-file", trace, "--boundary-id", invalid)
+        assert not trace.exists()
+        for options in ((), capture):
+            for grant in (b"", b"X"):
+                result = run(*guarded, *options, input=grant)
+                assert result.returncode != 0 and result.stdout == b"R", (result.stdout, result.stderr)
+                assert not trace.exists()
 
 
 if __name__ == "__main__":
