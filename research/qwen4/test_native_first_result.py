@@ -21,11 +21,13 @@ class FirstResult(unittest.TestCase):
     def test_rejects_missing_fences_wrong_slab_and_headroom_shortfall(self):
         mib = 1 << 20
         phases = ['plan', 'after_experts', 'after_verifier'] + ['request_fence'] * 13
+        pending = [13914, 600, 512] + [0] * 13
         rows = [dict(phase=phase, slots=8192, stride=1_703_936, cache_bytes=13312 * mib,
                      device_target=2048 * mib, device_floor=1536 * mib, graph_bytes=512 * mib,
-                     prefill_bytes=0, planned_device_free=4096 * mib, device_free=4096 * mib,
-                     device_required=2048 * mib, host_required=8192 * mib, host_free=8192 * mib,
-                     hard_floor_met=True, acceptable=True) for phase in phases]
+                     verifier_bytes=88 * mib, prefill_bytes=0, planned_device_free=4096 * mib,
+                     device_free=(4096 + reserve) * mib, device_required=(2048 + reserve) * mib,
+                     host_required=8192 * mib, host_free=8192 * mib, hard_floor_met=True, acceptable=True)
+                for phase, reserve in zip(phases, pending, strict=True)]
 
         def log(entries):
             return b''.join(b'placement ' + json.dumps(r).encode() + b'\n' for r in entries)
@@ -35,7 +37,12 @@ class FirstResult(unittest.TestCase):
             result._placement(log(rows), 'A1')
         with self.assertRaisesRegex(ValueError, 'fences'):
             result._placement(log(rows[:-1]), 'B1')
+        # A true flag and sufficient free bytes do not prove the verifier and
+        # pending graphs were actually included in the outstanding budget.
+        with self.assertRaisesRegex(ValueError, 'fixed placement'):
+            result._placement(log([rows[0], dict(rows[1], device_required=2048 * mib), *rows[2:]]), 'B1')
         for change in (dict(cache_bytes=6656 * mib), dict(acceptable=False), dict(hard_floor_met=1),
+                       dict(planned_device_free=4096 * mib + 1), dict(device_free=float('inf')),
                        dict(device_free=2048 * mib - 1), dict(host_free=8192 * mib - 1)):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'fixed placement'):
                 result._placement(log([*rows[:-1], dict(rows[-1], **change)]), 'B1')

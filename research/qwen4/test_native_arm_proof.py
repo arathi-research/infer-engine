@@ -149,9 +149,14 @@ class ArmProofTest(unittest.TestCase):
                             verify(self.folder, self.binary, self.argv, BINARY_SHA, BOOT, track=guard.NATIVE_GDN)
 
     def test_first_receipt_cannot_substitute_slots_mode_or_experiment(self):
+        for track in (guard.NATIVE_FIRST, guard.NATIVE_QUALIFY):
+            with self.subTest(track=track):
+                self._check_fixed_arms(track)
+
+    def _check_fixed_arms(self, experiment):
         for arm in ('A1', 'B1', 'B2', 'A2'):
             self.session(arm)
-            self.track = guard.NATIVE_FIRST
+            self.track = experiment
             base = self.argv
             slots, other = ('4096', '8192') if arm[0] == 'A' else ('8192', '4096')
             base[11] = slots

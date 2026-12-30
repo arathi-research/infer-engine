@@ -216,6 +216,27 @@ python3 -B research/qwen4/run_native_first.py replay \
   --run "$RUN219" --decision-sha256 "$DECISION_SHA256"
 ```
 
+### Native repair qualification · public 221
+
+[The qualification panel](run_native_qualify.py) runs the same twelve
+distinct repairs as [public 213](../../docs/research/epochs/public-213.md).
+Both configurations now save and reuse the same prefixes in RAM. Only
+the number of ranked GPU expert slots changes, from 4,096 to 8,192.
+The full cost includes the reset, the failed repair and all twelve checks.
+A faster total cannot hide a lost solve or a regression above 3% on
+any repair's first prediction or checked reply.
+
+Replay the private decision without another launch or grading pass:
+
+```bash
+python3 -B research/qwen4/run_native_qualify.py replay \
+  --run "$RUN221" --decision-sha256 "$DECISION_SHA256"
+```
+
+This measures short, single-session work in the standalone engine, not
+the picker, streaming, tool calls or a filled 256K context. A positive
+result selects a candidate for those checks; it does not switch a preset.
+
 ### Historical offline fixtures
 
 Historical artifact locations are supplied explicitly, without defaults. Set only
