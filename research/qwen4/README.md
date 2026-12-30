@@ -267,6 +267,24 @@ python3 -B research/qwen4/run_native_tail.py replay \
   --run "$RUN227" --decision-sha256 "$DECISION_SHA256"
 ```
 
+### Native long-context retention · public 224
+
+[The isolated retention ticket](run_native_long.py) exercises one 4,096-slot
+worker, not the picker. Verify the signed-off 227 return and the two matching
+4,096 controls before spending the ticket. The previous comparison stays
+rejected. Render and cross-check 32,768, 131,072 and 250,000 actual input
+tokens before admission. Test each cold retrieval separately from its
+four-token private append. Only the short sibling controls can reuse a saved
+prefix. No speed or deployment decision follows from this panel.
+
+The worker limit is 5,400 seconds, within 5,760 seconds including 180 reserved
+for recovery. All other grants are unchanged. Replay without a GPU grant:
+
+```bash
+python3 -B research/qwen4/run_native_long.py replay \
+  --run "$RUN224" --decision-sha256 "$DECISION_SHA256"
+```
+
 ### Historical offline fixtures
 
 Historical artifact locations are supplied explicitly, without defaults. Set only
