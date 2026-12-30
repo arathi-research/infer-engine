@@ -23,7 +23,10 @@ _OUTPUT_SHA = 'b21d03a1e69e4a00be25b07dc90b3ec574df0c07c1cc27d6babe40e419a988d1'
 
 
 def _read(arm, bundle, diagnostic, reference):
-    device = arm[0] == 'B'
+    return _read_panel(arm, bundle, diagnostic, reference, device=arm[0] == 'B')
+
+
+def _read_panel(arm, bundle, diagnostic, reference, *, device, first=None):
     mode = 'device' if device else 'host'
     allocation = _GDN_CHARGE if device else 0
     image = retained = 0
@@ -53,14 +56,17 @@ def _read(arm, bundle, diagnostic, reference):
                 ('gdn_status_bytes', (4 if capture else 8 if hit else 0) if device else 0)):
             if not boundary._integer(meta[field], expected, expected):
                 raise ValueError('invalid GDN allocation, D2D transfer or status bytes')
-        first = meta['first_ns']
-        if (not boundary._integer(meta['capture_ns'], int(capture), first if capture else 0) or
-                not boundary._integer(meta['restore_ns'], int(lookup), first if lookup else 0) or
-                meta['capture_ns'] + meta['restore_ns'] > first):
+        first_ns = meta['first_ns']
+        if (not boundary._integer(meta['capture_ns'], int(capture), first_ns if capture else 0) or
+                not boundary._integer(meta['restore_ns'], int(lookup), first_ns if lookup else 0) or
+                meta['capture_ns'] + meta['restore_ns'] > first_ns):
             raise ValueError('invalid GDN checkpoint duration')
+        if first is not None:
+            first(ordinal, request, meta)
 
+    extra_fields = _FIELDS if first is None else _FIELDS + ('first',)
     return session._read_panel(arm, bundle, diagnostic, reference, continuations=(),
-                               control=payback._control, cache=cache, extra_fields=_FIELDS)
+                               control=payback._control, cache=cache, extra_fields=extra_fields)
 
 
 def _difference(evidence):

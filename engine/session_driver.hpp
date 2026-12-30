@@ -1,5 +1,6 @@
 #pragma once
 
+#include "first_profile.hpp"
 #include "prefix_store.hpp"
 #include "session_request.hpp"
 #include "session_tape.hpp"
@@ -25,13 +26,15 @@ struct SessionResult {
     std::int64_t first_ns = 0, elapsed_ns = 0;
     std::int64_t capture_ns = 0, restore_ns = 0;
     std::size_t gdn_device_bytes = 0, gdn_d2d_bytes = 0, gdn_status_bytes = 0;
+    FirstProfile first{};
 };
 
 // One serialized caller, backend and cache for the lifetime of the driver.
 class SessionDriver {
 public:
     explicit SessionDriver(const Config& cfg)
-        : tape_(cfg.context), context_(cfg.context), measure_gdn_(cfg.session_gdn != SessionGdn::off) {
+        : tape_(cfg.context), context_(cfg.context), measure_gdn_(cfg.session_gdn != SessionGdn::off),
+          measure_first_(cfg.session_first), slots_(cfg.expert_slots) {
         scope_.model = std::to_string(cfg.native.size()) + ':' + cfg.native +
                        std::to_string(cfg.pack.size()) + ':' + cfg.pack + cfg.ple_gguf;
         scope_.config = std::to_string(cfg.context) + ':' + std::to_string(cfg.workers) + ':' +
@@ -49,6 +52,8 @@ public:
         try {
             validate(request, ids.size());
             const auto op = request.op;
+            if (measure_first_ && op != SessionOp::save && op != SessionOp::reuse && op != SessionOp::reset)
+                throw std::runtime_error("unsupported first-token session operation");
             const bool continuing = op == SessionOp::append || op == SessionOp::replay;
             if (continuing) {
                 if (!tape_.valid() || (op == SessionOp::replay && !reset_prompt_size_) ||
@@ -66,16 +71,37 @@ public:
             }
 
             SessionResult result;
+            if (measure_first_) result.first.slots = slots_;
             auto inputs = continuing ? tape_.append(ids) : tape_.begin(ids);
             auto absolute = tape_.position();
-            auto native = [&b](auto tokens, auto pos, auto out) { return b.run(tokens, pos, out); };
+            auto native = [&](auto tokens, auto pos, auto out) {
+                if (measure_first_ && !result.first_ns)
+                    return b.run_first(tokens, pos, out, result.first);
+                return b.run(tokens, pos, out);
+            };
             const auto step = generation_detail::checked_step(native);
-            const auto reset = [&] {
+            const auto wait = [&] {
+                if (!measure_first_) {
+                    b.wait();
+                    return;
+                }
+                const auto begin = Clock::now();
                 b.wait();
+                result.first.wait_ns += duration(begin);
+                ++result.first.wait_calls;
+            };
+            const auto reset = [&] {
+                wait();
+                if (!measure_first_) {
+                    b.reset();
+                    return;
+                }
+                const auto begin = Clock::now();
                 b.reset();
+                result.first.reset_ns += duration(begin);
             };
             const auto checkpoint = [&](const auto& operation, std::int64_t& ns) {
-                b.wait();
+                wait();
                 if (!measure_gdn_) return operation();
                 const auto checkpoint_started = Clock::now();
                 const bool success = operation();
@@ -126,8 +152,10 @@ public:
             result.completion = generation.drive([&](auto tokens, auto pos, auto out) {
                 step(tokens, absolute + pos, out);
                 if (!result.first_ns && pos + static_cast<std::int64_t>(tokens.size()) ==
-                                            static_cast<std::int64_t>(inputs.size()))
+                                            static_cast<std::int64_t>(inputs.size())) {
                     result.first_ns = elapsed(started);
+                    if (measure_first_) validate_first(result);
+                }
             }, &progress);
             b.wait();
             progress.committed += absolute;
@@ -149,6 +177,24 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
+    static std::uint64_t duration(Clock::time_point started) {
+        return static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count());
+    }
+
+    static void validate_first(const SessionResult& result) {
+        const auto& p = result.first;
+        if (p.dispatch_ns > p.run_ns || p.doorbell_ns > p.run_ns - p.dispatch_ns)
+            throw std::runtime_error("inconsistent first-token verifier timing");
+        auto remaining = static_cast<std::uint64_t>(result.first_ns);
+        for (auto value : {p.run_ns, p.commit_ns, p.wait_ns, p.reset_ns,
+                           static_cast<std::uint64_t>(result.capture_ns),
+                           static_cast<std::uint64_t>(result.restore_ns)}) {
+            if (value > remaining) throw std::runtime_error("inconsistent first-token timing");
+            remaining -= value;
+        }
+    }
+
     static std::int64_t elapsed(Clock::time_point started) {
         return std::max<std::int64_t>(1, std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count());
     }
@@ -191,6 +237,8 @@ private:
     SessionTape tape_;
     int context_;
     bool measure_gdn_;
+    bool measure_first_;
+    int slots_;
     PrefixScope scope_;
     std::string private_branch_;
     std::size_t reset_prompt_size_ = 0;

@@ -102,6 +102,33 @@ void context_and_transients() {
             "batched placement admitted insufficient host space for the pinned stager");
 }
 
+void fixed_prefix() {
+    auto in = baseline();
+    const auto control = budget_static_residency(in, 4096);
+    const auto expanded = budget_static_residency(in, 8192);
+    require(control.slots == 4096 && expanded.slots == 8192 &&
+            control.cache_charge == 6656 * placement_mib && expanded.cache_charge == 13312 * placement_mib &&
+            control.projected_device_free - expanded.projected_device_free == control.cache_charge,
+            "fixed budgets did not charge the requested ranked prefix");
+
+    in.device_free = expanded.minimum_device_free + expanded.cache_charge;
+    require(budget_static_residency(in, 8192).projected_device_free == placement_vram_target,
+            "refused exact expanded capacity");
+    --in.device_free;
+    require(budget_static_residency(in, 8192).reject == PlacementReject::device_headroom &&
+            budget_static_residency(in, 4096).slots == 4096,
+            "fixed run resized or spent its graph reserve");
+    in.ranked_pairs = 8191;
+    require(budget_static_residency(in, 8192).reject == PlacementReject::insufficient_ranks,
+            "partial ranking accepted for fixed run");
+    in = baseline();
+    require(budget_static_residency(in, static_placement_slot_cap + 1).reject == PlacementReject::insufficient_ranks,
+            "fixed placement exceeded its cap");
+    in.host_available = control.minimum_host_available - 1;
+    require(budget_static_residency(in, 4096).reject == PlacementReject::host_headroom,
+            "fixed control bypassed the host floor");
+}
+
 void allocation_phases() {
     PlacementPlan plan;
     plan.inputs = baseline();
@@ -136,6 +163,7 @@ int main() {
         hard_boundaries();
         limits_and_overflow();
         context_and_transients();
+        fixed_prefix();
         allocation_phases();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

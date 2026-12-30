@@ -85,8 +85,8 @@ class SessionResultTest(unittest.TestCase):
         path.write_bytes(arm.encode())
         path.chmod(0o600)
 
-    def verify_worker(self, folder, binary, argv, digest, boot, *, gdn):
-        self.assertIs(gdn, False)
+    def verify_worker(self, folder, binary, argv, digest, boot, *, track):
+        self.assertEqual(track, ticket.TRACK)
         arm = folder.name
         first = 120 + 35*ORDER.index(arm)
         return dict(invocation=arm, unit=arm, first=first, last=first+30, bytes=2,
@@ -176,8 +176,8 @@ class SessionResultTest(unittest.TestCase):
             self.worker(win, binary, argv, digest, count, arm=arm)
             (win.work/arm/'output.jsonl').write_bytes(oracle_fixture._bundle(fixture.rows[arm])['output'])
 
-        def verify(folder, binary, argv, digest, boot, *, gdn):
-            proof = self.verify_worker(folder, binary, argv, digest, boot, gdn=gdn)
+        def verify(folder, binary, argv, digest, boot, *, track):
+            proof = self.verify_worker(folder, binary, argv, digest, boot, track=track)
             return dict(proof, bytes=(folder/'output.jsonl').stat().st_size)
 
         with patch.object(parity.native_worker, 'run_worker', side_effect=worker), \

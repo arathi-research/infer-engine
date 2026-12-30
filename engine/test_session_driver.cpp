@@ -60,6 +60,11 @@ struct TokenBackend {
         state.clear();
         fenced = false;
     }
+    std::size_t run_first(Tokens tokens, std::int64_t absolute, std::span<Token> out, FirstProfile& profile) {
+        ++profile.windows;
+        ++profile.widths[tokens.size() - 1];
+        return run(tokens, absolute, out);
+    }
     std::size_t run(Tokens tokens, std::int64_t absolute, std::span<Token> out) {
         require(absolute == static_cast<std::int64_t>(state.size()) && tokens.size() == out.size());
         require(!tokens.empty() && tokens.size() <= 8);
@@ -445,6 +450,31 @@ void failures_never_publish() {
     must_stay_failed(before_reset);
 }
 
+void first_profile_boundaries() {
+    auto cfg = config(max_context, SessionGdn::host);
+    cfg.session_first = true;
+    cfg.expert_slots = 8192;
+    TokenBackend backend;
+    TokenCache cache(backend, 1u << 20, false);
+    SessionDriver driver(cfg);
+    const auto ids = prompt(19);
+    const auto saved = driver.run(request(SessionOp::save, 9), ids, backend, cache);
+    require(saved.first.slots == 8192 && saved.first.windows == 4 && saved.first.wait_calls == 2);
+    require(saved.first.widths[7] == 2 && saved.first.widths[0] == 1 && saved.first.widths[1] == 1);
+    const auto reused = driver.run(request(SessionOp::reuse, 9), ids, backend, cache);
+    require(reused.reused == 9 && reused.first.windows == 2 && reused.first.wait_calls == 2);
+    require(reused.first.widths[7] == 1 && reused.first.widths[1] == 1);
+    auto changed = request(SessionOp::reuse, 9);
+    changed.revision = "other";
+    const auto missed = driver.run(changed, ids, backend, cache);
+    require(!missed.reused && missed.first.windows == 4 && missed.first.wait_calls == 2);
+    const auto reset = driver.run(request(SessionOp::reset), ids, backend, cache);
+    require(reset.first.windows == 3 && reset.first.wait_calls == 1);
+    require(reset.first.widths[7] == 2 && reset.first.widths[2] == 1);
+    rejects([&] { driver.run(request(SessionOp::split, 9), ids, backend, cache); },
+            "unsupported first-token session operation");
+}
+
 void context_and_validation() {
     constexpr std::array<Token, 5> ids{50, 51, 52, 53, 54};
     constexpr std::array<Token, 2> raw{61, 62};
@@ -477,4 +507,5 @@ int main() {
     pressure_fallbacks();
     failures_never_publish();
     context_and_validation();
+    first_profile_boundaries();
 }

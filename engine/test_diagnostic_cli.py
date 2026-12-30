@@ -117,11 +117,19 @@ def check(binary, pack, root, diagnostic):
             rejected(*guarded, *cache, override={key: "1"}, error=override_error)
         reject_default_overrides(*guarded, *cache)
         rejected(*guarded, *cache, "--prefill-mode", "verifier", expected=b"R")
+
+        first = (*guarded, "--context", "262144", "--workers", "13", "--expert-slots", "8192",
+                 *cache, "--session-gdn", "host", "--session-first")
+        for key in ("STRATA_VHEAD_BITPLANE", "STRATA_PREFILL_CPU_SHARE", "STRATA_UNKNOWN"):
+            rejected(*first, override={key: "1"}, error=override_error)
+        reject_default_overrides(*first)
         return
     rejected(*observed, *cache, error=b"unknown option: --session-cache-mib")
     rejected("--tokenize", "--requests-file", batch, *cache, error=b"unknown option: --session-cache-mib")
     for mode in ("host", "device"):
         rejected(*observed, "--session-gdn", mode, error=b"unknown option: --session-gdn")
+    rejected(*observed, "--session-first", error=b"unknown option: --session-first")
+    rejected("--tokenize", "--prompt", "hello", "--session-first", error=b"unknown option: --session-first")
     rejected(*observed, "--prefill-mode", "verifier")
     rejected(*observed, *study_args)
 

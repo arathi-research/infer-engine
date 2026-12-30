@@ -28,6 +28,7 @@ def main():
 
     help_result = subprocess.run([binary, "--help"], capture_output=True, check=False)
     assert help_result.returncode == 0 and b"--tokenize" in help_result.stdout
+    assert b"--session-first" in help_result.stdout
     rejected("--tokenize", "--unknown")
     rejected("--tokenize", "--prefill-mode", "verifier")
     rejected("--tokenize", "--study-file", "study", "--study-id", "a" * 64)
@@ -210,10 +211,44 @@ def main():
         for mode in ("host", "device"):
             gdn = ("--session-gdn", mode)
             rejected(*guarded[:-1], *cache, *gdn, mentions=b"--session-gdn requires")
+            rejected(*guarded, *cache, *gdn, "--expert-slots", "8192",
+                     mentions=b"--session-cache-mib requires 4096 expert slots")
             for deny in (b"", b"X"):
                 result = run(*guarded, *cache, *gdn, input=deny)
                 assert result.returncode == 1 and result.stdout == b"R", (result.stdout, result.stderr)
                 assert b"guard grant" in result.stderr, result.stderr
+
+        def first_args(*, slots="4096", workers="13", context="262144", mib="512", mode="host"):
+            return (*model, "--context", context, "--workers", workers, "--expert-slots", slots,
+                    "--requests-file", batch, "--guarded", "--session-cache-mib", mib,
+                    "--session-gdn", mode, "--session-first")
+
+        for slots in ("4096", "8192"):
+            for deny in (b"", b"X"):
+                result = run(*first_args(slots=slots), input=deny)
+                assert result.returncode == 1 and result.stdout == b"R", (result.stdout, result.stderr)
+                assert b"guard grant" in result.stderr, result.stderr
+
+        rejected("--tokenize", "--prompt", prompt, "--session-first", mentions=b"--session-first requires")
+        for options in (dict(slots="auto"), dict(slots="8191"), dict(workers="12"),
+                        dict(context="262143"), dict(mib="511"), dict(mode="device")):
+            rejected(*first_args(**options), mentions=b"--session-first requires")
+        first = first_args()
+        for key in ("--context", "--workers", "--expert-slots", "--session-cache-mib", "--session-gdn",
+                    "--guarded"):
+            i = first.index(key)
+            rejected(*first[:i], *first[i + (1 if key == "--guarded" else 2):],
+                     mentions=b"--session-first requires")
+        for flags in (("--prefill-mode", "verifier"), ("--prefill-mode", "batched"), ("--json",),
+                      capture, ("--study-file", root / "study", "--study-id", binding)):
+            rejected(*first, *flags, mentions=b"--session-first requires")
+        rejected(*first, "--session-first", mentions=b"duplicate option")
+        rejected(*first, "true", mentions=b"unknown option: true")
+
+        for row in (split, dict(split, op="restore"), append, replay):
+            write_rows(reset, row)
+            rejected(*first, mentions=b"--session-first accepts only save, reuse and reset")
+        assert not trace.exists()
 
 
 if __name__ == "__main__":

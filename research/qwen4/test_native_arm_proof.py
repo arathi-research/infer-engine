@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+import deep256_campaign_guard as guard
 from native_arm_proof import verify
 
 
@@ -67,6 +68,7 @@ class ArmProofTest(unittest.TestCase):
                '--property=UMask=0077', '--property=Restart=no', '/usr/bin/env', '-i', 'HOME=' + str(self.folder),
                'PATH=/usr/bin:/bin', 'CUDA_VISIBLE_DEVICES=0', 'CUDA_DEVICE_ORDER=PCI_BUS_ID',
                str(self.binary), *self.argv]
+        self.track = guard.NATIVE_PARITY
         self.initial_folder = self.folder
         self.command_prefix = cmd[:-len(self.argv) - 1]
         self.records = {
@@ -87,7 +89,7 @@ class ArmProofTest(unittest.TestCase):
 
     def check(self, records):
         self.write(records)
-        return verify(self.folder, self.binary, self.argv, BINARY_SHA, BOOT)
+        return verify(self.folder, self.binary, self.argv, BINARY_SHA, BOOT, track=self.track)
 
     def changed(self, name, path, value):
         records = copy.deepcopy(self.records)
@@ -112,6 +114,7 @@ class ArmProofTest(unittest.TestCase):
         return records
 
     def session(self, arm='A1', rows=13):
+        self.track = guard.NATIVE_SESSION
         run = self.folder.parent.parent
         folder = run / 'comparison' / arm
         folder.mkdir(exist_ok=True)
@@ -137,13 +140,32 @@ class ArmProofTest(unittest.TestCase):
                 with self.subTest(arm=arm, suffix=suffix):
                     self.write(records)
                     if suffix == ['--session-gdn', mode]:
-                        proof = verify(self.folder, self.binary, self.argv, BINARY_SHA, BOOT, gdn=True)
+                        proof = verify(self.folder, self.binary, self.argv, BINARY_SHA, BOOT, track=guard.NATIVE_GDN)
                         self.assertEqual(proof['bytes'], records['receipt.json'][0]['bytes'])
                         with self.assertRaisesRegex(ValueError, 'session invocation'):
                             self.check(records)
                     else:
                         with self.assertRaisesRegex(ValueError, 'session invocation'):
-                            verify(self.folder, self.binary, self.argv, BINARY_SHA, BOOT, gdn=True)
+                            verify(self.folder, self.binary, self.argv, BINARY_SHA, BOOT, track=guard.NATIVE_GDN)
+
+    def test_first_receipt_cannot_substitute_slots_mode_or_experiment(self):
+        for arm in ('A1', 'B1', 'B2', 'A2'):
+            self.session(arm)
+            self.track = guard.NATIVE_FIRST
+            base = self.argv
+            slots, other = ('4096', '8192') if arm[0] == 'A' else ('8192', '4096')
+            base[11] = slots
+            argv = [*base, '--session-gdn', 'host', '--session-first']
+            records = self.invocation(self.folder, self.binary, argv, 13)
+            self.assertEqual(self.check(records)['bytes'], records['receipt.json'][0]['bytes'])
+            for track in (guard.NATIVE_GDN, guard.NATIVE_SESSION, guard.NATIVE_PARITY):
+                with self.subTest(arm=arm, track=track), self.assertRaisesRegex(ValueError, 'session invocation'):
+                    verify(self.folder, self.binary, argv, BINARY_SHA, BOOT, track=track)
+            for args in ([*argv[:11], other, *argv[12:]], [*argv[:11], 'auto', *argv[12:]],
+                         argv[:-1], [*base, '--session-first'], [*argv[:-2], 'device', '--session-first'],
+                         [*argv, '--session-first'], [*argv[:-1], '--session-first=1']):
+                with self.subTest(arm=arm, args=args), self.assertRaisesRegex(ValueError, 'session invocation'):
+                    self.check(self.invocation(self.folder, self.binary, args, 13))
 
     def test_session_rejects_wrong_row_counts_and_size(self):
         records = self.session()
@@ -171,6 +193,7 @@ class ArmProofTest(unittest.TestCase):
                     self.check(self.invocation(self.folder, path, candidate, 13))
 
     def test_legacy_prefill_keeps_five_rows_and_no_timing_field(self):
+        self.track = guard.NATIVE_PREFILL
         run = self.folder.parent.parent
         argv = [*self.argv[:-4], '--prefill-mode', 'verifier',
                 '--study-file', str(self.folder/'study.jsonl'), '--study-id', '59'*32]
@@ -288,7 +311,7 @@ class ArmProofTest(unittest.TestCase):
             self.write(self.records)
             (self.folder / 'owner.json').write_bytes(payload)
             with self.subTest(payload=payload), self.assertRaises(ValueError) as caught:
-                verify(self.folder, self.binary, self.argv, BINARY_SHA, BOOT)
+                verify(self.folder, self.binary, self.argv, BINARY_SHA, BOOT, track=self.track)
             self.assertNotIn('private-placeholder', str(caught.exception))
 
 

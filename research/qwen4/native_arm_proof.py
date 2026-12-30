@@ -10,6 +10,7 @@ from math import isfinite
 from pathlib import Path
 import re
 
+import deep256_campaign_guard as guard
 from native_worker import (MAX_OUTPUT, PROPERTIES, TRIAL_SECONDS, _ARM_NAMES,
                            _bound_session_command, _has_session_option)
 
@@ -62,14 +63,14 @@ def _arg(args, name):
     return args[args.index(name) + 1]
 
 
-def _command(folder, binary, argv, unit, *, gdn):
+def _command(folder, binary, argv, unit, *, track):
     _need(folder.is_absolute() and folder.name in _ARM_NAMES and binary.is_absolute() and
           isinstance(argv, list) and all(isinstance(arg, str) and '\0' not in arg for arg in argv) and
           argv.count('--guarded') == 1 and Path(_arg(argv, '--requests-file')).is_absolute(),
           'invalid native parity invocation')
-    if gdn or _has_session_option(argv):
-        _need(_bound_session_command(folder, binary, argv, gdn=gdn), 'invalid native session invocation')
-    elif '--study-file' in argv:
+    if track in guard.NATIVE_SESSIONS or _has_session_option(argv):
+        _need(_bound_session_command(folder, binary, argv, track=track), 'invalid native session invocation')
+    elif track == guard.NATIVE_PREFILL:
         _need(binary == folder.parent.parent / 'infer-engine' and
               argv[-6:] == ['--prefill-mode', 'verifier' if folder.name[0] == 'A' else 'batched',
                             '--study-file', str(folder / 'study.jsonl'), '--study-id',
@@ -79,7 +80,8 @@ def _command(folder, binary, argv, unit, *, gdn):
               '--boundary-file' not in argv and '--boundary-id' not in argv and
               re.fullmatch('[0-9a-f]{64}', _arg(argv, '--study-id')), 'invalid native prefill invocation')
     else:
-        _need('--prefill-mode' not in argv and '--study-id' not in argv and
+        _need(track == guard.NATIVE_PARITY and '--prefill-mode' not in argv and '--study-id' not in argv and
+              '--study-file' not in argv and
               _arg(argv, '--boundary-file') == str(folder / 'boundary.jsonl') and
               re.fullmatch('[0-9a-f]{64}', _arg(argv, '--boundary-id')), 'invalid native parity invocation')
     return ['systemd-run', '--user', '--quiet', '--pipe', '--collect', '--wait', '--unit=' + unit,
@@ -220,18 +222,18 @@ def _drain(rows, timeline, last_live, owner, pid, device):
     return previous
 
 
-def verify(folder: Path, binary: Path, argv: list[str], binary_sha: str, boot: str, *, gdn=False) -> dict:
+def verify(folder: Path, binary: Path, argv: list[str], binary_sha: str, boot: str, *, track: str) -> dict:
     """Return private owner IDs and bounded resource metadata, or raise ValueError."""
     try:
         owner, pid = _owner(_records(folder, 'owner.json', single=True), boot)
         request = _records(folder, 'request.json', single=True)
         _need(re.fullmatch('[0-9a-f]{64}', binary_sha) and request['binary_sha256'] == binary_sha and
-              request['command'] == _command(folder, binary, argv, owner['unit'], gdn=gdn), 'unbound native worker command')
+              request['command'] == _command(folder, binary, argv, owner['unit'], track=track), 'unbound native worker command')
         timeline = _Timeline()
         first = timeline.memory(request['before'])
         _need(_floor(request['before'], 8), 'unsafe native admission sample')
 
-        session = _has_session_option(argv)
+        session = track in guard.NATIVE_SESSIONS
         rows = 5
         if session:
             from native_session_inputs import NROWS
