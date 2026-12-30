@@ -3,6 +3,7 @@ from hashlib import sha256
 import json
 import struct
 import unittest
+from unittest.mock import patch
 
 import deep256_static_residency as residency
 import native_boundary as boundary
@@ -101,6 +102,60 @@ class Comparison(unittest.TestCase):
 
     def changed(self, **fields):
         return dict(self.bundles, B1=dict(self.bundles['B1'], **fields))
+
+    def prefix(self, bundles, trusted=None):
+        if trusted is None:
+            trusted = _seals(self.plan, bundles)
+        return comparison.check_prefix(self.plan, trusted, bundles,
+                                       profile=self.profile, reference=self.reference)
+
+    def test_prefix_order_and_no_grading(self):
+        with patch.object(comparison.coding, 'grade', side_effect=AssertionError('premature grading')):
+            for count in range(1, len(inputs.ORDER) + 1):
+                bundles = {arm: self.bundles[arm] for arm in inputs.ORDER[:count]}
+                self.assertIsNone(self.prefix(bundles))
+            for arms in ((), ('B1',), ('A1', 'B2'), ('B1', 'A1'),
+                         (*inputs.ORDER, 'B3')):
+                bundles = {arm: self.bundles.get(arm, self.bundles['A1']) for arm in arms}
+                with self.subTest(arms=arms), self.assertRaises(ValueError):
+                    self.prefix(bundles)
+            bundles = {arm: self.bundles[arm] for arm in inputs.ORDER[:2]}
+            trusted = _seals(self.plan, bundles)
+            trusted['arms'] = dict(reversed(trusted['arms'].items()))
+            with self.assertRaises(ValueError):
+                self.prefix(bundles, trusted)
+            with self.assertRaises(ValueError):
+                self.compare(bundles)
+
+    def test_prefix_first_difference_and_controls(self):
+        one = {'A1': dict(self.bundles['A1'],
+                          head=_flip(self.bundles['A1']['head'], 3, 10))}
+        self.assertEqual(self.prefix(one)['difference'],
+                         dict(left='A1', right='A1', control_request=0,
+                              request=2, position=10, field='head'))
+        two = {arm: self.bundles[arm] for arm in inputs.ORDER[:2]}
+        two['B1'] = dict(two['B1'], head=_flip(two['B1']['head'], 1, 3))
+        self.assertEqual(self.prefix(two)['difference'],
+                         dict(left='A1', right='B1', control_request=0,
+                              request=0, position=3, field='head'))
+        bad = _bundles(self.plan, self.reference,
+                       [list(b'wrong'), self.answers[1], list(b'wrong'), [ord('w')], self.answers[4]])
+        with self.assertRaises(ValueError):
+            self.prefix({'A1': bad['A1']})
+
+    def test_prefix_rejects_malformed_evidence_even_after_difference(self):
+        bundles = {arm: self.bundles[arm] for arm in inputs.ORDER[:3]}
+        bundles['B1'] = dict(bundles['B1'], head=_flip(bundles['B1']['head'], 1, 0))
+        events = [json.loads(line) for line in bundles['B2']['trace'].splitlines()]
+        events[-2]['committed'] -= 1
+        bundles['B2'] = dict(bundles['B2'], trace=encode(events))
+        with self.assertRaises(ValueError):
+            self.prefix(bundles)
+        bundles = {'A1': self.bundles['A1']}
+        trusted = _seals(self.plan, bundles)
+        bundles['A1'] = dict(bundles['A1'], output=bundles['A1']['output'] + b' ')
+        with self.assertRaises(ValueError):
+            self.prefix(bundles, trusted)
 
     def test_owner_inventory_precedes_comparison(self):
         a, b = self.bundles['A1'], self.bundles['B1']

@@ -1,0 +1,113 @@
+"""Private arm captures pinned by descriptor and authenticated after drain."""
+from contextlib import ExitStack, contextmanager
+import hashlib
+import os
+from pathlib import Path
+import stat
+
+_FILES = {'output': ('output.jsonl', 4 << 20),
+          'trace': ('boundary.jsonl', 32 << 20),
+          'head': ('boundary.jsonl.head', 76 + 8192*48)}
+
+
+def _content_stamp(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def _stamp(st):
+    return (*_content_stamp(st), st.st_ctime_ns, st.st_mode, st.st_uid, st.st_nlink)
+
+
+def _file(directory, key, fd, modes):
+    name, limit = _FILES[key]
+    st = os.fstat(fd)
+    if (not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) not in modes or
+            st.st_uid != os.getuid() or st.st_nlink != 1 or not 0 < st.st_size <= limit or
+            _stamp(st) != _stamp(os.stat(name, dir_fd=directory, follow_symlinks=False))):
+        raise ValueError('invalid native capture file')
+    return st
+
+
+def _check_folder(folder, fd):
+    st = os.fstat(fd)
+    if (st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) not in (0o700, 0o500) or
+            folder.resolve(strict=True) != folder or not os.path.samestat(st, folder.lstat())):
+        raise ValueError('invalid native capture directory')
+
+
+@contextmanager
+def _opened(folder, modes):
+    folder = folder.absolute()
+    try:
+        with ExitStack() as stack:
+            directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, directory)
+            _check_folder(folder, directory)
+            files = {}
+            inodes = set()
+            for key, (name, _) in _FILES.items():
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                stack.callback(os.close, fd)
+                st = _file(directory, key, fd, modes)
+                inode = st.st_dev, st.st_ino
+                if inode in inodes:
+                    raise ValueError('duplicate native capture file')
+                inodes.add(inode)
+                files[key] = fd, st
+            yield directory, files
+            _check_folder(folder, directory)
+    except OSError:
+        raise ValueError('native capture unavailable') from None
+
+
+def _unchanged(directory, key, fd, st):
+    if _stamp(_file(directory, key, fd, (stat.S_IMODE(st.st_mode),))) != _stamp(st):
+        raise ValueError('native capture changed')
+
+
+def seal(folder: Path) -> dict[str, str]:
+    """Seal the three artifacts after the worker has exited and drained."""
+    seals = {}
+    with _opened(folder, (0o600, 0o400)) as (directory, files):
+        for key, (fd, st) in files.items():
+            _unchanged(directory, key, fd, st)
+            if stat.S_IMODE(st.st_mode) != 0o400:
+                os.fchmod(fd, 0o400)
+                sealed = _file(directory, key, fd, (0o400,))
+                if _content_stamp(sealed) != _content_stamp(st):
+                    raise ValueError('native capture changed while sealing')
+                files[key] = fd, sealed
+
+            digest = hashlib.sha256()
+            remaining = st.st_size
+            while remaining:
+                chunk = os.read(fd, min(remaining, 1 << 16))
+                if not chunk:
+                    raise ValueError('truncated native capture')
+                remaining -= len(chunk)
+                digest.update(chunk)
+            os.fsync(fd)
+            seals[key] = digest.hexdigest()
+
+        for key, (fd, st) in files.items():
+            _unchanged(directory, key, fd, st)
+        os.fsync(directory)
+    return seals
+
+
+def read(folder: Path, seals: dict[str, str]) -> dict[str, bytes]:
+    """Return only bytes matching the pinned, owner-provided capture seals."""
+    if (type(seals) is not dict or seals.keys() != _FILES.keys() or
+            any(type(value) is not str or len(value) != 64 for value in seals.values())):
+        raise ValueError('invalid native capture seals')
+
+    bundle = {}
+    with _opened(folder, (0o400,)) as (directory, files):
+        for key, (fd, st) in files.items():
+            data = os.read(fd, st.st_size)
+            if len(data) != st.st_size or hashlib.sha256(data).hexdigest() != seals[key]:
+                raise ValueError('native capture seal mismatch')
+            bundle[key] = data
+        for key, (fd, st) in files.items():
+            _unchanged(directory, key, fd, st)
+    return bundle

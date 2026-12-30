@@ -1,0 +1,215 @@
+import copy
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from native_arm_proof import verify
+
+
+BOOT = '146f43b3-91f7-44ec-9794-8e4359173c0d'
+UNIT = 'deep256-abcdef1234567890abcd.service'
+GROUP = '/user.slice/user-1000.slice/user@1000.service/app.slice/' + UNIT
+INVOCATION = '1c2d3e4f' * 4
+BINARY_SHA = '4a' * 32
+PID, INODE = 1234, 3210
+GIB = 1 << 30
+
+
+def memory(ms, *, gpu, available, pswpin=7):
+    ns = ms * 1_000_000
+    return {'at': '2026-03-19T13:13:13.0+00:00', 'monotonic': ns / 1e9, 'end_ns': ns,
+            'gpu_free_mib': gpu, 'mem_available_bytes': available * GIB, 'pswpin': pswpin,
+            'pswpout': 11, 'oom_kill': 3}
+
+
+def group(*, gone=False, populated=1):
+    binding = {'group': GROUP, 'invocation': INVOCATION}
+    if gone:
+        return dict(binding, status='gone')
+    return dict(binding, status='observed', inode=INODE, device=29, populated=populated,
+                **{'memory.stat': {'pswpin': 0, 'pswpout': 0},
+                   'memory.events': {'low': 0, 'high': 0, 'max': 0, 'oom': 0, 'oom_kill': 0},
+                   'memory.current': 40 * GIB, 'memory.swap.current': 0,
+                   'memory.swap.max': '0', 'memory.pressure': 'some avg10=0.00 total=0'})
+
+
+def live(phase, ms, pids=None):
+    row = dict(phase=phase, at=1_780_000_000 + ms / 1e3, observed=(ms + 150) / 1e3,
+               memory=memory(ms, gpu=1700, available=10))
+    if phase != 'startup':
+        row.update(cg=group(), pids=pids)
+    return row
+
+
+def release(ms, count):
+    return dict(count=count, at=1_780_000_000 + ms / 1e3, observed=(ms + 200) / 1e3,
+                unit=dict(ActiveState='inactive', SubState='dead', LoadState='not-found', MainPID='0',
+                          InvocationID='', ControlGroup='', ExecMainStatus='0', Result='success'),
+                cg=group(gone=True), memory=memory(ms, gpu=5000, available=54))
+
+
+class ArmProofTest(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        run = Path(temporary.name)
+        self.folder = run / 'comparison' / 'A1'
+        self.folder.mkdir(parents=True)
+        self.binary = run / 'infer-reference'
+        self.argv = ['--pack', str(run / 'model'), '--requests-file', str(run / 'requests.json'),
+                     '--guarded', '--boundary-file', str(self.folder / 'boundary.jsonl'),
+                     '--boundary-id', '59' * 32]
+        cmd = ['systemd-run', '--user', '--quiet', '--pipe', '--collect', '--wait', '--unit=' + UNIT,
+               '--working-directory=' + str(self.folder), '--property=Type=exec', '--property=KillMode=control-group',
+               '--property=RuntimeMaxSec=145s', '--property=TimeoutStopSec=5s', '--property=MemoryMax=53G',
+               '--property=MemorySwapMax=0', '--property=TasksMax=512', '--property=LimitCORE=0',
+               '--property=UMask=0077', '--property=Restart=no', '/usr/bin/env', '-i', 'HOME=' + str(self.folder),
+               'PATH=/usr/bin:/bin', 'CUDA_VISIBLE_DEVICES=0', 'CUDA_DEVICE_ORDER=PCI_BUS_ID',
+               str(self.binary), *self.argv]
+        self.records = {
+            'request.json': [dict(command=cmd, before=memory(100_000, gpu=3200, available=55),
+                                  binary_sha256=BINARY_SHA)],
+            'owner.json': [dict(owner=dict(unit=UNIT, invocation=INVOCATION, group=GROUP, inode=INODE, boot=BOOT),
+                                identity=dict(boot_id=BOOT, pid=PID, starttime=9910))],
+            'receipt.json': [dict(rc=0, rows=5, bytes=234, elapsed_s=20.6, load_at=104.0, output_at=105.8,
+                                  load_and_generate_s=105.8 - 104.0)],
+            'safety.jsonl': [live('startup', 101_000), live('R', 102_000, []), live('initializing', 103_000, [PID]),
+                             live('G', 103_700, [PID]), live('running', 105_000, [PID]), live('D', 106_000, [PID])],
+            'release.jsonl': [release(110_500 + i * 1000, i + 1) for i in range(10)],
+        }
+
+    def write(self, records):
+        for name, rows in records.items():
+            (self.folder / name).write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+
+    def check(self, records):
+        self.write(records)
+        return verify(self.folder, self.binary, self.argv, BINARY_SHA, BOOT)
+
+    def changed(self, name, path, value):
+        records = copy.deepcopy(self.records)
+        parent = records[name]
+        for key in path[:-1]:
+            parent = parent[key]
+        parent[path[-1]] = value
+        return records
+
+    def test_return_covers_admission_live_and_drain(self):
+        self.assertEqual(self.check(self.records), dict(invocation=INVOCATION, unit=UNIT, first=100.0, last=119.7,
+                                                        samples=17, min_gpu_mib=1700,
+                                                        min_available_bytes=10 * GIB, bytes=234))
+
+    def test_instant_start_and_nonfatal_paging(self):
+        del self.records['safety.jsonl'][0]
+        for row in self.records['release.jsonl'][4:]:
+            row['memory']['pswpin'] += 1
+        self.assertEqual(self.check(self.records)['samples'], 16)
+
+    def test_drain_can_reset_and_count_an_empty_bound_cgroup(self):
+        dirty = release(109_500, 0)
+        dirty['unit'].update(ActiveState='deactivating', SubState='stop', LoadState='loaded',
+                             InvocationID=INVOCATION, ControlGroup=GROUP)
+        dirty['cg'] = group(populated=1)
+        first = self.records['release.jsonl'][0]
+        first['cg'] = group(populated=0)
+        first['unit'].update(LoadState='loaded', InvocationID=INVOCATION)
+        # A reset can also come from the inventory, which is not independently
+        # serialized, even when the persisted unit and resource state is clean.
+        reset = release(108_500, 0)
+        reset['cg'] = group(populated=0)
+        initial = release(107_500, 1)
+        initial['cg'] = group(populated=0)
+        self.records['release.jsonl'][:0] = [initial, reset, dirty]
+        self.assertEqual(self.check(self.records)['samples'], 20)
+
+    def test_rejects_replaced_owner_command_and_environment(self):
+        command = self.records['request.json'][0]['command']
+        for field in ('--property=MemoryMax=53G', '--property=MemorySwapMax=0', 'CUDA_VISIBLE_DEVICES=0',
+                      '--wait', str(self.binary), str(self.folder / 'boundary.jsonl')):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'unbound native worker command'):
+                self.check(self.changed('request.json', (0, 'command', command.index(field)), 'replacement'))
+        for name, path, value, reason in (
+                ('request.json', (0, 'binary_sha256'), '00' * 32, 'worker command'),
+                ('owner.json', (0, 'identity', 'boot_id'), 'other-boot', 'worker owner'),
+                ('owner.json', (0, 'identity', 'starttime'), True, 'worker owner'),
+                ('safety.jsonl', (1, 'cg', 'invocation'), '0' * 32, 'cgroup identity'),
+                ('safety.jsonl', (2, 'cg', 'device'), 30, 'cgroup identity'),
+                ('release.jsonl', (0, 'unit', 'InvocationID'), '0' * 32, 'replacement during native drain'),
+                ('release.jsonl', (0, 'cg', 'group'), '/another.slice/' + UNIT, 'cgroup disappearance')):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, reason):
+                self.check(self.changed(name, path, value))
+
+    def test_rejects_unproven_grants_and_unsafe_samples(self):
+        incomplete = dict(self.records, **{'safety.jsonl': self.records['safety.jsonl'][:-1]})
+        with self.assertRaisesRegex(ValueError, 'incomplete native checkpoint'):
+            self.check(incomplete)
+        for name, path, value, reason in (
+                ('request.json', (0, 'before', 'gpu_free_mib'), 1535, 'admission sample'),
+                ('safety.jsonl', (1, 'pids'), [PID], 'unattributed'),
+                ('safety.jsonl', (3, 'pids'), [], 'unattributed'),
+                ('safety.jsonl', (3, 'phase'), 'R', 'misordered native checkpoint'),
+                ('safety.jsonl', (3, 'memory', 'pswpin'), 6, 'host counter continuity'),
+                ('safety.jsonl', (4, 'memory', 'pswpout'), 12, 'host counter continuity'),
+                ('safety.jsonl', (4, 'memory', 'oom_kill'), 4, 'host counter continuity'),
+                ('safety.jsonl', (3, 'memory', 'mem_available_bytes'), 8 * GIB - 1, 'live observation'),
+                ('safety.jsonl', (3, 'observed'), 107.0, 'live observation'),
+                ('safety.jsonl', (1, 'cg', 'populated'), 0, 'unattributed'),
+                ('safety.jsonl', (1, 'cg', 'memory.current'), 53 * GIB + 1, 'cgroup limit'),
+                ('safety.jsonl', (3, 'cg', 'memory.stat', 'pswpin'), 1, 'cgroup limit'),
+                ('safety.jsonl', (3, 'cg', 'memory.swap.current'), 1, 'cgroup limit'),
+                ('safety.jsonl', (4, 'cg', 'memory.events', 'oom'), 1, 'cgroup limit'),
+                ('safety.jsonl', (5, 'cg', 'memory.swap.max'), 'max', 'cgroup limit')):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, reason):
+                self.check(self.changed(name, path, value))
+
+    def test_rejects_false_receipt_or_unproven_timing(self):
+        for name, path, value, reason in (
+                ('receipt.json', (0, 'rc'), False, 'worker receipt'),
+                ('receipt.json', (0, 'rows'), 4, 'worker receipt'),
+                ('receipt.json', (0, 'bytes'), (4 << 20) + 1, 'worker receipt'),
+                ('receipt.json', (0, 'elapsed_s'), 10.0, 'launch or exit timing'),
+                ('receipt.json', (0, 'load_and_generate_s'), 0.1, 'worker receipt'),
+                ('safety.jsonl', (3, 'observed'), 104.5, 'native load time'),
+                ('safety.jsonl', (5, 'memory'), memory(105_500, gpu=1800, available=10), 'native output time'),
+                ('safety.jsonl', (1, 'memory', 'end_ns'), 102_250_000_000, 'invalid native memory sample')):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, reason):
+                self.check(self.changed(name, path, value))
+
+    def test_rejects_unproven_release(self):
+        for path, value, reason in (
+                ((4, 'count'), 6, 'unsubstantiated'),
+                ((0, 'count'), True, 'unsubstantiated'),
+                ((4, 'memory', 'mem_available_bytes'), 52 * GIB - 1, 'unsubstantiated'),
+                ((4, 'unit', 'ControlGroup'), GROUP, 'unsubstantiated'),
+                ((4, 'unit', 'MainPID'), str(PID), 'unsubstantiated'),
+                ((4, 'cg'), group(populated=0), 'reappeared')):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, reason):
+                self.check(self.changed('release.jsonl', path, value))
+        rows = self.records['release.jsonl']
+        for suffix in ([], [release(120_500, 0)]):
+            records = dict(self.records, **{'release.jsonl': (rows[:-1] if not suffix else rows + suffix)})
+            with self.subTest(suffix=bool(suffix)), self.assertRaisesRegex(ValueError, 'native .*drain'):
+                self.check(records)
+        for i, row in enumerate(rows):
+            rows[i] = release(110_500 + i * 250, row['count'])
+        with self.assertRaisesRegex(ValueError, 'sampling cadence'):
+            self.check(self.records)
+
+    def test_final_cgroup_must_be_gone(self):
+        for row in self.records['release.jsonl']:
+            row['cg'] = group(populated=0)
+        with self.assertRaisesRegex(ValueError, 'incomplete native drain'):
+            self.check(self.records)
+
+    def test_reports_malformed_proof_without_contents(self):
+        for payload in (b'{"private-placeholder":\n', b'{"x":0,"x":1}\n', b'{"x":1e500}\n', b'{}'):
+            self.write(self.records)
+            (self.folder / 'owner.json').write_bytes(payload)
+            with self.subTest(payload=payload), self.assertRaises(ValueError) as caught:
+                verify(self.folder, self.binary, self.argv, BINARY_SHA, BOOT)
+            self.assertNotIn('private-placeholder', str(caught.exception))
+
+
+if __name__ == '__main__':
+    unittest.main()

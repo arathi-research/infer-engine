@@ -131,6 +131,7 @@ jobs:
           test_deep256_worker test_deep256_worker_state test_deep256_worker_io
           test_native_smoke test_native_worker test_native_paging
           test_native_boundary test_native_coding test_native_inputs test_native_comparison
+          test_native_capture test_native_arm_proof test_native_parity
 
   epoch:
     if: github.event_name == 'pull_request' && (startsWith(github.head_ref, 'epoch/') || contains(github.event.pull_request.labels.*.name, 'epoch'))

@@ -14,11 +14,14 @@ _LIMITS = {'output': worker.MAX_OUTPUT, 'trace': 32 << 20, 'head': 76 + 8192 * _
 _PRIORITY = ('inputs', 'routes', 'head', 'picks')
 
 
-def _seals(plan, trusted, bundles):
+def _seals(plan, trusted, bundles, *, prefix=False):
     if (type(trusted) is not dict or trusted.keys() != {'plan', 'arms'} or
             type(trusted['plan']) is not str or type(plan) is not dict or
-            type(trusted['arms']) is not dict or tuple(trusted['arms']) != inputs.ORDER or
-            type(bundles) is not dict or tuple(bundles) != inputs.ORDER):
+            type(trusted['arms']) is not dict or type(bundles) is not dict):
+        raise ValueError('invalid diagnostic inventory or order')
+    arms = tuple(bundles)
+    if (not arms or arms != inputs.ORDER[:len(arms)] or tuple(trusted['arms']) != arms or
+            (not prefix and arms != inputs.ORDER)):
         raise ValueError('invalid diagnostic inventory or order')
     try:
         digest = boundary.digest(plan)
@@ -27,7 +30,7 @@ def _seals(plan, trusted, bundles):
     if trusted['plan'] != digest:
         raise ValueError('unsealed diagnostic plan')
     seen = set()
-    for arm in inputs.ORDER:
+    for arm in arms:
         seals, files = trusted['arms'][arm], bundles[arm]
         if any(type(obj) is not dict or obj.keys() != _LIMITS.keys() for obj in (seals, files)):
             raise ValueError('invalid arm inventory')
@@ -92,10 +95,11 @@ def _window(left, right, a, b):
 
 
 def _difference(histories, heads):
+    arms = tuple(histories)
     for request, windows in enumerate(histories['A1']):
-        pairs = [(left, request, right) for left, right in combinations(inputs.ORDER, 2)]
+        pairs = [(left, request, right) for left, right in combinations(arms, 2)]
         if request in (2, 3):
-            pairs.extend((arm, 0, arm) for arm in inputs.ORDER)
+            pairs.extend((arm, 0, arm) for arm in arms)
         # The cap-1 request ends at the final prompt pick. For equal caps, any
         # shorter history must already have differed at its terminating pick.
         for index in range(len(windows)):
@@ -114,16 +118,11 @@ def _difference(histories, heads):
     return None
 
 
-def compare(plan, trusted, bundles, *, profile, reference):
-    """Check preauthenticated owner seals, then compare and grade a complete batch.
-
-    Supplied hashes cannot establish ownership, execution, or permission to run.
-    Request and absolute input positions in a difference are zero-based.
-    """
-    _seals(plan, trusted, bundles)
+def _check(plan, trusted, bundles, profile, reference, *, prefix):
+    _seals(plan, trusted, bundles, prefix=prefix)
     inputs.check_plan(plan, profile, reference)
     rows, histories, heads = {}, {}, {}
-    for arm in inputs.ORDER:
+    for arm in bundles:
         rows[arm], histories[arm], heads[arm] = _read(plan['specs'][arm], bundles[arm])
     difference = _difference(histories, heads)
     if difference:
@@ -135,6 +134,24 @@ def compare(plan, trusted, bundles, *, profile, reference):
 
     for batch in rows.values():
         inputs.check_controls(plan, batch, reference)
+    return rows
+
+
+def check_prefix(plan, trusted, bundles, *, profile, reference):
+    """Validate a nonempty ordered arm prefix without grading."""
+    result = _check(plan, trusted, bundles, profile, reference, prefix=True)
+    return result if 'outcome' in result else None
+
+
+def compare(plan, trusted, bundles, *, profile, reference):
+    """Check preauthenticated owner seals, then compare and grade a complete batch.
+
+    Supplied hashes cannot establish ownership, execution, or permission to run.
+    Request and absolute input positions in a difference are zero-based.
+    """
+    rows = _check(plan, trusted, bundles, profile, reference, prefix=False)
+    if 'outcome' in rows:
+        return rows
     # All four complete, independently bound histories match. Grade B1 once.
     batch = rows['B1']
     grade = coding.grade(*coding.CASE, plan['requests'][4], batch[4], reference=reference,
