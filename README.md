@@ -33,7 +33,9 @@ Bring the matching prepared `q4_lite` pack directory (including its tokenizer an
 
 Omit `--prompt` to read stdin; use `--json` for token IDs and stop metadata. `--tokenize` only needs the pack and does not initialize CUDA. See `--help` for the other options.
 
-The engine is text-only, greedy and single-session, with up to 262,144 tokens of context and no MTP or draft decoding. `--expert-slots 0` puts experts on the CPU but still requires the GPU for the rest of the model. This is not a serving preset, and it makes no throughput or long-context quality claim.
+The engine is text-only, greedy and single-session, with up to 262,144 tokens of context and no MTP or draft decoding. `--expert-slots` defaults to 4096 and accepts explicit integers from 0 to 10240; 0 puts experts on the CPU but still requires the GPU for the rest of the model. This is not a serving preset, and it makes no throughput or long-context quality claim.
+
+The regular engine also offers opt-in `--expert-slots auto` for conservative static placement based on available memory and the expert profile, capped at 9350 slots. It requires 13 workers, rejects inherited `STRATA_*` overrides, and cannot be used with tokenization or boundary capture; both prefill modes and guarded studies are supported. It sizes once, not adaptively, and uncached expert misses still execute on the CPU. Memory estimates are conservative, not reservations: unavailable telemetry, insufficient headroom or a failed fenced headroom check stops inference rather than retrying with a smaller cache. Placement telemetry is emitted to stderr as JSON lines prefixed `placement `.
 
 `--requests-file` takes a nonempty JSON array of independent requests, each with just `prompt` and a positive integer `max_tokens`. It returns one JSON line per request. Boundary capture is off by default. See [single-session diagnostics](research/qwen4/README.md#single-session-diagnostics) for guarded capture, the optional builds and host-only tests.
 

@@ -49,10 +49,22 @@ def check(binary, pack, root, diagnostic):
             rejected(*args, override={"STRATA_PF_FUSED": value}, error=override_error)
 
     full = ("--expert-slots", "10240")
+    auto = ("--expert-slots", "auto")
     rejected(*observed, *full)
+    rejected(*observed, *auto)
     study_args = ("--study-file", study, "--study-id", "a" * 64)
     if not diagnostic:
         batched = ("--prefill-mode", "batched")
+        rejected("--tokenize", *auto, "--prompt", "hello")
+        for workers in ("1", "12", "14"):
+            rejected(*guarded, *auto, "--workers", workers)
+        for key in ("STRATA_VHEAD_BITPLANE", "STRATA_PREFILL_CPU_SHARE", "STRATA_UNKNOWN"):
+            rejected(*guarded, *auto, override={key: "1"}, error=override_error)
+        reject_default_overrides(*guarded, *auto)
+        for mode in ("verifier", "batched"):
+            for extra in ((), study_args):
+                for deny in (b"", b"X"):
+                    rejected(*guarded, *auto, *extra, "--prefill-mode", mode, expected=b"R", deny=deny)
         rejected(*guarded, *full, expected=b"R")
         rejected(*guarded, *batched, expected=b"R")
         rejected(*guarded, *batched, *full, error=b"batched prefill does not support full expert residency")

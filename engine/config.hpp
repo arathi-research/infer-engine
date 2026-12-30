@@ -19,6 +19,7 @@ struct Config {
     int workers = 13;
     int expert_slots = 4096;
     bool batched_prefill = false;
+    bool auto_expert_slots = false;
 };
 
 struct Completion {
