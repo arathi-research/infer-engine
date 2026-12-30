@@ -33,11 +33,11 @@ def _bound_session_command(folder, binary, argv, *, track):
     if track not in campaign.NATIVE_SESSIONS or folder.name not in _ARM_NAMES:
         return False
     candidate = folder.name[0] == 'B'
-    slots = '8192' if track == campaign.NATIVE_FIRST and candidate else '4096'
+    slots = '8192' if track in campaign.FIXED_PLACEMENTS and candidate else '4096'
     suffix = []
     if track == campaign.NATIVE_GDN:
         suffix = ['--session-gdn', 'device' if candidate else 'host']
-    elif track == campaign.NATIVE_FIRST:
+    elif track in campaign.FIXED_PLACEMENTS:
         suffix = ['--session-gdn', 'host', '--session-first']
     return (folder.is_absolute() and '..' not in folder.parts and folder.parent.name == 'comparison' and
             binary == run / 'infer-engine' and argv[:6:2] == ['--pack', '--native', '--ple-gguf'] and
@@ -105,6 +105,8 @@ def _arm_folder(window, binary, argv, binary_sha, rows, arm):
         import native_gdn_plan as ticket
     elif track == campaign.NATIVE_FIRST:
         import native_first_plan as ticket
+    elif track == campaign.NATIVE_QUALIFY:
+        import native_qualify_plan as ticket
     elif track == campaign.NATIVE_PARITY:
         import native_parity_plan as ticket
     elif track == campaign.NATIVE_PREFILL:

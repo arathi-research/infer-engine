@@ -64,20 +64,22 @@ def _profile(meta, cut, prompt_tokens, slots):
         raise ValueError('invalid first-prediction wait or duration accounting')
 
 
-def _read(arm, bundle, diagnostic, reference):
+def _profiler(arm, diagnostic):
     specs = diagnostic['specs'][arm]['requests']
     slots = _SLOTS[arm[0]]
 
     def first(ordinal, request, meta):
         _profile(meta, request['cut'], len(specs[ordinal]['prompt_ids']), slots)
 
-    return gdn._read_panel(arm, bundle, diagnostic, reference, device=False, first=first)
+    return first
 
 
-def _difference(evidence):
-    difference = gdn._difference(evidence)
-    if difference is not None:
-        return difference
+def _read(arm, bundle, diagnostic, reference):
+    return gdn._read_panel(arm, bundle, diagnostic, reference, device=False,
+                           first=_profiler(arm, diagnostic))
+
+
+def _work_difference(evidence):
     # Only the same request history on the same placement is a work repeat.
     # Never require equal routes across different placements or cache histories.
     for arm, rows in evidence.items():
@@ -93,6 +95,17 @@ def _difference(evidence):
     return None
 
 
+def _difference(evidence):
+    difference = gdn._difference(evidence)
+    return difference if difference is not None else _work_difference(evidence)
+
+
+def _check_host_charge(arm, metrics, captures):
+    if arm != 'A1' and any(metrics[arm]['rows'][i]['cache_bytes'] != metrics['A1']['rows'][i]['cache_bytes']
+                           for i in captures):
+        raise ValueError('first-prediction checkpoint charge differs from host control')
+
+
 def validate_grade(verdict):
     """Validate the three timed A1 grades without repeating them."""
     payback.validate_grade(verdict)
@@ -105,9 +118,7 @@ def check(diagnostic, bundles, reference, *, grade=False):
     evidence, metrics = {}, {}
     for arm, bundle in bundles.items():
         evidence[arm], metrics[arm] = _read(arm, bundle, diagnostic, reference)
-        if arm != 'A1' and any(metrics[arm]['rows'][i]['cache_bytes'] != metrics['A1']['rows'][i]['cache_bytes']
-                               for i in inputs.STARTS):
-            raise ValueError('first-prediction checkpoint charge differs from host control')
+        _check_host_charge(arm, metrics, inputs.STARTS)
     difference = _difference(evidence)
     verdict = None
     if grade:

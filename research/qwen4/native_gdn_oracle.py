@@ -26,7 +26,9 @@ def _read(arm, bundle, diagnostic, reference):
     return _read_panel(arm, bundle, diagnostic, reference, device=arm[0] == 'B')
 
 
-def _read_panel(arm, bundle, diagnostic, reference, *, device, first=None):
+def _read_panel(arm, bundle, diagnostic, reference, *, device, first=None,
+                captures=inputs.STARTS, hits=payback._HITS, revision_miss=_REVISION_MISS,
+                control=payback._control):
     mode = 'device' if device else 'host'
     allocation = _GDN_CHARGE if device else 0
     image = retained = 0
@@ -36,9 +38,9 @@ def _read_panel(arm, bundle, diagnostic, reference, *, device, first=None):
         cut = request['cut']
         if request['op'] == 'reset':
             image = retained = 0
-        capture = ordinal in inputs.STARTS
-        hit = ordinal in payback._HITS
-        lookup = hit or ordinal == _REVISION_MISS
+        capture = ordinal in captures
+        hit = ordinal in hits
+        lookup = hit or ordinal == revision_miss
         if capture:
             image = 66_168_872 + 9_440 * cut - (_GDN_PAYLOAD if device else 0)
             retained = meta['cache_bytes']
@@ -66,22 +68,24 @@ def _read_panel(arm, bundle, diagnostic, reference, *, device, first=None):
 
     extra_fields = _FIELDS if first is None else _FIELDS + ('first',)
     return session._read_panel(arm, bundle, diagnostic, reference, continuations=(),
-                               control=payback._control, cache=cache, extra_fields=extra_fields)
+                               control=control, cache=cache, extra_fields=extra_fields)
 
 
-def _difference(evidence):
-    difference = session._compare_rows(evidence, inputs.NROWS, payback._REPEATED)
-    if difference is not None:
-        return difference
+def _output_difference(evidence, output_sha):
     # Every arm has identical output and cursor fields at each ordinal, so one
     # digest suffices. Do not retain or disclose the reference answer contents.
     arm = next(iter(evidence))
     output = [dict({key: row[key] for key in session._OUTPUT_FIELDS},
                    committed=row['session']['committed'], pending=row['session']['pending'])
               for row in evidence[arm]]
-    if guard.digest(output) != _OUTPUT_SHA:
+    if guard.digest(output) != output_sha:
         return dict(left='reference', right=arm, field='output_digest')
     return None
+
+
+def _difference(evidence):
+    difference = session._compare_rows(evidence, inputs.NROWS, payback._REPEATED)
+    return difference if difference is not None else _output_difference(evidence, _OUTPUT_SHA)
 
 
 def validate_grade(verdict):

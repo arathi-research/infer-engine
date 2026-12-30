@@ -154,6 +154,8 @@ class ArmFolderTest(unittest.TestCase):
                     ('native-gdn', argv, 13, 'A1', 'requires a bound arm'),
                     ('native-first', argv, 13, None, 'requires an arm'),
                     ('native-first', argv, 13, 'A1', 'requires a bound arm'),
+                    ('native-qualify', argv, 13, None, 'requires an arm'),
+                    ('native-qualify', argv, 13, 'A1', 'requires a bound arm'),
                     ('native-cli', [*argv, '--session-first=1'], 5, None, 'requires a bound arm'),
                     ('native-parity', [*argv, '--session-first'], 5, 'A1', 'requires a bound arm'),
                     ('native-cli', [*argv, '--session-gdn=device'], 5, None, 'requires a bound arm'),
@@ -223,17 +225,17 @@ class SessionArmFolderTest(unittest.TestCase):
 
     def test_new_comparisons_cannot_borrow_an_earlier_session_grant(self):
         for track, issue in (('native-repairs', 213), ('native-payback', 215), ('native-gdn', 217),
-                             ('native-first', 219)):
+                             ('native-first', 219), ('native-qualify', 221)):
             self.plan['track'] = track
             with self.subTest(track=track), self.assertRaises(ValueError):
                 self.create()
             self.plan['issue'] = issue
             args = self.args('A1')
-            if track in ('native-gdn', 'native-first'):
+            if track in ('native-gdn', 'native-first', 'native-qualify'):
                 with self.assertRaisesRegex(ValueError, 'unbound'):
                     self.create()
                 args.extend(['--session-gdn', 'host'])
-            if track == 'native-first':
+            if track in ('native-first', 'native-qualify'):
                 args.append('--session-first')
             with self.subTest(issue=issue), self.assertRaises(RuntimeError):
                 self.create(argv=args)

@@ -59,10 +59,13 @@ def validate(plan, digest, now):
 
 def command(run, plan, arm):
     _check_identity(plan)
-    guard.private(run, run.parent, ISSUE)
+    return _fixed_command(run, plan, arm, ISSUE)
+
+
+def _fixed_command(run, plan, arm, issue):
+    guard.private(run, run.parent, issue)
     binary, argv, sha = session.command(run, plan, arm)
-    # The trunk and its bindings remain the stock template; only this ticket
-    # replaces the slot value after the common command has been authenticated.
+    # Authenticate the stock command before selecting the fixed ranked prefix.
     require(argv[10] == '--expert-slots' and argv[11] == str(session.smoke.SLOTS),
             'changed first slot template')
     argv[11] = '4096' if arm[0] == 'A' else '8192'

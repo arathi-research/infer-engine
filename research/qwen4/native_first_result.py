@@ -22,19 +22,34 @@ def _placement(data, arm):
                 for line in data.splitlines() if line.startswith(b'placement ')]
     if [r['phase'] for r in readings] != phases:
         raise ValueError('incomplete placement fences')
+    # The initial reading already pays for the session. Charge only outstanding
+    # allocations: the slab, one CUDA page for its map, verifier and lazy graphs.
+    slab = slots * 1_703_936
+    target = 2048 * mib
+    graphs, verifier = 512 * mib, 88 * mib
+    outstanding = {'plan': slab + 2 * mib + verifier + graphs, 'after_experts': verifier + graphs,
+                   'after_verifier': graphs, 'request_fence': 0}
+    projected = readings[0]['device_free'] - outstanding['plan']
     for r in readings:
-        if (r['slots'] != slots or r['stride'] != 1_703_936 or r['cache_bytes'] != slots * r['stride'] or
-                r['device_floor'] != 1536 * mib or r['device_target'] != 2048 * mib or
-                r['graph_bytes'] != 512 * mib or r['prefill_bytes'] != 0 or
-                r['planned_device_free'] < r['device_target'] or
-                not r['device_free'] >= r['device_required'] >= r['device_target'] or
+        if (any(type(r[k]) is not int for k in ('slots', 'stride', 'cache_bytes', 'device_free',
+                'device_required', 'device_floor', 'device_target', 'host_free', 'host_required',
+                'graph_bytes', 'prefill_bytes', 'verifier_bytes', 'planned_device_free')) or
+                r['slots'] != slots or r['stride'] != 1_703_936 or r['cache_bytes'] != slab or
+                r['device_floor'] != 1536 * mib or r['device_target'] != target or
+                r['graph_bytes'] != graphs or r['prefill_bytes'] != 0 or r['verifier_bytes'] != verifier or
+                r['planned_device_free'] != projected or projected < target or
+                not r['device_free'] >= r['device_required'] == target + outstanding[r['phase']] or
                 not r['host_free'] >= r['host_required'] >= 8192 * mib or
                 r['hard_floor_met'] is not True or r['acceptable'] is not True):
             raise ValueError('invalid fixed placement or memory reserve')
 
 
 def arm_proof(run, plan, arm, earlier, seals):
-    record, bundle = parity.arm_proof(run, plan, arm, earlier, seals, protocol=ticket, capture=capture)
+    return _fixed_arm_proof(run, plan, arm, earlier, seals, ticket)
+
+
+def _fixed_arm_proof(run, plan, arm, earlier, seals, protocol):
+    record, bundle = parity.arm_proof(run, plan, arm, earlier, seals, protocol=protocol, capture=capture)
     data = (run/'comparison'/arm/'stderr.log').read_bytes()
     if hashlib.sha256(data).hexdigest() != record['files']['stderr.log']:
         raise ValueError('changed placement receipt')

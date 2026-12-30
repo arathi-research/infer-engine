@@ -144,6 +144,7 @@ jobs:
           test_native_gdn_inputs test_native_gdn_plan test_native_gdn_oracle
           test_native_gdn_score test_native_gdn_result
           test_native_first_plan test_native_first_oracle test_native_first_score test_native_first_result
+          test_native_qualify_inputs test_native_qualify_plan test_native_qualify_oracle test_native_qualify_score
 
   epoch:
     if: github.event_name == 'pull_request' && (startsWith(github.head_ref, 'epoch/') || contains(github.event.pull_request.labels.*.name, 'epoch'))
