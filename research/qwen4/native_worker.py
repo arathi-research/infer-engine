@@ -39,7 +39,9 @@ def _bound_session_command(folder, binary, argv, *, track):
         suffix = ['--session-gdn', 'device' if candidate else 'host']
     elif track in campaign.FIXED_PLACEMENTS:
         suffix = ['--session-gdn', 'host', '--session-first']
-        if track == campaign.NATIVE_RELEASE:
+        if track == campaign.NATIVE_TAIL and folder.name not in campaign.PROBE_TAIL:
+            return False
+        if track in (campaign.NATIVE_RELEASE, campaign.NATIVE_TAIL):
             suffix.append('--session-probe')
     return (folder.is_absolute() and '..' not in folder.parts and folder.parent.name == 'comparison' and
             binary == run / 'infer-engine' and argv[:6:2] == ['--pack', '--native', '--ple-gguf'] and
@@ -111,6 +113,8 @@ def _arm_folder(window, binary, argv, binary_sha, rows, arm):
         import native_qualify_plan as ticket
     elif track == campaign.NATIVE_RELEASE:
         import native_release_plan as ticket
+    elif track == campaign.NATIVE_TAIL:
+        import native_tail_plan as ticket
     elif track == campaign.NATIVE_PARITY:
         import native_parity_plan as ticket
     elif track == campaign.NATIVE_PREFILL:

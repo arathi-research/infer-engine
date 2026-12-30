@@ -47,7 +47,8 @@ def arm_proof(run, plan, arm, earlier, seals, *, protocol=ticket, capture=native
 
 
 def trust(plan, records):
-    require(records and [r['arm'] for r in records] == list(native_inputs.ORDER[:len(records)]),
+    order = native_inputs.execution_order(plan.get('track'))
+    require(records and [r['arm'] for r in records] == list(order[:len(records)]),
             'incomplete or reordered arm inventory')
     return dict(plan=guard.digest(plan['diagnostic']), arms={r['arm']: r['seals'] for r in records})
 

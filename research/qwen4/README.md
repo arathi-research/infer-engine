@@ -250,12 +250,21 @@ is checked against the ranked profile separately from expert identity.
 The opt-in `--session-probe` requires `--session-first` and the same
 guarded host placement. Its output is private diagnostic data. Neither
 a stable change of winner nor a matching sample establishes a kernel
-fault, answer quality or production speed. Replay from the original host
-without launching a worker:
+fault, answer quality or production speed. The original panel stopped
+after A1 when two projects occupied the store together. Its reviewed
+control is not a completed comparison.
+
+### Native placement continuation · public 227
+
+The [remainder](run_native_tail.py) accepts only B1, B2, A2. It requires the
+unaltered [rejected A1](native_release_prefix.py), same-boot return and
+identical diagnostic worker. Keep both evidence directories. These are
+two interruption windows, not a continuous timing bracket.
 
 ```bash
-python3 -B research/qwen4/run_native_release.py replay \
-  --run "$RUN223" --decision-sha256 "$DECISION_SHA256"
+python3 -B research/qwen4/native_release_prefix.py --run "$RUN223"
+python3 -B research/qwen4/run_native_tail.py replay \
+  --run "$RUN227" --decision-sha256 "$DECISION_SHA256"
 ```
 
 ### Historical offline fixtures

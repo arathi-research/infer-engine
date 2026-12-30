@@ -235,7 +235,7 @@ def verify(folder: Path, binary: Path, argv: list[str], binary_sha: str, boot: s
 
         session = track in guard.NATIVE_SESSIONS
         rows = 5
-        if track == guard.NATIVE_RELEASE:
+        if track in (guard.NATIVE_RELEASE, guard.NATIVE_TAIL):
             from native_release_inputs import NROWS
             rows = NROWS
         elif session:
