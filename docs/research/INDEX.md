@@ -141,6 +141,7 @@
 | [Public 197 · Protect Qwen's resident pages during native qualification](epochs/public-197.md) | Released 2,010 MiB of unused cache. All four outputs matched. Four host page-ins outside the worker phase invalidated timing. Public return verified. |
 | [Public 199 · Compare native Qwen4 generation with a direct verifier](epochs/public-199.md) | Retain the offline diagnostic. Both tokenizers matched five requests. All coding scores were synthetic; no device comparison or serving change. |
 | [Public 201 · Single-session Qwen4 parity on the RTX 3090](epochs/public-201.md) | Four fresh GPU runs agreed at all 1,337 positions and the unforced repair passed both checks. Retain the cursor for prefill research; 256K serving restored. |
+| [Public 207 · Grouped AVX-VNNI scale handling](epochs/public-207.md) | T4 missed the 5% saving gate on both cores; T2 regressed 4.28% and 16.35%. Retain the existing path. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
