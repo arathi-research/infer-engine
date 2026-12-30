@@ -91,6 +91,8 @@ def _arm_folder(window, binary, argv, binary_sha, rows, arm):
         import native_session_plan as ticket
     elif track == campaign.NATIVE_REPAIRS:
         import native_repair_plan as ticket
+    elif track == campaign.NATIVE_PAYBACK:
+        import native_payback_plan as ticket
     elif track == campaign.NATIVE_PARITY:
         import native_parity_plan as ticket
     elif track == campaign.NATIVE_PREFILL:

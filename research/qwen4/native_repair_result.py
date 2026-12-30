@@ -73,27 +73,26 @@ def _timing(metrics, coding):
     return dict(checks_elapsed_ns=checks, arms=arms)
 
 
-def _decision(plan, captured, proof, observed, coding):
+def _evaluate(_diagnostic, metrics, coding):
+    oracle.validate_grade(coding)
+    timing = _timing(metrics, coding)
+    if not all(project['verified'] for project in timing['arms']['A1']['projects'].values()):
+        return 'coding_failure', timing
+    costs = {arm: timing['arms'][arm]['cost_ns'] for arm in native_inputs.ORDER}
+    faster = min(costs['A1'], costs['A2'])
+    slower = max(costs['A1'], costs['A2'])
+    if 10 * slower > 11 * faster:
+        return 'noisy', timing
+    if all(10 * costs[arm] <= 9 * faster for arm in ('B1', 'B2')):
+        return 'lead', timing
+    return 'retain', timing
+
+
+def _decision(plan, captured, proof, observed, coding, *, evaluate=_evaluate):
     metrics = observed['metrics']
     timing = False
     if _gradable(captured, proof):
-        oracle.validate_grade(coding)
-        domains = {case[0] for case in inputs.CASES if case is not None}
-        verified = {domain: sum(row['verified'] for row in coding if row['domain'] == domain)
-                    for domain in domains}
-        timing = _timing(metrics, coding)
-        if not all(verified.values()):
-            outcome = 'coding_failure'
-        else:
-            costs = {arm: timing['arms'][arm]['cost_ns'] for arm in native_inputs.ORDER}
-            faster = min(costs['A1'], costs['A2'])
-            slower = max(costs['A1'], costs['A2'])
-            if 10 * slower > 11 * faster:
-                outcome = 'noisy'
-            elif all(10 * costs[arm] <= 9 * faster for arm in ('B1', 'B2')):
-                outcome = 'lead'
-            else:
-                outcome = 'retain'
+        outcome, timing = evaluate(plan['diagnostic'], metrics, coding)
     else:
         require(coding is None, 'coding verdict from a rejected session comparison')
         outcome = 'mismatch' if observed['difference'] is not None else 'return_review'
@@ -108,25 +107,30 @@ def _grade_binding(plan, captured, proof, observed):
                 proof_sha256=guard.digest(proof), metrics_sha256=guard.digest(observed['metrics']))
 
 
-def finalize(run, plan, captured, proof, reference):
+def _finalize(run, plan, captured, proof, reference, *, protocol, check, grader, evaluate):
     """Consume the one grading opportunity only after authenticated handback."""
-    bundles, observed = _check(run, plan, captured, reference)
+    bundles, observed = check(run, plan, captured, reference)
     coding = None
     if _gradable(captured, proof):
         sealed = smoke._sealed(run/'handback.json')
         attempt = smoke._sealed(run/'attempt.json')
-        actual = parity.handback(run, plan, captured, attempt, protocol=ticket)
+        actual = parity.handback(run, plan, captured, attempt, protocol=protocol)
         require(guard.digest(actual) == guard.digest(proof) == guard.digest(sealed), 'changed session handback')
         binding = _grade_binding(plan, captured, proof, observed)
         # An exclusive pre-grade seal also prevents retry after a partial grader failure.
         smoke._durable(run/'grading-start.json', binding)
-        graded = oracle.check(plan['diagnostic'], bundles, reference, grade=True)
+        graded = grader.check(plan['diagnostic'], bundles, reference, grade=True)
         require(guard.digest(graded['difference']) == guard.digest(observed['difference']) and
                 guard.digest(graded['metrics']) == guard.digest(observed['metrics']), 'session evidence changed at grading')
         coding = graded['coding']
-        oracle.validate_grade(coding)
+        grader.validate_grade(coding)
         smoke._durable(run/'grading.json', dict(binding, coding=coding))
-    return _decision(plan, captured, proof, observed, coding)
+    return _decision(plan, captured, proof, observed, coding, evaluate=evaluate)
+
+
+def finalize(run, plan, captured, proof, reference):
+    return _finalize(run, plan, captured, proof, reference, protocol=ticket,
+                     check=_check, grader=oracle, evaluate=_evaluate)
 
 
 def public(decision):
@@ -136,16 +140,20 @@ def public(decision):
     return dict(decision, coding=[{key: value for key, value in row.items() if key != 'elapsed_ns'} for row in coding])
 
 
-def replay(run, decision_sha):
+def _replay(run, decision_sha, *, protocol, check, evaluate):
     """Authenticate the sealed panel and grade; never execute a grader."""
-    files, saved, plan, captured, proof = session._replay_envelope(run, decision_sha, ticket)
-    _, observed = _check(run, plan, captured, ticket.reference(plan))
+    files, saved, plan, captured, proof = session._replay_envelope(run, decision_sha, protocol)
+    _, observed = check(run, plan, captured, protocol.reference(plan))
     coding = saved['coding']
     if _gradable(captured, proof):
         binding = _grade_binding(plan, captured, proof, observed)
         require(guard.digest(files.sealed('grading-start.json')) == guard.digest(binding) and
                 guard.digest(files.sealed('grading.json')) == guard.digest(dict(binding, coding=coding)),
                 'stale or changed grading seal')
-    computed = _decision(plan, captured, proof, observed, coding)
+    computed = _decision(plan, captured, proof, observed, coding, evaluate=evaluate)
     require(guard.digest(computed) == guard.digest(saved), 'session decision replay mismatch')
     return computed
+
+
+def replay(run, decision_sha):
+    return _replay(run, decision_sha, protocol=ticket, check=_check, evaluate=_evaluate)

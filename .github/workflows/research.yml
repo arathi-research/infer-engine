@@ -139,6 +139,8 @@ jobs:
           test_native_session_capture test_native_session_inputs test_native_session_oracle
           test_native_session_plan test_native_session_result
           test_native_repair_inputs test_native_repair_oracle test_native_repair_plan test_native_repair_result
+          test_native_payback_inputs test_native_payback_oracle test_native_payback_plan
+          test_native_payback_score test_native_payback_result
 
   epoch:
     if: github.event_name == 'pull_request' && (startsWith(github.head_ref, 'epoch/') || contains(github.event.pull_request.labels.*.name, 'epoch'))

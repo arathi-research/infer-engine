@@ -28,6 +28,14 @@ def _render(request, reference, marker):
     return text, ids
 
 
+def _inside_files(project_prefix, ids, cut, reference):
+    try:
+        text = reference.decode(ids[:cut])
+    except UnicodeDecodeError:
+        return False  # An aligned token boundary can still split a code point.
+    return bool(text) and project_prefix.startswith(text)
+
+
 def _cut(project_prefix, variants, reference):
     common = 0
     for group in zip(*variants):
@@ -37,11 +45,7 @@ def _cut(project_prefix, variants, reference):
     # Tokenize the full prompts first. A token may straddle the last file
     # delimiter, so the count from tokenizing a truncated prompt is no bound.
     for cut in range(common - common % _ALIGNMENT, 0, -_ALIGNMENT):
-        try:
-            text = reference.decode(variants[0][:cut])
-        except UnicodeDecodeError:
-            continue  # An aligned token boundary can still split a code point.
-        if text and project_prefix.startswith(text):
+        if _inside_files(project_prefix, variants[0], cut, reference):
             suffixes = {tuple(ids[cut:]) for ids in variants}
             if () in suffixes or len(suffixes) != len(variants):
                 raise ValueError('repair token suffixes must be nonempty and distinct')
@@ -49,15 +53,11 @@ def _cut(project_prefix, variants, reference):
     raise ValueError('no aligned repair prefix inside project files')
 
 
-def _project(cases, reference, marker):
-    domain = cases[0][0]
-    last = next(reversed(controls.files(domain)))
+def _project_tokens(requests, last, reference, marker):
     footer = f'\n--- END PROJECT FILE: {last} ---\n'
-    requests, variants = [], []
+    variants = []
     project_prefix = None
-    for case in cases:
-        request = coding.prepare(*case)
-        request['max_tokens'] = _REPAIR_CAP
+    for request in requests:
         prompt = request['prompt']
         text, ids = _render(request, reference, marker)
         start, end = text.find(prompt), prompt.find(footer)
@@ -68,38 +68,61 @@ def _project(cases, reference, marker):
             project_prefix = text[:limit]
         elif limit != len(project_prefix) or not text.startswith(project_prefix):
             raise ValueError('inconsistent repair project file prefix')
-        requests.append(request)
         variants.append(ids)
+    return project_prefix, variants
+
+
+def _project(cases, reference, marker):
+    last = next(reversed(controls.files(cases[0][0])))
+    requests = [dict(coding.prepare(*case), max_tokens=_REPAIR_CAP) for case in cases]
+    project_prefix, variants = _project_tokens(requests, last, reference, marker)
     return requests, variants, _cut(project_prefix, variants, reference)
 
 
-def _build(marker, reference):
-    if not native._hex(marker, 12):
-        raise ValueError('invalid repair marker')
-    # Bind the inherited marker as scope metadata without exposing it in a prompt.
-    revision = boundary.digest(marker)
-    requests = {'A': [], 'B': []}
-    specs = []
+def _arithmetic(reference, marker):
+    request = dict(prompt=native._ARITHMETIC, max_tokens=24)
+    _, ids = _render(request, reference, marker)
+    return request, ids
 
-    def add(request, ids, a, b, *, share, branch, revision, cut=0):
+
+class _Panel:
+    def __init__(self, marker):
+        if not native._hex(marker, 12):
+            raise ValueError('invalid repair marker')
+        self.marker = marker
+        # Bind the inherited marker as scope metadata without exposing it in a prompt.
+        self.revision = boundary.digest(marker)
+        self.requests = {'A': [], 'B': []}
+        self.specs = []
+
+    def add(self, request, ids, a, b, *, share, branch, revision, cut=0):
         row = dict(owner='private', workspace='session', revision=revision, share=share, branch=branch,
                    generation=1, cut=cut, **request)
-        requests['A'].append(dict(row, op=a))
-        requests['B'].append(dict(row, op=b))
-        specs.append(dict(prompt_ids=ids, max_tokens=request['max_tokens']))
+        self.requests['A'].append(dict(row, op=a))
+        self.requests['B'].append(dict(row, op=b))
+        self.specs.append(dict(prompt_ids=ids, max_tokens=request['max_tokens']))
+
+    def reset(self, request, ids):
+        self.add(request, ids, 'reset', 'reset', share='arithmetic', branch='private-a', revision='original')
+
+    def plan(self):
+        return dict(marker=self.marker, requests=self.requests,
+                    specs={arm: dict(requests=self.specs) for arm in native.ORDER})
+
+
+def _build(marker, reference):
+    panel = _Panel(marker)
 
     def project(cases):
         prompts, ids, cut = _project(cases, reference, marker)
         for i, ((domain, name), request, tokens) in enumerate(zip(cases, prompts, ids, strict=True)):
-            add(request, tokens, 'split', 'reuse' if i else 'save', cut=cut,
-                share=domain, branch=name, revision=revision)
+            panel.add(request, tokens, 'split', 'reuse' if i else 'save',
+                      cut=cut, share=domain, branch=name, revision=panel.revision)
 
     project(_LIBRARY)
-    arithmetic = dict(prompt=native._ARITHMETIC, max_tokens=24)
-    _, ids = _render(arithmetic, reference, marker)
-    add(arithmetic, ids, 'reset', 'reset', share='arithmetic', branch='private-a', revision='original')
+    panel.reset(*_arithmetic(reference, marker))
     project(_TELEMETRY)
-    return dict(marker=marker, requests=requests, specs={arm: dict(requests=specs) for arm in native.ORDER})
+    return panel.plan()
 
 
 def make_plan(previous, reference):
