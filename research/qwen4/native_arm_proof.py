@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 
 import deep256_campaign_guard as guard
-from native_worker import (MAX_OUTPUT, PROPERTIES, TRIAL_SECONDS, _ARM_NAMES,
+from native_worker import (MAX_OUTPUT, properties, trial_seconds, _ARM_NAMES,
                            _bound_session_command, _has_session_option)
 
 _PHASES = ('startup', 'R', 'initializing', 'G', 'running', 'D')
@@ -85,7 +85,7 @@ def _command(folder, binary, argv, unit, *, track):
               _arg(argv, '--boundary-file') == str(folder / 'boundary.jsonl') and
               re.fullmatch('[0-9a-f]{64}', _arg(argv, '--boundary-id')), 'invalid native parity invocation')
     return ['systemd-run', '--user', '--quiet', '--pipe', '--collect', '--wait', '--unit=' + unit,
-            '--working-directory=' + str(folder), *('--property=' + p for p in PROPERTIES),
+            '--working-directory=' + str(folder), *('--property=' + p for p in properties(track)),
             '/usr/bin/env', '-i', 'HOME=' + str(folder), 'PATH=/usr/bin:/bin',
             'CUDA_VISIBLE_DEVICES=0', 'CUDA_DEVICE_ORDER=PCI_BUS_ID', str(binary), *argv]
 
@@ -238,6 +238,9 @@ def verify(folder: Path, binary: Path, argv: list[str], binary_sha: str, boot: s
         if track in (guard.NATIVE_RELEASE, guard.NATIVE_TAIL):
             from native_release_inputs import NROWS
             rows = NROWS
+        elif track == guard.NATIVE_LONG:
+            from native_long_inputs import NROWS
+            rows = NROWS
         elif session:
             from native_session_inputs import NROWS
             rows = NROWS
@@ -252,10 +255,10 @@ def verify(folder: Path, binary: Path, argv: list[str], binary_sha: str, boot: s
                                                                owner, pid, load, output)
         last = _drain(_records(folder, 'release.jsonl'), timeline, last_live, owner, pid, device)
         # The launch starts before its first sample, at most three seconds
-        # before its first observation. D is observed before the 145 s grant
+        # before its first observation. D is observed before the ticket's grant
         # deadline, and the elapsed receipt is taken after the last drain row.
         _need(max(first, first_live - 3, last - elapsed) <= first_sample and
-              last_live - first_sample < TRIAL_SECONDS, 'inconsistent native launch or exit timing')
+              last_live - first_sample < trial_seconds(track), 'inconsistent native launch or exit timing')
         proof = dict(invocation=owner['invocation'], unit=owner['unit'], first=float(first), last=float(last),
                      samples=timeline.samples, min_gpu_mib=timeline.min_gpu,
                      min_available_bytes=timeline.min_available, bytes=size)

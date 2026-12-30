@@ -23,6 +23,8 @@ _ANSWER = 'The sum is 42'
 
 
 def execution_order(track):
+    if track == guard.NATIVE_LONG:
+        return ('A1',)
     return guard.PROBE_TAIL if track == guard.NATIVE_TAIL else ORDER
 
 

@@ -20,23 +20,25 @@ _PROOF = {'request.json': 0o400, 'owner.json': 0o400, 'receipt.json': 0o400,
           'safety.jsonl': 0o600, 'release.jsonl': 0o600, 'stderr.log': 0o600}
 
 
-def _receipts(folder):
+def _receipts(folder, track):
     hashes = {}
     for name, mode in _PROOF.items():
         path = folder/name
         size = guard.owned(path, mode=mode).st_size
-        require(size <= 4 << 20 and (size or name == 'stderr.log'), 'invalid native proof size')
-        hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        limit = (8 if track == guard.NATIVE_LONG and name == 'safety.jsonl' else 4) << 20
+        require(size <= limit and (size or name == 'stderr.log'), 'invalid native proof size')
+        with path.open('rb') as stream:
+            hashes[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
     return hashes
 
 
 def arm_proof(run, plan, arm, earlier, seals, *, protocol=ticket, capture=native_capture):
     folder = run/'comparison'/arm
     guard.owned(folder, directory=True, mode=0o700)
-    files = _receipts(folder)
+    files = _receipts(folder, protocol.TRACK)
     proof = native_arm_proof.verify(folder, *protocol.command(run, plan, arm), plan['boot'],
                                     track=protocol.TRACK)
-    require(files == _receipts(folder), 'native arm receipts changed')
+    require(files == _receipts(folder, protocol.TRACK), 'native arm receipts changed')
     require(all(old['proof']['last'] < proof['first'] and
                 all(old['proof'][k] != proof[k] for k in ('invocation', 'unit')) for old in earlier),
             'overlapping or repeated worker generation')

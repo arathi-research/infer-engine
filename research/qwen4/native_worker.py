@@ -11,12 +11,19 @@ import deep256_campaign_guard as campaign
 
 MAX_OUTPUT = 4 << 20
 TRIAL_SECONDS = 145
-PROPERTIES = ('Type=exec', 'KillMode=control-group', 'RuntimeMaxSec=145s',
-              'TimeoutStopSec=5s', 'MemoryMax=53G', 'MemorySwapMax=0',
-              'TasksMax=512', 'LimitCORE=0', 'UMask=0077', 'Restart=no')
 _SESSION_OPTIONS = ('--session-cache-mib', '--session-gdn', '--session-first', '--session-probe')
 _ATTACHED_OPTIONS = tuple(option + '=' for option in _SESSION_OPTIONS)
 _ARM_NAMES = ('A1', 'B1', 'B2', 'A2')
+
+
+def trial_seconds(track):
+    return 5400 if track == campaign.NATIVE_LONG else TRIAL_SECONDS
+
+
+def properties(track):
+    return ('Type=exec', 'KillMode=control-group', f'RuntimeMaxSec={trial_seconds(track)}s',
+            'TimeoutStopSec=5s', 'MemoryMax=53G', 'MemorySwapMax=0',
+            'TasksMax=512', 'LimitCORE=0', 'UMask=0077', 'Restart=no')
 
 
 def _has_session_option(argv):
@@ -35,7 +42,11 @@ def _bound_session_command(folder, binary, argv, *, track):
     candidate = folder.name[0] == 'B'
     slots = '8192' if track in campaign.FIXED_PLACEMENTS and candidate else '4096'
     suffix = []
-    if track == campaign.NATIVE_GDN:
+    if track == campaign.NATIVE_LONG:
+        if folder.name != 'A1':
+            return False
+        suffix = ['--session-gdn', 'host']
+    elif track == campaign.NATIVE_GDN:
         suffix = ['--session-gdn', 'device' if candidate else 'host']
     elif track in campaign.FIXED_PLACEMENTS:
         suffix = ['--session-gdn', 'host', '--session-first']
@@ -115,6 +126,8 @@ def _arm_folder(window, binary, argv, binary_sha, rows, arm):
         import native_release_plan as ticket
     elif track == campaign.NATIVE_TAIL:
         import native_tail_plan as ticket
+    elif track == campaign.NATIVE_LONG:
+        import native_long_plan as ticket
     elif track == campaign.NATIVE_PARITY:
         import native_parity_plan as ticket
     elif track == campaign.NATIVE_PREFILL:
@@ -192,7 +205,8 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
                                     ('--prefill-mode', '--study-file', '--study-id')),
          'native prefill requires a bound arm')
     need(guard.sha(binary) == binary_sha, 'native binary drift')
-    window.budget(185)
+    seconds = trial_seconds(track)
+    window.budget(seconds + 40)
     h.hr.assert_switch_lease(h.rt, retained=True)
     window.lane.check()
     h.unowned(h.rt)
@@ -212,19 +226,20 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
     env = {'HOME': str(folder), 'PATH': '/usr/bin:/bin', 'CUDA_VISIBLE_DEVICES': '0',
            'CUDA_DEVICE_ORDER': 'PCI_BUS_ID'}
     command = ['systemd-run', '--user', '--quiet', '--pipe', '--collect', '--wait', '--unit='+unit,
-               '--working-directory='+str(folder), *('--property='+p for p in PROPERTIES),
+               '--working-directory='+str(folder), *('--property='+p for p in properties(track)),
                '/usr/bin/env', '-i', *(k+'='+v for k, v in env.items()), str(binary), *argv]
     h.save(folder/'request.json', dict(command=command, before=before, binary_sha256=binary_sha))
     started = now()
     owner = identity = None
     executable_stat = None
     last = started
+    next_update = started + 300
     marker = b'R'
     acknowledged_done = False
     proc = None
 
     def observe(phase=None):
-        nonlocal last, executable_stat
+        nonlocal last, executable_stat, next_update
         window.budget()
         window.lane.check()
         h.hr.assert_switch_lease(h.rt, retained=True)
@@ -282,6 +297,10 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
         need(observed-last <= 3, 'native observation gap')
         h.append(folder/'safety.jsonl', phase=stage, memory=mem, cg=cg, pids=pids, observed=observed)
         last = observed
+        if observed >= next_update:
+            print(f'long: {int(observed-started)} s elapsed, {mem["gpu_free_mib"]} MiB VRAM free, '
+                  f'{mem["mem_available_bytes"] / (1 << 30):.2f} GiB RAM available', flush=True)
+            next_update = observed + 300
 
     def drain():
         h.hr.assert_switch_lease(h.rt, retained=True)
@@ -301,7 +320,7 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
         try:
             for marker in (b'R', b'G', b'D'):
                 payload = _receive(proc, marker, MAX_OUTPUT if marker == b'D' else 0, rows,
-                                   started+TRIAL_SECONDS, observe, now)
+                                   started+seconds, observe, now)
                 if marker == b'D':
                     output_at = now()
                 if marker == b'R':
@@ -315,14 +334,14 @@ def run_worker(window, binary: Path, argv: list[str], binary_sha: str, rows: int
                 if marker == b'G':
                     # Context exists, model not loaded. This is not a decode timer.
                     load_at = now()
-                need(now() < started+TRIAL_SECONDS and proc.stdin.write(marker) == 1, 'incomplete native grant')
+                need(now() < started+seconds and proc.stdin.write(marker) == 1, 'incomplete native grant')
                 if marker == b'D':
                     acknowledged_done = True
         finally:
             proc.stdin.close()
             observation_error = None
             while True:
-                left = started+TRIAL_SECONDS+6-now()
+                left = started+seconds+6-now()
                 if left <= 0:
                     window.unsafe = True
                     raise h.Blocked('native process did not exit; unit remains bound')

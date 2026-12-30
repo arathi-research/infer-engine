@@ -33,10 +33,24 @@ RECEIPTS = {
     'diagnostic.json': '96eb30e599648fd72a3a4d33fc50ecd04126324854ec1d1d6059a962d612d2eb',
 }
 _REQUEST_FILES = {'A': 'requests-A.json', 'B': 'requests-B.json'}
+_SINGLE = {'A': _REQUEST_FILES['A']}
+
+
+def _request_files(track):
+    return _SINGLE if native_inputs.execution_order(track) == ('A1',) else _REQUEST_FILES
+
+
+def arm_seconds(track):
+    return 5500 if track == guard.NATIVE_LONG else ARM_SECONDS
+
+
+def _minimum(track):
+    # The tail retains the original admission allowance, including the absent A1.
+    return arm_seconds(track) + 40 if _request_files(track) is _SINGLE else MINIMUM
 
 
 @contextmanager
-def _registration(run, root, *, issue, freeze):
+def _registration(run, root, *, issue, freeze, track=TRACK):
     guard.private(run, root, issue)
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -44,7 +58,7 @@ def _registration(run, root, *, issue, freeze):
         require(list(root.glob(f'public-{issue}-????????')) == [run], 'conflicting session registration')
         expected = {'infer-engine'}
         if not freeze:
-            expected.update(('plan.json', *_REQUEST_FILES.values()))
+            expected.update(('plan.json', *_request_files(track).values()))
         require({p.name for p in run.iterdir()} == expected, 'session ticket spent or not staged')
         yield
     finally:
@@ -69,7 +83,7 @@ class _Ledger(guard.Ledger):
     def reserve(self, issue, track, plan):
         at = self.attempt['at']
         require((issue, track, plan) == self._reservation and
-                at <= guard.clock() < at + self.total - guard.RESERVE - MINIMUM,
+                at <= guard.clock() < at + self.total - guard.RESERVE - _minimum(track),
                 'wrong or late session reservation')
         return self._append('reserve', at, issue=issue, track=track, plan=plan, seconds=self.total)
 
@@ -81,10 +95,13 @@ class Ledger(_Ledger):
         super().__init__(run, attempt, plan, issue=ISSUE, track=TRACK, validate=validate)
 
 
-def _check_counts(diagnostic, count):
+def _check_counts(diagnostic, count, track):
     requests, specs = diagnostic['requests'], diagnostic['specs']
-    require(type(requests) is dict and requests.keys() == _REQUEST_FILES.keys() and
-            type(specs) is dict and specs.keys() == set(native_inputs.ORDER) and
+    files = _request_files(track)
+    # The placement continuation still authenticates the original four-arm fixture.
+    expected = ('A1',) if files is _SINGLE else native_inputs.ORDER
+    require(type(requests) is dict and requests.keys() == files.keys() and
+            type(specs) is dict and specs.keys() == set(expected) and
             all(type(rows) is list and len(rows) == count for rows in requests.values()) and
             all(type(spec) is dict and type(spec.get('requests')) is list and len(spec['requests']) == count
                 for spec in specs.values()), 'wrong session request or specification count')
@@ -94,14 +111,14 @@ def _validate(plan, digest, now, *, issue, track, parent, count=NROWS):
     cap = guard.limit(track)
     require(guard.digest(plan) == digest and (plan['schema'], plan['issue'], plan['track'], plan['parent'],
             plan['seconds'], plan['recovery'], plan['minimum_s'], plan['arm_s']) ==
-            (1, issue, track, parent, cap, guard.RESERVE, MINIMUM, ARM_SECONDS),
+            (1, issue, track, parent, cap, guard.RESERVE, _minimum(track), arm_seconds(track)),
             'unapproved session plan or budget')
     at = plan['at']
     require(guard._time(at) and guard._time(now) and at <= now <= at + guard.LIFETIME - cap,
             'expired plan or clock rollback')
     require(plan['bindings'] == _arm_bindings(plan) and plan['argv'] == smoke.worker_args(Path(plan['run']), plan['cfg']),
             'changed session bindings or command template')
-    _check_counts(plan['diagnostic'], count)
+    _check_counts(plan['diagnostic'], count, track)
 
 
 def validate(plan, digest, now):
@@ -120,7 +137,7 @@ def command(run, plan, arm):
             plan['bindings'] == _arm_bindings(plan), 'unknown or unbound session arm')
     argv = plan['argv']
     require(argv == smoke.worker_args(run, plan['cfg']), 'changed session command template')
-    for variant, name in _REQUEST_FILES.items():
+    for variant, name in _request_files(plan['track']).items():
         path = run/name
         binding = plan['inputs'].get(str(path))
         require(binding is not None and
@@ -182,8 +199,8 @@ def _prepare(h, run, parent, revision, *, saved, binary_sha, issue, track, paren
     require(smoke._bindings(h, external) == {str(p): v for p, v in external.items()}, 'input drift since predecessor')
     ref = reference(dict(argv=argv))
     diagnostic = inputs.make_plan(previous['diagnostic'], ref)
-    _check_counts(diagnostic, inputs.NROWS)
-    paths = {run/name: diagnostic['requests'][variant] for variant, name in _REQUEST_FILES.items()}
+    _check_counts(diagnostic, inputs.NROWS, track)
+    paths = {run/name: diagnostic['requests'][variant] for variant, name in _request_files(track).items()}
     if saved is not None:
         require(guard.digest(saved['diagnostic']) == guard.digest(diagnostic), 'changed session fixture')
     for path, rows in paths.items():
@@ -204,7 +221,7 @@ def _prepare(h, run, parent, revision, *, saved, binary_sha, issue, track, paren
     plan = dict(schema=1, issue=issue, track=track, run=str(run), revision=revision, parent=parent_sha,
                 at=guard.clock() if saved is None else saved['at'], boot=boot, scope=scope,
                 cfg=cfg, predecessor=owner, router=router, binary=smoke.STOCK_SHA, profile=Profile.SOLO.name,
-                seconds=guard.limit(track), recovery=guard.RESERVE, minimum_s=MINIMUM, arm_s=ARM_SECONDS,
+                seconds=guard.limit(track), recovery=guard.RESERVE, minimum_s=_minimum(track), arm_s=arm_seconds(track),
                 argv=argv, inputs=bindings, diagnostic=diagnostic, binary_sha256=binary_sha,
                 program=h.guard.sha(program))
     plan['bindings'] = _arm_bindings(plan)

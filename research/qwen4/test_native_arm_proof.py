@@ -130,6 +130,29 @@ class ArmProofTest(unittest.TestCase):
                 self.assertEqual(self.check(records)['load_and_generate_s'],
                                  records['receipt.json'][0]['load_and_generate_s'])
 
+    def test_long_grant_cannot_be_substituted_for_a_short_arm_or_repeated(self):
+        for arm in ('A1', 'B1', 'A2'):
+            self.session(arm)
+            records = self.invocation(self.folder, self.binary, [*self.argv, '--session-gdn', 'host'], 14)
+            self.track = guard.NATIVE_LONG
+            cmd = records['request.json'][0]['command']
+            with self.assertRaisesRegex(ValueError, 'invocation|command'):
+                self.check(records)
+            cmd[cmd.index('--property=RuntimeMaxSec=145s')] = '--property=RuntimeMaxSec=5400s'
+            if arm == 'A1':
+                self.assertEqual(self.check(records)['samples'], 17)
+                for bad in (13, 15):
+                    records['receipt.json'][0]['rows'] = bad
+                    with self.assertRaisesRegex(ValueError, 'receipt'):
+                        self.check(records)
+            else:
+                with self.assertRaisesRegex(ValueError, 'session invocation'):
+                    self.check(records)
+            self.track = guard.NATIVE_GDN
+            records['receipt.json'][0]['rows'] = 13
+            with self.assertRaisesRegex(ValueError, 'invocation|command'):
+                self.check(records)
+
     def test_gdn_receipt_cannot_swap_placement_or_replay_as_an_older_session(self):
         for arm, mode in (('A1', 'host'), ('B1', 'device'), ('B2', 'device'), ('A2', 'host')):
             self.session(arm)
