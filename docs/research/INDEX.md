@@ -144,6 +144,7 @@
 | [Public 203 · Batched prefill changes the final prompt scores](epochs/public-203.md) | All five final-prompt score vectors exceeded the 1% relative L1 gate despite identical output. Reject batched prefill; retain verifier and stock serving. |
 | [Public 204 · Static expert residency exposure](epochs/public-204.md) | Offline CPU exposure fell with larger fixed maps, but all 245 windows still needed CPU; no live sizing or throughput claim. Retain explicit placement. |
 | [Public 205 · Scoped native checkpoints and continuation](epochs/public-205.md) | All four workers agreed on 13 session controls. A 960-token cut reduced one repeated repair from 6.559 to 1.243 s; the first reply cost 1.1% more. Retain opt-in only. |
+| [Public 206 · Paired shared-memory loads for Q8 projection](epochs/public-206.md) | Host oracle matched and SM86 compilation reduced shared-load instruction sites without changing bytes or the CTA ceiling. Device parity and timing unmeasured; retain lead only. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
