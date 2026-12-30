@@ -45,6 +45,7 @@ jobs:
           test_deep256_reply_reuse
           test_deep256_paired_q8
           test_deep256_signed_vnni
+          test_native_avx
           test_deep256_reuse_distance
           test_deep256_paging_fences
           test_deep256_revision_build test_deep256_revision_panel
