@@ -13,11 +13,11 @@ import native_session_capture as capture
 import native_session_result as session
 
 
-def _placement(data, arm):
+def _placement(data, arm, nrows=ticket.NROWS):
     """Match the actual allocation fences, not just the requested slot count."""
     mib = 1 << 20
     slots = 4096 if arm[0] == 'A' else 8192
-    phases = ['plan', 'after_experts', 'after_verifier'] + ['request_fence'] * ticket.NROWS
+    phases = ['plan', 'after_experts', 'after_verifier'] + ['request_fence'] * nrows
     readings = [json.loads(line[10:], object_pairs_hook=boundary._pairs)
                 for line in data.splitlines() if line.startswith(b'placement ')]
     if [r['phase'] for r in readings] != phases:
@@ -53,7 +53,7 @@ def _fixed_arm_proof(run, plan, arm, earlier, seals, protocol):
     data = (run/'comparison'/arm/'stderr.log').read_bytes()
     if hashlib.sha256(data).hexdigest() != record['files']['stderr.log']:
         raise ValueError('changed placement receipt')
-    _placement(data, arm)
+    _placement(data, arm, protocol.NROWS)
     return record, bundle
 
 

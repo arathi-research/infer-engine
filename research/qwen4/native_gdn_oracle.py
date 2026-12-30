@@ -26,26 +26,39 @@ def _read(arm, bundle, diagnostic, reference):
     return _read_panel(arm, bundle, diagnostic, reference, device=arm[0] == 'B')
 
 
+def _capture_charge(entries, key, total, image, cut, allocation):
+    # cache_bytes is the whole store, not the last image. The measured
+    # panels fit without eviction. A fenced re-save replaces an equal key.
+    previous = entries.get(key)
+    amount = total - (sum(entries.values()) - (previous or 0))
+    if (not 0 < amount - image - allocation <= _MAX_FIXED_OVERHEAD + 4 * cut or
+            previous is not None and previous != amount):
+        raise ValueError('invalid GDN checkpoint retained charge')
+    entries[key] = amount
+
+
 def _read_panel(arm, bundle, diagnostic, reference, *, device, first=None,
                 captures=inputs.STARTS, hits=payback._HITS, revision_miss=_REVISION_MISS,
-                control=payback._control):
+                control=payback._control, output_fields=(), entry_key=None):
     mode = 'device' if device else 'host'
     allocation = _GDN_CHARGE if device else 0
     image = retained = 0
+    entries = {}
 
     def cache(ordinal, request, meta):
         nonlocal image, retained
         cut = request['cut']
         if request['op'] == 'reset':
             image = retained = 0
+            entries.clear()
         capture = ordinal in captures
         hit = ordinal in hits
         lookup = hit or ordinal == revision_miss
         if capture:
             image = 66_168_872 + 9_440 * cut - (_GDN_PAYLOAD if device else 0)
             retained = meta['cache_bytes']
-            if not 0 < retained - image - allocation <= _MAX_FIXED_OVERHEAD + 4 * cut:
-                raise ValueError('invalid GDN checkpoint retained charge')
+            key = entry_key(ordinal) if entry_key is not None else ordinal
+            _capture_charge(entries, key, retained, image, cut, allocation)
         if (meta['reused'] != (cut if hit else 0) or
                 meta['captured_bytes'] != (image if capture else 0) or
                 meta['restored_bytes'] != (2 * image if hit else 0) or meta['cache_bytes'] != retained):
@@ -68,7 +81,7 @@ def _read_panel(arm, bundle, diagnostic, reference, *, device, first=None,
 
     extra_fields = _FIELDS if first is None else _FIELDS + ('first',)
     return session._read_panel(arm, bundle, diagnostic, reference, continuations=(),
-                               control=control, cache=cache, extra_fields=extra_fields)
+                               control=control, cache=cache, extra_fields=extra_fields, output_fields=output_fields)
 
 
 def _output_difference(evidence, output_sha):

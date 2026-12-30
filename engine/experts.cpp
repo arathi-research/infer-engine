@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "first_profile.hpp"
 #include "routes.hpp"
+#include "session_probe.hpp"
 #include "strata/core/expert_cache.hpp"
 #include "strata/core/expert_source.hpp"
 #include "strata/core/geometry.hpp"
@@ -50,6 +51,7 @@ struct Experts::Impl {
     const core::Verifier* verifier = nullptr;
     std::exception_ptr callback_error;
     std::unique_ptr<RouteWindow> routes;
+    ProbeWindow* probe_window = nullptr;
     FirstMeter first;
 
     template<class Counters = RouteWindow::Counters>
@@ -183,18 +185,20 @@ Experts::PrefillBinding Experts::prefill_binding() const {
             p.verifier->stream(), p.verifier->device()};
 }
 
-void Experts::start_routes() {
+void Experts::start_routes(ProbeWindow* probe) {
     auto& p = *impl_;
     if (!p.static_local()) {
         throw std::runtime_error("route recording requires static local expert placement");
     }
     if (!p.routes) p.routes = std::make_unique<RouteWindow>(p.residency, p.hits.n_slots);
     p.routes->start(p.counters());
+    p.probe_window = probe;
 }
 
 std::span<const std::uint16_t> Experts::finish_routes() {
     if (!impl_->routes) throw std::runtime_error("no expert route window");
     check();
+    impl_->probe_window = nullptr;
     return impl_->routes->finish();
 }
 
@@ -220,6 +224,9 @@ void Experts::dispatch(void* user, const float* x, const std::int32_t* ids, std:
         p.work.fail_layer = layer;
         return;
     }
+    // Probe validation latches errors without interrupting the flag handshake.
+    if (p.probe_window) [[unlikely]]
+        p.probe_window->activation(layer, n_tok, k, x);
     // Let the verifier finish its host/device handshake before propagating a callback failure.
     try {
         if (p.first.active()) [[unlikely]] {

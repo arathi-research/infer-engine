@@ -17,6 +17,7 @@ namespace infer {
 class BatchedPrefill;
 struct Config;
 struct FirstProfile;
+struct ProbeWindow;
 
 class Experts {
 public:
@@ -31,7 +32,7 @@ public:
                          std::int64_t k, float* out, std::int64_t layer) noexcept;
     void check() const;
 
-    void start_routes();
+    void start_routes(ProbeWindow* probe = nullptr);
     std::span<const std::uint16_t> finish_routes();
     void begin_first(FirstProfile& profile, int width);
     void end_first();

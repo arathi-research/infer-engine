@@ -172,6 +172,22 @@ class ArmProofTest(unittest.TestCase):
                 with self.subTest(arm=arm, args=args), self.assertRaisesRegex(ValueError, 'session invocation'):
                     self.check(self.invocation(self.folder, self.binary, args, 13))
 
+    def test_disputed_pick_probes_are_not_full_repair_or_uninstrumented_receipts(self):
+        for arm in ('A1', 'B1', 'B2', 'A2'):
+            self.session(arm)
+            self.track = guard.NATIVE_RELEASE
+            self.argv[11] = '4096' if arm[0] == 'A' else '8192'
+            command = [*self.argv, '--session-gdn', 'host', '--session-first', '--session-probe']
+            records = self.invocation(self.folder, self.binary, command, 6)
+            self.assertEqual(self.check(records)['bytes'], records['receipt.json'][0]['bytes'])
+            with self.assertRaisesRegex(ValueError, 'worker receipt'):
+                self.check(self.invocation(self.folder, self.binary, command, 13))
+            with self.assertRaisesRegex(ValueError, 'session invocation'):
+                self.check(self.invocation(self.folder, self.binary, command[:-1], 6))
+            self.track = guard.NATIVE_QUALIFY
+            with self.assertRaisesRegex(ValueError, 'session invocation'):
+                self.check(self.invocation(self.folder, self.binary, command, 13))
+
     def test_session_rejects_wrong_row_counts_and_size(self):
         records = self.session()
         for rows, size in ((5, 234), (12, 234), (14, 234), (13, 38)):

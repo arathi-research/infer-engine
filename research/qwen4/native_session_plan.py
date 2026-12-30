@@ -81,16 +81,16 @@ class Ledger(_Ledger):
         super().__init__(run, attempt, plan, issue=ISSUE, track=TRACK, validate=validate)
 
 
-def _check_counts(diagnostic):
+def _check_counts(diagnostic, count):
     requests, specs = diagnostic['requests'], diagnostic['specs']
     require(type(requests) is dict and requests.keys() == _REQUEST_FILES.keys() and
             type(specs) is dict and specs.keys() == set(native_inputs.ORDER) and
-            all(type(rows) is list and len(rows) == NROWS for rows in requests.values()) and
-            all(type(spec) is dict and type(spec.get('requests')) is list and len(spec['requests']) == NROWS
+            all(type(rows) is list and len(rows) == count for rows in requests.values()) and
+            all(type(spec) is dict and type(spec.get('requests')) is list and len(spec['requests']) == count
                 for spec in specs.values()), 'wrong session request or specification count')
 
 
-def _validate(plan, digest, now, *, issue, track, parent):
+def _validate(plan, digest, now, *, issue, track, parent, count=NROWS):
     cap = guard.limit(track)
     require(guard.digest(plan) == digest and (plan['schema'], plan['issue'], plan['track'], plan['parent'],
             plan['seconds'], plan['recovery'], plan['minimum_s'], plan['arm_s']) ==
@@ -101,7 +101,7 @@ def _validate(plan, digest, now, *, issue, track, parent):
             'expired plan or clock rollback')
     require(plan['bindings'] == _arm_bindings(plan) and plan['argv'] == smoke.worker_args(Path(plan['run']), plan['cfg']),
             'changed session bindings or command template')
-    _check_counts(plan['diagnostic'])
+    _check_counts(plan['diagnostic'], count)
 
 
 def validate(plan, digest, now):
@@ -182,7 +182,7 @@ def _prepare(h, run, parent, revision, *, saved, binary_sha, issue, track, paren
     require(smoke._bindings(h, external) == {str(p): v for p, v in external.items()}, 'input drift since predecessor')
     ref = reference(dict(argv=argv))
     diagnostic = inputs.make_plan(previous['diagnostic'], ref)
-    _check_counts(diagnostic)
+    _check_counts(diagnostic, inputs.NROWS)
     paths = {run/name: diagnostic['requests'][variant] for variant, name in _REQUEST_FILES.items()}
     if saved is not None:
         require(guard.digest(saved['diagnostic']) == guard.digest(diagnostic), 'changed session fixture')

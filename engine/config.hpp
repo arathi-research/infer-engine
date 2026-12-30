@@ -26,6 +26,7 @@ struct Config {
     std::size_t session_cache_bytes = 0;
     SessionGdn session_gdn = SessionGdn::off;
     bool session_first = false;
+    bool session_probe = false;
 };
 
 struct Completion {

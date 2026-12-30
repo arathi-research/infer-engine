@@ -14,7 +14,7 @@ TRIAL_SECONDS = 145
 PROPERTIES = ('Type=exec', 'KillMode=control-group', 'RuntimeMaxSec=145s',
               'TimeoutStopSec=5s', 'MemoryMax=53G', 'MemorySwapMax=0',
               'TasksMax=512', 'LimitCORE=0', 'UMask=0077', 'Restart=no')
-_SESSION_OPTIONS = ('--session-cache-mib', '--session-gdn', '--session-first')
+_SESSION_OPTIONS = ('--session-cache-mib', '--session-gdn', '--session-first', '--session-probe')
 _ATTACHED_OPTIONS = tuple(option + '=' for option in _SESSION_OPTIONS)
 _ARM_NAMES = ('A1', 'B1', 'B2', 'A2')
 
@@ -39,6 +39,8 @@ def _bound_session_command(folder, binary, argv, *, track):
         suffix = ['--session-gdn', 'device' if candidate else 'host']
     elif track in campaign.FIXED_PLACEMENTS:
         suffix = ['--session-gdn', 'host', '--session-first']
+        if track == campaign.NATIVE_RELEASE:
+            suffix.append('--session-probe')
     return (folder.is_absolute() and '..' not in folder.parts and folder.parent.name == 'comparison' and
             binary == run / 'infer-engine' and argv[:6:2] == ['--pack', '--native', '--ple-gguf'] and
             all('\0' not in arg and Path(arg).is_absolute() for arg in argv[1:6:2]) and
@@ -107,6 +109,8 @@ def _arm_folder(window, binary, argv, binary_sha, rows, arm):
         import native_first_plan as ticket
     elif track == campaign.NATIVE_QUALIFY:
         import native_qualify_plan as ticket
+    elif track == campaign.NATIVE_RELEASE:
+        import native_release_plan as ticket
     elif track == campaign.NATIVE_PARITY:
         import native_parity_plan as ticket
     elif track == campaign.NATIVE_PREFILL:

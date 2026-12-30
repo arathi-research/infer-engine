@@ -14,6 +14,7 @@
 #endif
 #if !defined(INFER_DIAGNOSTIC) && !defined(INFER_REFERENCE)
 #define INFER_SESSION_CLI
+#include "session_probe.hpp"
 #include "session_request.hpp"
 #endif
 
@@ -22,6 +23,7 @@
 #include <strata/prefill/own_only_switches.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <charconv>
 #include <climits>
@@ -116,7 +118,8 @@ Options parse(int argc, char** argv) {
 #ifdef INFER_SESSION_CLI
             std::cout << "Session requests: --requests-file PATH --session-cache-mib N (1-4096), optionally --guarded.\n"
                       << "GDN comparison: --guarded --session-cache-mib 512 --session-gdn host|device (context 262144, 4096 expert slots, 13 workers).\n"
-                      << "First prediction profile: --pack PATH --native PATH --ple-gguf PATH --context 262144 --workers 13 --expert-slots 4096|8192 --requests-file PATH --guarded --session-cache-mib 512 --session-gdn host --session-first (save, reuse and reset only).\n";
+                      << "First prediction profile: --pack PATH --native PATH --ple-gguf PATH --context 262144 --workers 13 --expert-slots 4096|8192 --requests-file PATH --guarded --session-cache-mib 512 --session-gdn host --session-first (save, reuse and reset only).\n"
+                      << "Session probe: add --session-probe to --session-first (save and reuse only, at most 8 requests of 2048 prompt tokens and max_tokens 2-64).\n";
 #endif
 #endif
             return o;
@@ -127,6 +130,7 @@ Options parse(int argc, char** argv) {
         else if (key == "--guarded") o.guarded = true;
 #ifdef INFER_SESSION_CLI
         else if (key == "--session-first") o.config.session_first = true;
+        else if (key == "--session-probe") o.config.session_probe = true;
 #endif
         else {
             if (key != "--pack" && key != "--native" && key != "--ple-gguf" &&
@@ -186,12 +190,13 @@ Options parse(int argc, char** argv) {
     if (o.guarded && (!o.seen.count("--requests-file") || o.tokenize)) fail("guarded requires inference with requests-file");
 #ifdef INFER_SESSION_CLI
     constexpr size_t checkpoint_bytes = 512u * 1024 * 1024;
+    if (o.config.session_probe && !o.config.session_first) fail("--session-probe requires --session-first");
     if (o.config.session_first) {
         constexpr std::string_view required[] = {
             "--pack", "--native", "--ple-gguf", "--context", "--workers", "--expert-slots",
             "--requests-file", "--guarded", "--session-cache-mib", "--session-gdn", "--session-first",
         };
-        if (o.seen.size() != std::size(required) ||
+        if (o.seen.size() != std::size(required) + o.config.session_probe ||
             !std::ranges::all_of(required, [&](std::string_view key) { return o.seen.contains(key); }) ||
             o.config.context != infer::max_context || o.config.workers != 13 ||
             o.config.auto_expert_slots || (o.config.expert_slots != 4096 && o.config.expert_slots != 8192) ||
@@ -462,6 +467,57 @@ Json session_json(infer::SessionOp op, const infer::SessionResult& result, const
     }
     return obj;
 }
+
+void probe_hex(char* dst, int digits, std::uint64_t value) {
+    constexpr char hex[] = "0123456789abcdef";
+    while (digits > 0) {
+        dst[--digits] = hex[value & 15];
+        value >>= 4;
+    }
+}
+
+json_object* probe_window_json(const infer::ProbeWindow& window) {
+    auto* obj = json_object_new_object();
+    json_object_object_add(obj, "pos", json_object_new_int64(window.pos));
+    json_object_object_add(obj, "width", json_object_new_int(window.width));
+    auto* layers = json_object_new_array_ext(infer::ProbeWindow::layers);
+    std::array<char, 4 * infer::ProbeWindow::max_width * infer::ProbeWindow::ranks> routes;
+    char activation[16];
+    for (int l = 0; l < infer::ProbeWindow::layers; ++l) {
+        probe_hex(activation, sizeof(activation), window.activations[l]);
+        char* end = routes.data();
+        for (auto word : window.layer_routes(l)) {
+            probe_hex(end, 4, word);
+            end += 4;
+        }
+        auto* layer = json_object_new_array_ext(2);
+        json_object_array_add(layer, json_object_new_string_len(activation, sizeof(activation)));
+        json_object_array_add(layer, json_object_new_string_len(routes.data(), static_cast<int>(end - routes.data())));
+        json_object_array_add(layers, layer);
+    }
+    json_object_object_add(obj, "layers", layers);
+    return obj;
+}
+
+Json probe_json(const infer::SessionProbe& probe) {
+    Json obj(json_object_new_object(), json_object_put);
+    json_object_object_add(obj.get(), "committed", json_object_new_int64(probe.committed()));
+    json_object_object_add(obj.get(), "first", probe_window_json(probe.first()));
+    json_object_object_add(obj.get(), "suffix", probe_window_json(probe.suffix()));
+    json_object_object_add(obj.get(), "final", probe_window_json(probe.final()));
+    json_object* top = nullptr;
+    if (probe.top()) {
+        top = json_object_new_array_ext(2);
+        for (const auto& item : *probe.top()) {
+            auto* score = json_object_new_array_ext(2);
+            json_object_array_add(score, json_object_new_int(item.id));
+            json_object_array_add(score, json_object_new_double(item.score));
+            json_object_array_add(top, score);
+        }
+    }
+    json_object_object_add(obj.get(), "top", top);
+    return obj;
+}
 #endif
 
 void print_json(const Json& result) {
@@ -509,7 +565,11 @@ int run(int argc, char** argv) {
     std::vector<infer::SessionRequest> session_batch;
     if (session_requested) {
         session_batch = infer::session_requests(read_session_file(o.requests_file));
-        if (o.config.session_first && std::ranges::any_of(session_batch, [](const auto& row) {
+        if (o.config.session_probe) {
+            if (session_batch.size() > infer::session_probe_max_requests)
+                fail("--session-probe batch exceeds 8 requests");
+            for (const auto& row : session_batch) infer::validate_session_probe_request(row);
+        } else if (o.config.session_first && std::ranges::any_of(session_batch, [](const auto& row) {
                 using enum infer::SessionOp;
                 return row.op != save && row.op != reuse && row.op != reset;
             }))
@@ -566,6 +626,7 @@ int run(int argc, char** argv) {
             const auto& row = session_batch[i];
             const bool raw = session_raw(row.op);
             const auto ids = tokenizer.encode(row.prompt, raw);
+            if (o.config.session_probe) infer::validate_session_probe_prompt(ids.size());
             // Continuations must fit even if all earlier requests stopped immediately.
             // Runtime checks the actual cursor (including emitted tokens) at generation.
             minimum_input = (raw ? minimum_input : 0) + ids.size();
@@ -609,15 +670,19 @@ int run(int argc, char** argv) {
         if (!o.study_file.empty()) study.emplace(o.study_file, o.study_id);
 #endif
         Session runtime(o.config);
+#ifdef INFER_SESSION_CLI
+        auto probe = o.config.session_probe ? std::make_unique<infer::SessionProbe>() : nullptr;
+#endif
         for (size_t i = 0; i < count; ++i) {
 #ifdef INFER_SESSION_CLI
             if (session_requested) {
                 const auto& row = session_batch[i];
                 const auto ids = tokenizer.encode(row.prompt, session_raw(row.op));
-                const auto session = runtime.generate_session(row, ids);
+                const auto session = runtime.generate_session(row, ids, probe.get());
                 auto result = output_json(session.completion.ids, tokenizer.decode(session.completion.ids),
                                           &session.completion, ids.size());
                 json_object_object_add(result.get(), "session", session_json(row.op, session, o.config).release());
+                if (probe) json_object_object_add(result.get(), "probe", probe_json(*probe).release());
                 print_json(result);
                 continue;
             }

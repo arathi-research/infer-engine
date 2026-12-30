@@ -23,14 +23,14 @@ _CACHE_FIELDS = ('op', 'reused', 'captured_bytes', 'restored_bytes', 'cache_byte
 _TIME_FIELDS = ('first_ns', 'elapsed_ns')
 
 
-def _rows(bundle):
+def _rows(bundle, count):
     boundary._object(bundle, ('output',))
     data = bundle['output']
     if (type(data) is not bytes or not 0 < len(data) <= worker.MAX_OUTPUT or
             b'\r' in data or b'\0' in data or data.startswith(b'\xef\xbb\xbf') or b'\n\xef\xbb\xbf' in data):
         raise ValueError('invalid session JSONL framing or size')
     try:
-        return worker._rows(data, sessions.NROWS)
+        return worker._rows(data, count)
     except (ValueError, RecursionError):
         raise ValueError('invalid session JSONL records') from None
 
@@ -89,16 +89,17 @@ def _control(row, ordinal, rows, marker):
         raise ValueError('incorrect session pending-token control')
 
 
-def _read_panel(arm, bundle, diagnostic, reference, *, continuations, control, cache, extra_fields=()):
-    rows = _rows(bundle)
+def _read_panel(arm, bundle, diagnostic, reference, *, continuations, control, cache, extra_fields=(),
+                output_fields=()):
     requests = diagnostic['requests'][arm[0]]
+    rows = _rows(bundle, len(requests))
     specs = diagnostic['specs'][arm]['requests']
     committed = elapsed = 0
     pending = None
     report = []
     fields = ('committed',) + _CACHE_FIELDS + _TIME_FIELDS + extra_fields
     for ordinal, (row, request, spec) in enumerate(zip(rows, requests, specs, strict=True)):
-        boundary._object(row, _OUTPUT_FIELDS + ('session',))
+        boundary._object(row, _OUTPUT_FIELDS + ('session',) + output_fields)
         start = committed + (pending is not None) if ordinal in continuations else 0
         committed, pending = _completion(row, spec, start, reference)
         meta = row['session']
