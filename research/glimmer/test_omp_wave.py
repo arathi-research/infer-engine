@@ -9,10 +9,10 @@ from omp_wave import _REVIEWS, _diagnose, _grade, _handoff, _port, _score, run_w
 _URL = 'http://127.0.0.1:49157/v1'
 
 
-def _events(task, answer):
+def _events(task, answer, model='glimmer'):
     def message(stop, block):
         return {'type': 'message_end', 'message': {
-            'role': 'assistant', 'provider': 'wave', 'model': 'glimmer', 'api': 'openai-completions',
+            'role': 'assistant', 'provider': 'wave', 'model': model, 'api': 'openai-completions',
             'stopReason': stop, 'content': [{'type': 'thinking', 'thinking': ''}, block]}}
 
     return [message('toolUse', {'type': 'toolCall', 'id': 'r1', 'name': 'read', 'arguments': {'path': task.file}}),
@@ -57,7 +57,8 @@ class Isolation(unittest.TestCase):
             work = root / 'work'
             work.mkdir(mode=0o700)
             for model, key in [('infer/glimmer', 'local'), ('glimmer', ''), ('glimmer', '!command'),
-                               ('glimmer', 'token\nHeader')]:
+                               ('glimmer', 'token\nHeader'), ('qwen4-iq4-xs', ''),
+                               ('qwen4-iq4-xs:low', 'local'), ('infer/qwen4-iq4-xs', 'local')]:
                 with self.assertRaises(ValueError):
                     run_wave(_URL, model, key, work)
             link = root / 'link'
@@ -74,41 +75,53 @@ class Isolation(unittest.TestCase):
 
 
 class Grading(unittest.TestCase):
+    def test_worker_and_coordinator_must_use_selected_model_on_both_turns(self):
+        merge = _handoff(['kite:12', 'reed:8', 'pine:15', 'elm:10'])
+        for task in (_REVIEWS[0], merge):
+            for selected, other in [('glimmer', 'qwen4-iq4-xs'), ('qwen4-iq4-xs', 'glimmer')]:
+                events = _events(task, task.answer, selected)
+                self.assertEqual(_grade(_stream(events), task, selected), ('ok', task.answer))
+                self.assertEqual(_grade(_stream(events), task, other), ('wrong_model', None))
+                for turn in (0, 2):
+                    mixed = _events(task, task.answer, selected)
+                    mixed[turn]['message']['model'] = other
+                    self.assertEqual(_grade(_stream(mixed), task, selected), ('wrong_model', None))
+
     def test_raw_read_and_optional_intent_still_need_full_file(self):
         task = _REVIEWS[0]
         events = _events(task, 'kite:12')
         args = events[0]['message']['content'][1]['arguments']
         args.update(path='ingest.py:raw', i='Reading queue logic')
-        self.assertEqual(_grade(_stream(events), task), ('ok', 'kite:12'))
+        self.assertEqual(_grade(_stream(events), task, 'glimmer'), ('ok', 'kite:12'))
         args['path'] = 'ingest.py:1-2'
-        self.assertIsNone(_grade(_stream(events), task)[1])
+        self.assertIsNone(_grade(_stream(events), task, 'glimmer')[1])
         args['path'] = task.file
         events[1]['result']['content'][0]['text'] = task.source.split('    return')[0]
-        self.assertEqual(_grade(_stream(events), task), ('wrong_evidence', None))
+        self.assertEqual(_grade(_stream(events), task, 'glimmer'), ('wrong_evidence', None))
 
     def test_requires_matching_executed_read_not_just_exact_answer(self):
         task = _REVIEWS[0]
         events = _events(task, 'kite:12')
-        self.assertEqual(_grade(_stream(events), task), ('ok', 'kite:12'))
+        self.assertEqual(_grade(_stream(events), task, 'glimmer'), ('ok', 'kite:12'))
         for altered in ([events[-1]], events[:1] + events[-1:], events + [events[1]],
                         events[:1] + events[1:2] * 2 + events[-1:],
                         [{'type': 'tool_execution_start', 'toolName': 'bash', 'toolCallId': 'other'}] + events,
                         [{'type': 'message_update', 'assistantMessageEvent': {'type': 'error'}}] + events):
-            self.assertIsNone(_grade(_stream(altered), task)[1])
+            self.assertIsNone(_grade(_stream(altered), task, 'glimmer')[1])
         for bad in ({'isError': True}, {'toolCallId': 'other'}, {'toolName': 'bash'},
                     {'result': {'content': [{'type': 'text', 'text': _REVIEWS[2].source}]}}):
-            self.assertIsNone(_grade(_stream([events[0], events[1] | bad, events[2]]), task)[1])
+            self.assertIsNone(_grade(_stream([events[0], events[1] | bad, events[2]]), task, 'glimmer')[1])
         events[0]['message']['content'][1]['arguments']['path'] = '../ingest.py'
-        self.assertIsNone(_grade(_stream(events), task)[1])
+        self.assertIsNone(_grade(_stream(events), task, 'glimmer')[1])
         events = _events(task, 'kite:12')
         events[2]['message']['provider'] = 'other'
-        self.assertIsNone(_grade(_stream(events), task)[1])
-        self.assertIsNone(_grade(b'{bad event}', task)[1])
+        self.assertIsNone(_grade(_stream(events), task, 'glimmer')[1])
+        self.assertIsNone(_grade(b'{bad event}', task, 'glimmer')[1])
 
     def test_handoff_carries_actual_results_without_correcting_them(self):
         answers = ['kite:11', 'reed:8', 'pine:15', 'elm:10']
         worker = _REVIEWS[0]
-        status, answers[0] = _grade(_stream(_events(worker, answers[0])), worker)
+        status, answers[0] = _grade(_stream(_events(worker, answers[0])), worker, 'glimmer')
         self.assertEqual(status, 'wrong_answer')
         merge = _handoff(answers)
         self.assertIn('kite:11\n', merge.source)
@@ -119,10 +132,11 @@ class Grading(unittest.TestCase):
 
     def test_distinguish_faithful_merge_from_verified_task_time(self):
         def score(answers, final):
-            workers = [{'ok': _grade(_stream(_events(t, a)), t)[0] == 'ok'} for t, a in zip(_REVIEWS, answers)]
+            workers = [{'ok': _grade(_stream(_events(t, a)), t, 'glimmer')[0] == 'ok'}
+                       for t, a in zip(_REVIEWS, answers)]
             task = _handoff(answers)
-            status, text = _grade(_stream(_events(task, final)), task)
-            return _score(2, workers, answers, 6, {'ok': status == 'ok'}, text, 10)
+            status, text = _grade(_stream(_events(task, final)), task, 'glimmer')
+            return _score('glimmer', 2, workers, answers, 6, {'ok': status == 'ok'}, text, 10)
 
         answers = ['kite:12', 'reed:8', 'pine:15', 'elm:10']
         good = 'reed:8,elm:10,kite:12,pine:15'
@@ -141,13 +155,13 @@ class Grading(unittest.TestCase):
     def test_coordinator_needs_exact_numeric_order_and_complete_evidence(self):
         task = _handoff(['kite:12', 'reed:8', 'pine:15', 'elm:10'])
         good = 'reed:8,elm:10,kite:12,pine:15'
-        self.assertEqual(_grade(_stream(_events(task, good)), task)[0], 'ok')
+        self.assertEqual(_grade(_stream(_events(task, good)), task, 'glimmer')[0], 'ok')
         for answer in ('elm:10,kite:12,pine:15,reed:8', 'reed:8,elm:10,kite:12,kite:12',
                        'reed:8,elm:10,kite:12', 'Result: ' + good):
-            self.assertEqual(_grade(_stream(_events(task, answer)), task)[0], 'wrong_answer')
+            self.assertEqual(_grade(_stream(_events(task, answer)), task, 'glimmer')[0], 'wrong_answer')
         events = _events(task, good)
         events[1]['result']['content'][0]['text'] = task.source.splitlines()[0]
-        self.assertIsNone(_grade(_stream(events), task)[1])
+        self.assertIsNone(_grade(_stream(events), task, 'glimmer')[1])
 
 
 if __name__ == '__main__':

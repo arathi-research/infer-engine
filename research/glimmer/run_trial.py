@@ -1,4 +1,4 @@
-"""One CPU-only Glimmer arm inside a fresh memory-bounded systemd unit."""
+"""One CPU-only Glimmer or matched Qwen4 arm inside a fresh memory-bounded systemd unit."""
 import argparse
 import json
 import os
@@ -137,8 +137,8 @@ def _probe(args, post, deadline):
         return run_context(post, window=args.window, seed=args.seed)
     work = args.run / 'omp'
     work.mkdir(mode=0o700)
-    with bridge(post.sock) as (url, key):
-        result = run_wave(url, 'glimmer', key, work, clients=args.slots, timeout=deadline - monotonic())
+    with bridge(post.sock, target=args.target) as (url, key):
+        result = run_wave(url, args.target, key, work, clients=args.slots, timeout=deadline - monotonic())
         if key in json.dumps(result, allow_nan=False):
             raise Stop('credential in wave output')
         return result
@@ -189,7 +189,8 @@ def _trial(args, receipt, deadline):
     try:
         with server(args.exe, args.weights, work, slots=args.slots, window=args.window,
                     mode=args.mode, threads=args.threads, batch_threads=args.batch_threads,
-                    draft_max=args.draft_max, kv=args.kv) as post:
+                    draft_max=args.draft_max, kv=args.kv, target=args.target,
+                    request_timeout=args.timeout) as post:
             if _group(post.pid) != group:
                 raise Stop('server outside trial cgroup')
             # Bracket even very short probes. Never race a status read against
@@ -265,8 +266,9 @@ def _positive(text):
     return value
 
 
-def main():
+def _arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--target', choices=('glimmer', 'qwen4-iq4-xs'), default='glimmer')
     for name in ('exe', 'weights', 'run'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--mode', choices=('plain', 'ngram', 'dflash'), required=True)
@@ -280,7 +282,14 @@ def main():
     parser.add_argument('--seed', type=int, default=173)
     parser.add_argument('--kv', default='q8_0')
     parser.add_argument('--timeout', type=_positive, default=600, help='total arm seconds including startup')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.target == 'qwen4-iq4-xs' and (args.mode == 'dflash' or args.probe == 'context'):
+        parser.error('DFlash and the context template require --target glimmer')
+    return args
+
+
+def main():
+    args = _arguments()
     os.umask(0o077)
     _directory(Path(os.environ['INFER_DATA_DIR']), args.run)
     receipt = {k: v for k, v in vars(args).items() if not isinstance(v, Path)}

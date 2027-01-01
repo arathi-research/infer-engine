@@ -13,11 +13,12 @@ import time
 
 TARGET = 'Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf'
 DRAFT = 'dflash-' + TARGET
+QWEN = 'Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf'
 SOCKET = 'server.sock'
 
 
 def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
-         batch_threads, draft_max, kv='q8_0') -> list[str]:
+         batch_threads, draft_max, kv='q8_0', target='glimmer') -> list[str]:
     """Build the exact command without starting a process or requiring the weights."""
     sock = work.absolute() / SOCKET
     # --host is a CSV list; a second field could inadvertently bind TCP.
@@ -29,9 +30,14 @@ def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
         raise ValueError('unknown speculation mode')
     if mode != 'plain' and (type(draft_max) is not int or not 1 <= draft_max <= 1024):
         raise ValueError('invalid speculative proposal length')
+    if target not in ('glimmer', 'qwen4-iq4-xs'):
+        raise ValueError('unknown target')
+    if target != 'glimmer' and mode == 'dflash':
+        raise ValueError('DFlash2 requires the Glimmer target')
     weights = weights.absolute()
+    model = TARGET if target == 'glimmer' else QWEN
     args = [
-        str(exe.absolute()), '--model', str(weights / TARGET), '--alias', 'glimmer',
+        str(exe.absolute()), '--model', str(weights / model), '--alias', target,
         '--offline', '--host', str(sock), '--no-webui', '--no-mmproj',
         '--device', 'none', '-ngl', '0', '--no-kv-offload', '--no-op-offload', '--fit', 'off',
         '-t', str(threads), '-tb', str(batch_threads), '--flash-attn', 'on',
@@ -41,6 +47,9 @@ def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
         '--cache-ram', '0', '--no-cache-idle-slots', '--no-cache-prompt',
         '--log-timestamps', '--log-colors', 'off', '--verbosity', '4',
     ]
+    if target == 'qwen4-iq4-xs':
+        # The PLE uses a lazy CPU mapping, independent of matmul repacking.
+        args += ['--load-mode', 'mmap', '--lazy-mode', 'on']
     if mode == 'ngram':
         # ngram-simple searches just this sequence's history. A match must yield
         # at least N following tokens, so N > M would silently disable drafting.
@@ -83,10 +92,11 @@ def _request(sock, method, path, payload, timeout):
 class _Post:
     sock: Path
     pid: int
+    request_timeout: float = 3600
 
     def __call__(self, path, body):
         payload = json.dumps(body, ensure_ascii=False, allow_nan=False).encode()
-        return _request(self.sock, 'POST', path, payload, 3600)
+        return _request(self.sock, 'POST', path, payload, self.request_timeout)
 
 
 def _check_slots(rows, slots, window, mode):
@@ -122,7 +132,7 @@ def _environment(exe, work):
 
 @contextmanager
 def server(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
-           batch_threads, draft_max, kv='q8_0'):
+           batch_threads, draft_max, kv='q8_0', target='glimmer', request_timeout=3600):
     """Yield a concurrent JSON POST client; retain only the private server log for review."""
     exe, work = exe.absolute(), work.absolute()
     info = work.lstat()
@@ -130,7 +140,7 @@ def server(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads
             or stat.S_IMODE(info.st_mode) != 0o700 or any(work.iterdir())):
         raise ValueError('expected an empty, owned 0700 work directory')
     args = argv(exe, weights, work, slots=slots, window=window, mode=mode, threads=threads,
-                batch_threads=batch_threads, draft_max=draft_max, kv=kv)
+                batch_threads=batch_threads, draft_max=draft_max, kv=kv, target=target)
     sock = work / SOCKET
     fd = os.open(work / 'server.log', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'wb') as log:
@@ -138,7 +148,7 @@ def server(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads
                                 umask=0o077, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
     try:
         _ready(proc, sock, slots, window, mode)
-        yield _Post(sock, proc.pid)
+        yield _Post(sock, proc.pid, request_timeout)
     finally:
         if proc.poll() is None:
             proc.terminate()

@@ -65,11 +65,11 @@ def _port(url):
     return match[1]
 
 
-def _config(root, url):
+def _config(root, url, alias):
     compat = {'supportsDeveloperRole': False, 'maxTokensField': 'max_tokens',
               'thinkingFormat': 'openai', 'supportsReasoningEffort': True,
               'extraBody': {'temperature': 0, 'seed': 173, 'reasoning_effort': 'low'}}
-    model = {'id': 'glimmer', 'reasoning': True, 'input': ['text'], 'maxTokens': 192,
+    model = {'id': alias, 'reasoning': True, 'input': ['text'], 'maxTokens': 192,
              'contextWindow': 16384, 'compat': compat}
     provider = {'baseUrl': url, 'type': 'llama.cpp', 'api': 'openai-completions',
                 'apiKey': 'GLIMMER_WAVE_KEY', 'authHeader': True, 'models': [model]}
@@ -101,7 +101,7 @@ def _text(blocks):
     return ''.join(b['text'] for b in blocks if b['type'] == 'text').strip()
 
 
-def _grade(output, task):
+def _grade(output, task, model):
     """Return a status and only a response backed by the requested OMP read."""
     messages, executions, starts = [], [], []
     try:
@@ -115,7 +115,7 @@ def _grade(output, task):
                 return 'stream_error', None
             if kind == 'message_end' and ev['message']['role'] == 'assistant':
                 msg = ev['message']
-                if (msg['api'], msg['provider'], msg['model']) != ('openai-completions', _PROVIDER, 'glimmer'):
+                if (msg['api'], msg['provider'], msg['model']) != ('openai-completions', _PROVIDER, model):
                     return 'wrong_model', None
                 if msg.get('errorMessage') or any(b['type'] not in ('thinking', 'toolCall', 'text')
                                                   for b in msg['content']):
@@ -186,13 +186,13 @@ def _diagnose(work, task, key, errors, output):
             log.write(data.replace(token, b'[redacted]') if token in data else data)
 
 
-def _run(task, repo, launcher, env, start, deadline, work):
+def _run(task, repo, model, launcher, env, start, deadline, work):
     started = time.monotonic()
     report = {'file': task.file, 'start_s': started - start, 'ok': False}
     if started >= deadline:
         return dict(report, status='not_started', wall_s=0), None
     cmd = [*launcher, '--ro-bind', repo, '/repo', '--chdir', '/repo', '--',
-           '/app/omp', '--cwd', '/repo', '--model', f'{_PROVIDER}/glimmer', '--thinking', 'low',
+           '/app/omp', '--cwd', '/repo', '--model', f'{_PROVIDER}/{model}', '--thinking', 'low',
            '--no-session', '--no-title', '--offline', '--no-context-files', '--no-rules', '--no-skills',
            '--no-tools', '--tools', 'read', '--approval-mode', 'always-ask', '--mode', 'json',
            '--max-time', str(math.ceil(deadline - started)), '--system-prompt', _SYSTEM, '-p', task.prompt]
@@ -207,7 +207,7 @@ def _run(task, repo, launcher, env, start, deadline, work):
                 proc.wait(timeout=5)
     answer = None
     if status == 'ok':
-        status, answer = _grade(output, task)
+        status, answer = _grade(output, task, model)
     if status != 'ok':
         _diagnose(work, task, env['GLIMMER_WAVE_KEY'], errors, output)
     report.update(status=status, ok=status == 'ok', rc=proc.returncode, first_event_s=first,
@@ -215,13 +215,13 @@ def _run(task, repo, launcher, env, start, deadline, work):
     return report, answer
 
 
-def _score(clients, workers, answers, worker_wall, coordinator, answer, wall):
+def _score(model, clients, workers, answers, worker_wall, coordinator, answer, wall):
     # A coordinator can preserve every reported value yet sort incorrectly,
     # or faithfully propagate a worker's error. Neither earns a verified time.
     faithful = answer is not None and sorted(answer.split(',')) == sorted(answers)
     passed = sum(w['ok'] for w in workers)
     ok = passed == len(workers) and faithful and coordinator['ok']
-    return {'clients': clients, 'workers': list(workers), 'worker_passes': passed,
+    return {'model': model, 'clients': clients, 'workers': list(workers), 'worker_passes': passed,
             'worker_wall_s': worker_wall, 'coordinator': coordinator, 'handoff_fidelity': faithful,
             'ok': ok, 'wall_s': wall, 'verified_task_wall_s': wall if ok else None}
 
@@ -229,8 +229,10 @@ def _score(clients, workers, answers, worker_wall, coordinator, answer, wall):
 def run_wave(base_url, model, key, work, *, clients=2, timeout=360) -> dict:
     """Measure one fixed workload, including all OMP startups, under a single wall deadline."""
     port = _port(base_url)
-    if model != 'glimmer' or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9._~+/-]+=*', key):
-        raise ValueError('expected glimmer and a transient bearer token')
+    if model not in ('glimmer', 'qwen4-iq4-xs'):
+        raise ValueError('expected glimmer or qwen4-iq4-xs')
+    if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9._~+/-]+=*', key):
+        raise ValueError('expected a transient bearer token')
     if type(clients) is not int or clients not in (1, 2, 4):
         raise ValueError('worker width must be 1, 2 or 4')
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
@@ -246,7 +248,7 @@ def run_wave(base_url, model, key, work, *, clients=2, timeout=360) -> dict:
            'LANG': 'C.UTF-8', 'USER': 'agent', 'PI_INTENT_TRACING': '0', 'GLIMMER_WAVE_KEY': key}
     with tempfile.TemporaryDirectory(dir=work.resolve()) as temp:
         root = Path(temp)
-        _config(root, base_url)
+        _config(root, base_url, model)
         launcher = _launcher(root, Path(omp).resolve(strict=True), port)
         repo = root / 'repo'
         repo.mkdir()
@@ -255,7 +257,8 @@ def run_wave(base_url, model, key, work, *, clients=2, timeout=360) -> dict:
         start = time.monotonic()
         deadline = start + timeout
         with ThreadPoolExecutor(max_workers=clients) as pool:
-            futures = [pool.submit(_run, task, repo, launcher, env, start, deadline, work) for task in _REVIEWS]
+            futures = [pool.submit(_run, task, repo, model, launcher, env, start, deadline, work)
+                       for task in _REVIEWS]
             workers, answers = zip(*(f.result() for f in futures))
         worker_wall = time.monotonic() - start
         merge = _handoff(answers)
@@ -264,5 +267,5 @@ def run_wave(base_url, model, key, work, *, clients=2, timeout=360) -> dict:
             inbox = root / 'inbox'
             inbox.mkdir()
             (inbox / merge.file).write_text(merge.source)
-            coordinator, answer = _run(merge, inbox, launcher, env, start, deadline, work)
-        return _score(clients, workers, answers, worker_wall, coordinator, answer, time.monotonic() - start)
+            coordinator, answer = _run(merge, inbox, model, launcher, env, start, deadline, work)
+        return _score(model, clients, workers, answers, worker_wall, coordinator, answer, time.monotonic() - start)

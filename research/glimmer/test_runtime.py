@@ -44,6 +44,30 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(value(command('plain', slots=1), '-c'), '8192')
         self.assertNotIn('--spec-draft-model', command('plain'))
 
+    def test_reference_uses_lazy_first_shard_only_for_qwen(self):
+        for mode in ('plain', 'ngram'):
+            with self.subTest(mode=mode):
+                args = command(mode, target='qwen4-iq4-xs')
+                self.assertEqual(value(args, '--alias'), 'qwen4-iq4-xs')
+                self.assertEqual(Path(value(args, '--model')),
+                                 WEIGHTS / 'Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf')
+                self.assertEqual(value(args, '--load-mode'), 'mmap')
+                self.assertEqual(value(args, '--lazy-mode'), 'on')
+                self.assertNotIn('--spec-draft-model', args)
+                control = command(mode)
+                self.assertEqual(value(control, '--alias'), 'glimmer')
+                self.assertEqual(Path(value(control, '--model')),
+                                 WEIGHTS / 'Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf')
+                self.assertNotIn('--load-mode', control)
+                self.assertNotIn('--lazy-mode', control)
+                self.assertEqual(value(args, '--spec-type'), value(control, '--spec-type'))
+
+    def test_reject_wrong_reference_or_incompatible_sidecar(self):
+        with self.assertRaises(ValueError):
+            command('plain', target='qwen4')
+        with self.assertRaises(ValueError):
+            command('dflash', target='qwen4-iq4-xs')
+
     def test_history_local_ngram_proposal(self):
         args = command('ngram')
         self.assertEqual(value(args, '--spec-type'), 'ngram-simple')

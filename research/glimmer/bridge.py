@@ -37,12 +37,12 @@ def _native(calls):
     return calls is None or (isinstance(calls, list) and all(map(_function, calls)))
 
 
-def _allowed(body):
+def _allowed(body, target):
     try:
         data = json.loads(body.decode('utf-8'), object_pairs_hook=_unique)
     except (ValueError, RecursionError):
         return False
-    if not isinstance(data, dict) or data.get('model') != 'glimmer':
+    if not isinstance(data, dict) or data.get('model') != target:
         return False
     if not _native(data.get('tools')) or {'functions', 'function_call', 'web_search_options'} & data.keys():
         return False
@@ -113,7 +113,7 @@ class _Handler(BaseHTTPRequestHandler):
         if len(headers.get_all('Content-Type', [])) != 1 or headers.get_content_type() != 'application/json':
             return self.send_error(415)
         body = self.rfile.read(length)
-        if len(body) != length or not _allowed(body):
+        if len(body) != length or not _allowed(body, self.server.target):
             return self.send_error(400)
         # Rebuild the request, never passing through authorization, proxy or routing headers.
         with closing(_UnixHTTP(self.server.path, 5)) as conn:
@@ -154,8 +154,9 @@ def _interrupt(sock):
 
 
 class _Server(ThreadingTCPServer):
-    def __init__(self, path, key):
+    def __init__(self, path, key, target):
         self.path = path
+        self.target = target
         self.bearer = f'Bearer {key}'.encode()
         self.lock = Lock()
         self.live = {}
@@ -199,7 +200,9 @@ class _Server(ThreadingTCPServer):
 
 
 @contextmanager
-def bridge(sock: Path):
+def bridge(sock: Path, *, target='glimmer'):
+    if type(target) is not str or target not in ('glimmer', 'qwen4-iq4-xs'):
+        raise ValueError('unsupported local model alias')
     path = sock.absolute()
     parent, endpoint = path.parent.lstat(), path.lstat()
     if (path.suffix != '.sock' or not stat.S_ISSOCK(endpoint.st_mode)
@@ -207,7 +210,7 @@ def bridge(sock: Path):
             or parent.st_uid != os.geteuid() or endpoint.st_uid != os.geteuid()):
         raise ValueError('expected an owned Unix .sock in a private directory')
     key = secrets.token_urlsafe(32)
-    with _Server(path, key) as server:
+    with _Server(path, key, target) as server:
         thread = Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
         try:

@@ -1,9 +1,11 @@
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 import stat
 import tempfile
 import unittest
 
-from run_trial import GIB, Stop, _directory, _finish, _limits, _reason, _record, _resident
+from run_trial import GIB, Stop, _arguments, _directory, _finish, _limits, _reason, _record, _resident
 
 
 def sample(**changes):
@@ -20,6 +22,16 @@ def measured(resources):
 
 
 class Trial(unittest.TestCase):
+    def test_refuse_glimmer_only_arms_before_launch(self):
+        reference = ['--exe', 'server', '--weights', 'weights', '--run', 'arm',
+                     '--target', 'qwen4-iq4-xs']
+        for mode, probe in (('dflash', 'panel'), ('dflash', 'omp'), ('plain', 'context'),
+                            ('ngram', 'context')):
+            errors = StringIO()
+            with self.subTest(mode=mode, probe=probe), redirect_stderr(errors), self.assertRaises(SystemExit):
+                _arguments(reference + ['--mode', mode, '--probe', probe])
+            self.assertIn('require --target glimmer', errors.getvalue())
+
     def test_refuse_unbounded_or_swappable_cgroup(self):
         with tempfile.TemporaryDirectory() as directory:
             group = Path(directory)

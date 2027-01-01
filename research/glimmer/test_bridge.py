@@ -107,6 +107,22 @@ class Bridge(unittest.TestCase):
                     self.assertEqual(response.status, 400)
         self.assertTrue(self.server.requests.empty())
 
+    def test_only_selected_alias_reaches_upstream(self):
+        qwen = _BODY | {'model': 'qwen4-iq4-xs'}
+        for options, allowed, denied in (({}, _BODY, qwen), ({'target': qwen['model']}, qwen, _BODY)):
+            with bridge(self.path, **options) as (url, key):
+                with _post(url, key, denied) as response:
+                    self.assertEqual(response.status, 400)
+                with _post(url, key, allowed) as response:
+                    self.assertEqual(response.read(), b'{}')
+                self.assertEqual(self.server.requests.get(timeout=2)[2], allowed)
+                self.assertTrue(self.server.requests.empty())
+
+    def test_invalid_target_rejected_at_startup(self):
+        for target in (None, 1, ['glimmer'], b'glimmer', 'Glimmer', 'qwen4-iq4-xs ', 'other'):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                self.enterContext(bridge(self.path, target=target))
+
     def test_ambiguous_and_oversized_requests_never_reach_unix_socket(self):
         payload = json.dumps(_BODY).encode()
         size = str(len(payload))
