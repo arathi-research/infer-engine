@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
+import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -15,11 +17,10 @@ class AvxProbeTest(unittest.TestCase):
         directory = cls.enterClassContext(tempfile.TemporaryDirectory())
         cls.probe = Path(directory) / "probe"
         source = Path(__file__).with_name("avx_probe.cpp")
-        subprocess.run(
-            [compiler, "-std=c++17", "-O3", "-ffp-contract=off", source, "-o", cls.probe],
-            check=True,
-            timeout=30,
-        )
+        command = [compiler, "-std=c++17", "-O3", "-ffp-contract=off", source, "-o", cls.probe]
+        if sys.platform == "linux":
+            command.append("-ldl")
+        subprocess.run(command, check=True, timeout=30)
 
     def test_signed_extremes_and_scalar_parity_without_timing(self):
         data = json.loads(subprocess.check_output([self.probe, "--check"], timeout=5))
@@ -29,6 +30,25 @@ class AvxProbeTest(unittest.TestCase):
         self.assertNotIn("rotating", data)
         if data["baseline"] == "scalar":
             self.assertIsNone(data["candidate"])
+
+    @unittest.skipUnless(
+        sys.platform == "linux" and platform.machine() == "x86_64", "Linux x86-64 GGUF mapping"
+    )
+    def test_invalid_matrix_range_rejected_before_loading_stock(self):
+        path = self.probe.with_suffix(".gguf")
+        with path.open("wb") as stream:
+            stream.write(b"GGUF\x03\0\0\0")
+            stream.truncate(32 + 19968 * 26 * 144 - 1)
+        for offset in ("0", "33", "-32", "32junk", str(2**64), str(2**64 - 32), "32"):
+            with self.subTest(offset=offset):
+                result = subprocess.run(
+                    [self.probe, "--gguf", path, offset, "/missing.so"],
+                    capture_output=True,
+                    timeout=5,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, b"")
+                self.assertIn(b"invalid", result.stderr)
 
     def test_invalid_arguments_never_start_measurement(self):
         for args in (("--unknown",), ("--check", "extra")):

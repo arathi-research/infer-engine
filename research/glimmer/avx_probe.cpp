@@ -15,6 +15,16 @@
 #define X86_DOT 1
 #endif
 
+#if defined(X86_DOT) && defined(__linux__)
+#include <charconv>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define REAL_DOT 1
+#endif
+
 struct Q4 {
     uint16_t d, dmin;
     uint8_t scales[12], qs[128];
@@ -193,12 +203,98 @@ static bool measure(const char *name, int span, const Q4 *x, const Q8 *y, Dot ba
     return true;
 }
 
-int main(int argc, char **argv) {
-    bool only = argc == 2 && !std::strcmp(argv[1], "--check");
-    if (argc != 1 && !only) {
-        std::fprintf(stderr, "usage: avx_probe [--check]\n");
+#ifdef REAL_DOT
+// Linux: link with -ldl. --gguf FILE ABSOLUTE_BYTE_OFFSET /absolute/path/to/stock.so
+// The operator verifies the file digest, tensor name/type/shape and offset with
+// the pinned GGUF reader. Only the supplied slice is mapped; no model loading.
+using NativeDot = void (*)(int, float *, size_t, const void *, size_t, const void *, size_t, int);
+static NativeDot native_dot;
+
+static float stock(const Q4 *x, const Q8 *y, int n) {
+    float out;
+    native_dot(n * 256, &out, 0, x, 0, y, 0, 1);
+    return out;
+}
+
+constexpr size_t matrix_bytes = sizeof(Q4) * blocks * rows;
+
+static bool real_rows(const Q4 *x, size_t offset) {
+    Q8 y[blocks];
+    for (auto &v : y) fill(v);
+    for (int r = 0; r < rows; ++r) {
+        const auto *row = x + r*blocks;
+        float a = stock(row, y, blocks);
+        float b = dot_avx2(row, y, blocks);
+        float c = dot_vnni(row, y, blocks);
+        if (!std::isfinite(a) || std::memcmp(&a, &b, sizeof a) || std::memcmp(&a, &c, sizeof a)) {
+            std::fprintf(stderr, "nonfinite or unequal stock/AVX2/VNNI output at row %d\n", r);
+            return false;
+        }
+    }
+    std::printf("{\"scope\":\"gguf_ffn_q4_K_seeded_q8_K_single_row_dot\","
+                "\"baseline\":\"stock_ggml_vec_dot_q4_K_q8_K\",\"candidate\":\"avx_vnni_split\","
+                "\"seed\":173,\"offset\":%zu,\"matrix_bytes\":%zu,\"k\":%d,\"rows_per_arm\":%d,"
+                "\"finite_bitwise_stock_avx2_vnni_rows\":%d",
+                offset, matrix_bytes, blocks*256, rows, rows);
+    if (!measure("warm", warm, x, y, stock, dot_vnni) ||
+        !measure("rotating", rows, x, y, stock, dot_vnni)) {
+        std::fprintf(stderr, "checksum or clock failure\n");
+        return false;
+    }
+    std::puts("}");
+    return true;
+}
+
+static int real_probe(const char *file, const char *text, const char *library, bool compare) {
+    size_t offset;
+    const char *end = text + std::strlen(text);
+    auto parsed = std::from_chars(text, end, offset);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || offset < 32 || offset % 32) {
+        std::fprintf(stderr, "invalid aligned GGUF byte offset\n");
         return 2;
     }
+    int fd = open(file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) {
+        std::perror("open GGUF");
+        return 1;
+    }
+    struct stat st;
+    char header[8];
+    bool valid = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
+                 st.st_size >= off_t(matrix_bytes) && offset <= size_t(st.st_size) - matrix_bytes &&
+                 pread(fd, header, sizeof header, 0) == sizeof header &&
+                 !std::memcmp(header, "GGUF\3\0\0\0", sizeof header);
+    if (!valid || !compare || library[0] != '/') {
+        close(fd);
+        std::fprintf(stderr, "%s\n", !valid ? "invalid owned GGUF v3 or matrix range" :
+                     !compare ? "AVX-VNNI unavailable" : "absolute stock library path required");
+        return 1;
+    }
+    size_t delta = offset % getpagesize();
+    size_t length = matrix_bytes + delta;
+    void *mapping = mmap(nullptr, length, PROT_READ, MAP_PRIVATE, fd, offset - delta);
+    close(fd);
+    if (mapping == MAP_FAILED) {
+        std::fprintf(stderr, "cannot map GGUF matrix\n");
+        return 1;
+    }
+    void *handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
+    if (handle) native_dot = reinterpret_cast<NativeDot>(dlsym(handle, "ggml_vec_dot_q4_K_q8_K"));
+    bool success = false;
+    if (native_dot) {
+        auto *bytes = static_cast<const uint8_t *>(mapping);
+        success = real_rows(reinterpret_cast<const Q4 *>(bytes + delta), offset);
+    } else {
+        std::fprintf(stderr, "stock library or dot symbol unavailable: %s\n", dlerror());
+    }
+    if (handle) dlclose(handle);
+    munmap(mapping, length);
+    return success ? 0 : 1;
+}
+#endif
+
+int main(int argc, char **argv) {
+    bool only = argc == 2 && !std::strcmp(argv[1], "--check");
     Dot base = scalar, trial = scalar;
     bool compare = false;
 #ifdef X86_DOT
@@ -213,6 +309,18 @@ int main(int argc, char **argv) {
         }
     }
 #endif
+#ifdef REAL_DOT
+    if (argc == 5 && !std::strcmp(argv[1], "--gguf"))
+        return real_probe(argv[2], argv[3], argv[4], compare);
+#endif
+    if (argc != 1 && !only) {
+        std::fprintf(stderr, "usage: avx_probe [--check"
+#ifdef REAL_DOT
+                     " | --gguf FILE OFFSET STOCK_SO"
+#endif
+                     "]\n");
+        return 2;
+    }
     float edges[2];
     if (!check(base, trial, edges)) {
         std::fprintf(stderr, "scalar parity failure\n");
