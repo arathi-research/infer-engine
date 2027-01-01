@@ -1,0 +1,115 @@
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+
+from run_trial import GIB, Stop, _directory, _finish, _limits, _reason, _record, _resident
+
+
+def sample(**changes):
+    return dict(limit=23 * GIB, available=8 * GIB, free=16 * GIB,
+                current=18 * GIB, peak=19 * GIB, swap=0,
+                events={'oom_kill': 0, 'max': 0, 'pswpout': 0},
+                host={'pswpin': 100, 'pswpout': 20, 'oom_kill': 1}) | changes
+
+
+def measured(resources):
+    return dict(resources=resources, probe='context', window=4096, seed=173,
+                measurements=dict(window=4096, seed=173, solved=True,
+                                  retrieval={'wall_s': 2.5}, follow_up={'wall_s': 0.5}))
+
+
+class Trial(unittest.TestCase):
+    def test_refuse_unbounded_or_swappable_cgroup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            group = Path(directory)
+            for memory, swap in [('max', 0), (23 * GIB + 1, 0), (23 * GIB, 1), (23 * GIB, 'max')]:
+                (group / 'memory.max').write_text(str(memory))
+                (group / 'memory.swap.max').write_text(str(swap))
+                with self.subTest(memory=memory, swap=swap), self.assertRaises(Stop):
+                    _limits(group)
+
+    def test_keep_worst_samples_through_shutdown(self):
+        resources = {}
+        _record(resources, sample(available=11 * GIB, current=GIB))
+        _record(resources, sample(peak=22 * GIB))
+        _record(resources, sample(available=29 * GIB, current=2 * GIB, free=30 * GIB))
+        self.assertEqual(resources['max_cgroup_current_bytes'], 18 * GIB)
+        self.assertEqual(resources['max_cgroup_peak_bytes'], 22 * GIB)
+        self.assertEqual(resources['min_mem_available_bytes'], 8 * GIB)
+        self.assertEqual(resources['min_disk_free_bytes'], 16 * GIB)
+        receipt = measured(resources)
+        _finish(receipt)
+        self.assertTrue(receipt['timing_valid'])
+
+    def test_unsafe_even_at_admission(self):
+        for change in (dict(available=8 * GIB - 1), dict(free=16 * GIB - 1), dict(swap=4096),
+                       dict(current=23 * GIB), dict(events={'oom_kill': 1}),
+                       dict(events={'pswpin': 1}), dict(events={'swap_fail': 1})):
+            with self.subTest(change=change), self.assertRaises(Stop):
+                _record({}, sample(**change))
+
+    def test_late_host_read_invalidates_timing_without_losing_quality(self):
+        receipt = measured({})
+        _record(receipt['resources'], sample())
+        _record(receipt['resources'], sample(host=sample()['host'] | {'pswpin': 101}))
+        _finish(receipt)
+        self.assertFalse(receipt['timing_valid'])
+        self.assertEqual(receipt['resources']['host_delta']['pswpin'], 1)
+        self.assertTrue(receipt['measurements']['solved'])
+
+    def test_host_pressure_and_counter_reset_stop_immediately(self):
+        for change in ({'pswpout': 21}, {'oom_kill': 2}, {'pswpin': 99}):
+            resources = {}
+            _record(resources, sample())
+            with self.subTest(change=change), self.assertRaises(Stop):
+                _record(resources, sample(host=sample()['host'] | change))
+
+    def test_private_immutable_run_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            run = root / 'arm'
+            _directory(root, run)
+            self.assertEqual(stat.S_IMODE(run.stat().st_mode), 0o700)
+            with self.assertRaises(FileExistsError):
+                _directory(root, run)
+            link = root / 'redirect'
+            link.symlink_to(run)
+            with self.assertRaises(ValueError):
+                _directory(root, link / 'arm')
+            self.assertFalse((run / 'arm').exists())
+
+    def test_resident_peak_and_rss_are_distinct_and_in_bytes(self):
+        resources = {}
+        _resident(resources, ['Name: server', 'VmHWM: 99 kB', 'VmRSS: 88 kB'])
+        _resident(resources, ['VmRSS: 44 kB', 'VmHWM: 110 kB'])
+        self.assertEqual(resources['max_server_vmrss_bytes'], 88 * 1024)
+        self.assertEqual(resources['max_server_vmhwm_bytes'], 110 * 1024)
+        with self.assertRaises(Stop):
+            _resident(resources, ['State: Z (zombie)'])
+        self.assertEqual(resources['server_samples'], 2)
+
+    def test_missing_incomplete_and_nonfinite_results_fail_closed(self):
+        correct = measured({})['measurements']
+        for result in (None, {}, [correct], {'ok': True}, correct | {'follow_up': None},
+                       correct | {'retrieval': {'wall_s': True}}, correct | {'window': 32768},
+                       correct | {'retrieval': {'wall_s': float('nan')}}):
+            receipt = measured({}) | {'measurements': result}
+            with self.subTest(result=result):
+                _finish(receipt)
+                self.assertFalse(receipt['timing_valid'])
+                self.assertIsNone(receipt['measurements'])
+
+    def test_client_failure_does_not_disclose_key(self):
+        def client():
+            raise RuntimeError('Authorization: Bearer transient')
+
+        try:
+            client()
+        except RuntimeError as error:
+            reason = _reason(error)
+        self.assertRegex(reason, r'^RuntimeError at client:\d+$')
+        self.assertNotIn('transient', reason)
+        receipt = {'resources': {}, 'failure': reason}
+        _finish(receipt)
+        self.assertFalse(receipt['timing_valid'])
