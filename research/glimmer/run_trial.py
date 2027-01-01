@@ -247,7 +247,8 @@ def _trial(args, receipt, deadline):
         with server(args.exe, args.weights, work, slots=args.slots, window=args.window,
                     mode=args.mode, threads=args.threads, batch_threads=args.batch_threads,
                     draft_max=args.draft_max, kv=args.kv, target=args.target,
-                    loading=args.loading, cache_prompt=args.omp_cache, request_timeout=args.timeout) as post:
+                    loading=args.loading, cache_prompt=args.omp_cache, ubatch=args.ubatch,
+                    request_timeout=args.timeout) as post:
             if _group(post.pid) != group:
                 raise Stop('server outside trial cgroup')
             # Bracket even very short probes. Never race a status read against
@@ -352,6 +353,8 @@ def _arguments(argv=None):
     parser.add_argument('--slots', type=int, choices=(1, 2, 4), default=2)
     parser.add_argument('--threads', type=_positive, default=8)
     parser.add_argument('--batch-threads', type=_positive, default=16)
+    parser.add_argument('--ubatch', type=int, choices=(128, 512), default=512,
+                        help='physical batch limit for both the target and trained draft')
     parser.add_argument('--draft-max', type=_positive, default=16)
     parser.add_argument('--rounds', type=_positive, default=2)
     parser.add_argument('--seed', type=int, default=173)

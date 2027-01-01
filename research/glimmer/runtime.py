@@ -19,7 +19,7 @@ SOCKET = 'server.sock'
 
 def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
          batch_threads, draft_max, kv='q8_0', target='glimmer', loading='auto',
-         cache_prompt=False) -> list[str]:
+         cache_prompt=False, ubatch=512) -> list[str]:
     """Build the exact command without starting a process or requiring the weights."""
     sock = work.absolute() / SOCKET
     # --host is a CSV list; a second field could inadvertently bind TCP.
@@ -27,6 +27,8 @@ def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
         raise ValueError('expected one short Unix socket path')
     if any(type(n) is not int or n <= 0 for n in (slots, window, threads, batch_threads)):
         raise ValueError('slots, window and thread counts must be positive integers')
+    if type(ubatch) is not int or ubatch not in (128, 512):
+        raise ValueError('unsupported physical batch size')
     if mode not in ('plain', 'ngram', 'dflash'):
         raise ValueError('unknown speculation mode')
     if mode != 'plain' and (type(draft_max) is not int or not 1 <= draft_max <= 1024):
@@ -41,7 +43,7 @@ def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
         str(exe.absolute()), '--model', str(weights / model), '--alias', target,
         '--offline', '--host', str(sock), '--no-webui', '--no-mmproj',
         '--device', 'none', '-ngl', '0', '--no-kv-offload', '--no-op-offload', '--fit', 'off',
-        '-t', str(threads), '-tb', str(batch_threads), '--flash-attn', 'on',
+        '-t', str(threads), '-tb', str(batch_threads), '--ubatch-size', str(ubatch), '--flash-attn', 'on',
         '--cache-type-k', kv, '--cache-type-v', kv,
         '--slots', '-np', str(slots), '-c', str(slots * window), '--no-kv-unified',
         '--kv-unified-per-slot', str(window), '--cont-batching', '--no-context-shift',
@@ -69,7 +71,8 @@ def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
     elif mode == 'dflash':
         args += ['--spec-type', 'draft-dflash2', '--spec-draft-model', str(weights / DRAFT),
                  '--spec-draft-n-max', str(draft_max), '--spec-draft-device', 'none',
-                 '--spec-draft-ngl', '0', '--spec-draft-threads', str(threads),
+                 '--spec-draft-ngl', '0', '--spec-draft-n-ubatch', str(ubatch),
+                 '--spec-draft-threads', str(threads),
                  '--spec-draft-threads-batch', str(batch_threads)]
     else:
         args += ['--spec-type', 'none']
@@ -144,7 +147,7 @@ def _environment(exe, work):
 @contextmanager
 def server(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
            batch_threads, draft_max, kv='q8_0', target='glimmer', loading='auto',
-           cache_prompt=False, request_timeout=3600):
+           cache_prompt=False, ubatch=512, request_timeout=3600):
     """Yield a concurrent JSON POST client; retain only the private server log for review."""
     exe, work = exe.absolute(), work.absolute()
     info = work.lstat()
@@ -153,7 +156,7 @@ def server(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads
         raise ValueError('expected an empty, owned 0700 work directory')
     args = argv(exe, weights, work, slots=slots, window=window, mode=mode, threads=threads,
                 batch_threads=batch_threads, draft_max=draft_max, kv=kv, target=target,
-                loading=loading, cache_prompt=cache_prompt)
+                loading=loading, cache_prompt=cache_prompt, ubatch=ubatch)
     sock = work / SOCKET
     fd = os.open(work / 'server.log', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'wb') as log:

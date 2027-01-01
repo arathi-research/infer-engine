@@ -120,6 +120,15 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(Path(value(args, '--spec-draft-model')),
                          WEIGHTS / 'dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf')
 
+    def test_lean_batch_bounds_both_models_without_shortening_slots(self):
+        args = command('dflash', ubatch=128, window=32768)
+        self.assertEqual(value(args, '--ubatch-size'), '128')
+        self.assertEqual(value(args, '--spec-draft-n-ubatch'), '128')
+        self.assertEqual(value(args, '-c'), '65536')
+        self.assertEqual(value(args, '--kv-unified-per-slot'), '32768')
+        with self.assertRaises(ValueError):
+            command('plain', ubatch=0)
+
     def test_no_inherited_credentials_devices_or_server_overrides(self):
         env = runtime._environment(EXE, WORK)
         self.assertEqual(set(env), {'PATH', 'HOME', 'LD_LIBRARY_PATH', 'CUDA_VISIBLE_DEVICES'})

@@ -133,6 +133,9 @@ def score(before, candidate, after):
         loading = before['loading']
         _require(loading in ('auto', 'mmap', 'dio') and loading == candidate['loading'] == after['loading'],
                  'invalid or unmatched loading')
+        ubatch = before['ubatch']
+        _require(ubatch in (128, 512) and all(_int(r['ubatch']) == ubatch for r in receipts),
+                 'invalid or unmatched physical batch')
         arms = [_arm(r, i == 1) for i, r in enumerate(receipts)]
         errors = lost = 0
         for a, b, c in zip(*(r['measurements']['tasks'] for r in receipts), strict=True):
@@ -145,7 +148,7 @@ def score(before, candidate, after):
         gain = rate / fast - 1 if fast else None
         drift = fast / slow - 1 if slow else None
         passed = bool(slow and not lost and not errors and rate / fast > 1.05 and rate / fast > fast / slow)
-        result = dict(valid=True, screen_passed=passed, loading=loading, arms=arms, gain_vs_faster=gain,
+        result = dict(valid=True, screen_passed=passed, loading=loading, ubatch=ubatch, arms=arms, gain_vs_faster=gain,
                       control_drift=drift, lost_fixes=lost, new_errors=errors,
                       overlap_scope='client calls only; server occupancy not measured')
         json.dumps(result, allow_nan=False)

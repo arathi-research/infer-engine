@@ -42,7 +42,7 @@ def arm(mode, seconds, misses=None):
                      min_disk_free_bytes=32*GIB, host_start=host.copy(), host_delta=host.copy(),
                      worker_events=dict(host, max=0, oom=0, swap_max=0, swap_fail=0))
     return dict(target='glimmer', mode=mode, loading='auto', probe='panel', slots=2, threads=8, batch_threads=16,
-                kv='q8_0', window=32768, seed=173, rounds=2, draft_max=16, timeout=600,
+                kv='q8_0', window=32768, seed=173, rounds=2, draft_max=16, timeout=600, ubatch=512,
                 timing_valid=True, functional_only=False, elapsed_s=seconds+3, measurements=measurements, resources=resources)
 
 
@@ -97,6 +97,18 @@ class Bracket(unittest.TestCase):
         del self.c['loading']
         with self.assertRaises(ValueError):
             score(self.a, self.b, self.c)
+
+    def test_smaller_batch_needs_fresh_matched_controls(self):
+        smaller = self.b | {'mode': 'dflash', 'ubatch': 128}
+        with self.assertRaises(ValueError):
+            score(self.a, smaller, self.c)
+        matched = [r | {'ubatch': 128} for r in (self.a, smaller, self.c)]
+        self.assertTrue(score(*matched)['screen_passed'])
+        with self.assertRaises(ValueError):
+            score(*(r | {'ubatch': 0} for r in matched))
+        del matched[-1]['ubatch']
+        with self.assertRaises(ValueError):
+            score(*matched)
 
     def test_no_drafts_or_reused_controls(self):
         for b in (arm('plain', 80) | {'mode': 'ngram'}, self.b | {'failure': 'timeout'},
