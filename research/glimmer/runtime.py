@@ -54,9 +54,8 @@ def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
     if loading not in ('auto', 'mmap', 'dio'):
         raise ValueError('unknown loading profile')
     if loading == 'dio':
-        if target != 'glimmer':
-            raise ValueError('Qwen4 requires a lazy memory mapping for the PLE')
-        args += ['--load-mode', 'dio', '--lazy-mode', 'off']
+        # b13559 maps lazy tensors independently of how it reads the backbone.
+        args += ['--load-mode', 'dio', '--lazy-mode', 'on' if target == 'qwen4-iq4-xs' else 'off']
     elif loading == 'mmap' or target == 'qwen4-iq4-xs':
         args += ['--load-mode', 'mmap']
         if target == 'qwen4-iq4-xs':

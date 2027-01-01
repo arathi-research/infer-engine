@@ -95,9 +95,13 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(value(args, '--spec-type'), 'draft-dflash2')
         self.assertEqual(value(args, '--alias'), 'glimmer')
         with self.assertRaises(ValueError):
-            command('plain', target='qwen4-iq4-xs', loading='dio')
-        with self.assertRaises(ValueError):
             command('plain', loading='mlock')
+
+    def test_direct_reference_does_not_force_the_embedding_table_resident(self):
+        args = command('plain', target='qwen4-iq4-xs', loading='dio')
+        self.assertEqual(value(args, '--load-mode'), 'dio')
+        self.assertEqual(value(args, '--lazy-mode'), 'on')
+        self.assertNotIn('--spec-draft-model', args)
 
     def test_history_local_ngram_proposal(self):
         args = command('ngram')

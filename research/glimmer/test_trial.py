@@ -32,10 +32,6 @@ class Trial(unittest.TestCase):
             with self.subTest(mode=mode, probe=probe), redirect_stderr(errors), self.assertRaises(SystemExit):
                 _arguments(reference + ['--mode', mode, '--probe', probe])
             self.assertIn('require --target glimmer', errors.getvalue())
-        errors = StringIO()
-        with redirect_stderr(errors), self.assertRaises(SystemExit):
-            _arguments(reference + ['--mode', 'plain', '--loading', 'dio'])
-        self.assertIn('direct I/O', errors.getvalue())
 
     def test_refuse_omp_cache_on_cold_panels_and_explicit_retrieval(self):
         base = ['--exe', 'server', '--weights', 'weights', '--run', 'arm',

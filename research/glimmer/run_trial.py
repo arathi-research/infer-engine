@@ -365,8 +365,6 @@ def _arguments(argv=None):
         parser.error('--omp-cache requires --probe omp')
     if args.target == 'qwen4-iq4-xs' and (args.mode == 'dflash' or args.probe == 'context'):
         parser.error('DFlash and the context template require --target glimmer')
-    if args.target == 'qwen4-iq4-xs' and args.loading == 'dio':
-        parser.error('direct I/O requires --target glimmer')
     return args
 
 
