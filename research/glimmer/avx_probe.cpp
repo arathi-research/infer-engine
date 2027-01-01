@@ -227,7 +227,11 @@ static bool real_rows(const Q4 *x, size_t offset) {
         float b = dot_avx2(row, y, blocks);
         float c = dot_vnni(row, y, blocks);
         if (!std::isfinite(a) || std::memcmp(&a, &b, sizeof a) || std::memcmp(&a, &c, sizeof a)) {
-            std::fprintf(stderr, "nonfinite or unequal stock/AVX2/VNNI output at row %d\n", r);
+            std::fprintf(stderr, "row=%d", r);
+            if (std::isfinite(a)) std::fprintf(stderr, " stock=%a", a);
+            if (std::isfinite(b)) std::fprintf(stderr, " avx2=%a", b);
+            if (std::isfinite(c)) std::fprintf(stderr, " candidate=%a", c);
+            std::fputc('\n', stderr);
             return false;
         }
     }
@@ -279,13 +283,17 @@ static int real_probe(const char *file, const char *text, const char *library, b
         return 1;
     }
     void *handle = dlopen(library, RTLD_NOW | RTLD_LOCAL);
-    if (handle) native_dot = reinterpret_cast<NativeDot>(dlsym(handle, "ggml_vec_dot_q4_K_q8_K"));
+    auto init = handle ? reinterpret_cast<void (*)()>(dlsym(handle, "ggml_cpu_init")) : nullptr;
+    if (init) native_dot = reinterpret_cast<NativeDot>(dlsym(handle, "ggml_vec_dot_q4_K_q8_K"));
     bool success = false;
-    if (native_dot) {
+    if (init && native_dot) {
+        // b13559 simd-mappings.h selects the FP16 lookup table even with F16C.
+        // ggml_cpu_init populates it; dlopen alone leaves all block scales zero.
+        init();
         auto *bytes = static_cast<const uint8_t *>(mapping);
         success = real_rows(reinterpret_cast<const Q4 *>(bytes + delta), offset);
     } else {
-        std::fprintf(stderr, "stock library or dot symbol unavailable: %s\n", dlerror());
+        std::fprintf(stderr, "stock library, CPU init or dot symbol unavailable: %s\n", dlerror());
     }
     if (handle) dlclose(handle);
     munmap(mapping, length);
