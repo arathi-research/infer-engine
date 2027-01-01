@@ -247,7 +247,7 @@ def _trial(args, receipt, deadline):
         with server(args.exe, args.weights, work, slots=args.slots, window=args.window,
                     mode=args.mode, threads=args.threads, batch_threads=args.batch_threads,
                     draft_max=args.draft_max, kv=args.kv, target=args.target,
-                    loading=args.loading, request_timeout=args.timeout) as post:
+                    loading=args.loading, cache_prompt=args.omp_cache, request_timeout=args.timeout) as post:
             if _group(post.pid) != group:
                 raise Stop('server outside trial cgroup')
             # Bracket even very short probes. Never race a status read against
@@ -346,6 +346,8 @@ def _arguments(argv=None):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--mode', choices=('plain', 'ngram', 'dflash'), required=True)
     parser.add_argument('--probe', choices=('panel', 'context', 'omp'), default='panel')
+    parser.add_argument('--omp-cache', action='store_true',
+                        help='reuse matching slot prefixes inside this OMP wave only')
     parser.add_argument('--window', type=int, choices=(4096, 32768, 131072, 262144), default=32768)
     parser.add_argument('--slots', type=int, choices=(1, 2, 4), default=2)
     parser.add_argument('--threads', type=_positive, default=8)
@@ -356,6 +358,8 @@ def _arguments(argv=None):
     parser.add_argument('--kv', default='q8_0')
     parser.add_argument('--timeout', type=_positive, default=600, help='total arm seconds including startup')
     args = parser.parse_args(argv)
+    if args.omp_cache and args.probe != 'omp':
+        parser.error('--omp-cache requires --probe omp')
     if args.target == 'qwen4-iq4-xs' and (args.mode == 'dflash' or args.probe == 'context'):
         parser.error('DFlash and the context template require --target glimmer')
     if args.target == 'qwen4-iq4-xs' and args.loading == 'dio':

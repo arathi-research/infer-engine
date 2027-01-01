@@ -18,7 +18,8 @@ SOCKET = 'server.sock'
 
 
 def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
-         batch_threads, draft_max, kv='q8_0', target='glimmer', loading='auto') -> list[str]:
+         batch_threads, draft_max, kv='q8_0', target='glimmer', loading='auto',
+         cache_prompt=False) -> list[str]:
     """Build the exact command without starting a process or requiring the weights."""
     sock = work.absolute() / SOCKET
     # --host is a CSV list; a second field could inadvertently bind TCP.
@@ -44,7 +45,8 @@ def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
         '--cache-type-k', kv, '--cache-type-v', kv,
         '--slots', '-np', str(slots), '-c', str(slots * window), '--no-kv-unified',
         '--kv-unified-per-slot', str(window), '--cont-batching', '--no-context-shift',
-        '--cache-ram', '0', '--no-cache-idle-slots', '--no-cache-prompt',
+        '--cache-ram', '0', '--no-cache-idle-slots',
+        '--cache-prompt' if cache_prompt else '--no-cache-prompt',
         '--log-timestamps', '--log-colors', 'off', '--verbosity', '4',
     ]
     if loading not in ('auto', 'mmap', 'dio'):
@@ -141,7 +143,8 @@ def _environment(exe, work):
 
 @contextmanager
 def server(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
-           batch_threads, draft_max, kv='q8_0', target='glimmer', loading='auto', request_timeout=3600):
+           batch_threads, draft_max, kv='q8_0', target='glimmer', loading='auto',
+           cache_prompt=False, request_timeout=3600):
     """Yield a concurrent JSON POST client; retain only the private server log for review."""
     exe, work = exe.absolute(), work.absolute()
     info = work.lstat()
@@ -149,7 +152,8 @@ def server(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads
             or stat.S_IMODE(info.st_mode) != 0o700 or any(work.iterdir())):
         raise ValueError('expected an empty, owned 0700 work directory')
     args = argv(exe, weights, work, slots=slots, window=window, mode=mode, threads=threads,
-                batch_threads=batch_threads, draft_max=draft_max, kv=kv, target=target, loading=loading)
+                batch_threads=batch_threads, draft_max=draft_max, kv=kv, target=target,
+                loading=loading, cache_prompt=cache_prompt)
     sock = work / SOCKET
     fd = os.open(work / 'server.log', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'wb') as log:

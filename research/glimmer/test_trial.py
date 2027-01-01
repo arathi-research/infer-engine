@@ -37,6 +37,15 @@ class Trial(unittest.TestCase):
             _arguments(reference + ['--mode', 'plain', '--loading', 'dio'])
         self.assertIn('direct I/O', errors.getvalue())
 
+    def test_refuse_omp_cache_on_cold_panels_and_explicit_retrieval(self):
+        base = ['--exe', 'server', '--weights', 'weights', '--run', 'arm',
+                '--mode', 'ngram', '--omp-cache']
+        for probe in ('panel', 'context'):
+            errors = StringIO()
+            with self.subTest(probe=probe), redirect_stderr(errors), self.assertRaises(SystemExit):
+                _arguments(base + ['--probe', probe])
+            self.assertIn('--omp-cache requires --probe omp', errors.getvalue())
+
     def test_refuse_unbounded_or_swappable_cgroup(self):
         with tempfile.TemporaryDirectory() as directory:
             group = Path(directory)

@@ -44,6 +44,13 @@ class RuntimeTest(unittest.TestCase):
         self.assertEqual(value(command('plain', slots=1), '-c'), '8192')
         self.assertNotIn('--spec-draft-model', command('plain'))
 
+    def test_prompt_reuse_never_enables_a_separate_ram_cache(self):
+        args = command('ngram', cache_prompt=True)
+        self.assertIn('--cache-prompt', args)
+        self.assertNotIn('--no-cache-prompt', args)
+        self.assertIn('--no-cache-idle-slots', args)
+        self.assertEqual(value(args, '--cache-ram'), '0')
+
     def test_reference_uses_lazy_first_shard_only_for_qwen(self):
         for mode in ('plain', 'ngram'):
             with self.subTest(mode=mode):
