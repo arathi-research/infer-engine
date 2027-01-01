@@ -87,7 +87,7 @@ def _task(row, turn, lane):
 
 
 def _arm(receipt, candidate):
-    _expect(receipt, **FIXED, timing_valid=True)
+    _expect(receipt, **FIXED, timing_valid=True, functional_only=False)
     _require('failure' not in receipt, 'failed run')
     mode = receipt['mode']
     _require(mode in (('ngram', 'dflash') if candidate else ('plain',)), 'unexpected mode')

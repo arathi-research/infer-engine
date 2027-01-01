@@ -16,6 +16,7 @@ from runtime import server
 
 
 GIB = 1 << 30
+PAGE_BYTES = os.sysconf('SC_PAGE_SIZE')
 
 
 class Stop(RuntimeError):
@@ -70,7 +71,7 @@ def _snapshot(group, run):
                 host={k: vm[k] for k in host})
 
 
-def _record(r, row):
+def _record(r, row, *, functional_only=False, segment='before_ready'):
     r['samples'] = r.get('samples', 0) + 1
     r['memory_limit_bytes'] = row['limit']
     for key, field in (('available', 'min_mem_available_bytes'), ('mem_free', 'min_mem_free_bytes'),
@@ -83,6 +84,13 @@ def _record(r, row):
     host = row['host']
     base = r.setdefault('host_start', host)
     delta = {k: v - base[k] for k, v in host.items()}
+    if functional_only:
+        previous = r.get('host_delta', {})
+        totals = r.setdefault('host_segments', {}).setdefault(segment, {})
+        for key, value in delta.items():
+            totals[key] = totals.get(key, 0) + value - previous.get(key, 0)
+        r['page_size_bytes'] = PAGE_BYTES
+        r['host_paging_bytes'] = (delta['pswpin'] + delta['pswpout']) * PAGE_BYTES
     r['host_delta'] = delta
     if row['swap'] or any(row['events'].values()):
         raise Stop('worker swap or memory event')
@@ -90,7 +98,12 @@ def _record(r, row):
         raise Stop('cgroup memory exhausted')
     if row['available'] < 8 * GIB or row['free'] < 16 * GIB:
         raise Stop('host or disk headroom')
-    if delta['pswpout'] or delta['oom_kill'] or delta['pswpin'] < 0:
+    if functional_only:
+        if delta['oom_kill'] or any(host[k] < 0 or delta[k] < previous.get(k, 0) for k in host):
+            raise Stop('host OOM or counter reset')
+        if r['host_paging_bytes'] > 8 << 20:
+            raise Stop('functional host paging limit exceeded')
+    elif delta['pswpout'] or delta['oom_kill'] or delta['pswpin'] < 0:
         raise Stop('host swap-out, OOM or counter reset')
 
 
@@ -192,19 +205,21 @@ def _trial(args, receipt, deadline):
     work = args.run / 'server'
     work.mkdir(mode=0o700)
     done = threading.Event()
-    sampling = threading.Lock()
+    sampling = threading.RLock()
     server_pid = None
 
     resources = receipt['resources']
+    segment = 'before_ready'
 
     def sample():
-        row = _snapshot(group, args.run)
+        # Serialize the read as well as accounting at the two phase boundaries.
         with sampling:
+            row = _snapshot(group, args.run)
             phase = receipt['_phase']
             period = 'before_ready' if phase in ('admission', 'server_start') else 'after_ready'
             bucket = resources.setdefault(period, {})
             bucket['min_mem_free_bytes'] = min(bucket.get('min_mem_free_bytes', row['mem_free']), row['mem_free'])
-            _record(resources, row)
+            _record(resources, row, functional_only=args.functional_only, segment=segment)
             if resources['host_delta']['pswpin']:
                 resources.setdefault('swap_in_phase', phase)
             pid = _loading_child(args.exe) if phase == 'server_start' else server_pid
@@ -238,6 +253,9 @@ def _trial(args, receipt, deadline):
             # Bracket even very short probes. Never race a status read against
             # teardown, which reaps the child and permits PID reuse.
             with sampling:
+                if args.functional_only:
+                    sample()
+                    segment = 'request'
                 _server_memory(resources, post.pid, 'after_ready')
                 server_pid = post.pid
                 receipt['_phase'] = args.probe
@@ -247,6 +265,11 @@ def _trial(args, receipt, deadline):
             finally:
                 with sampling:
                     server_pid = None
+                    if args.functional_only:
+                        try:
+                            sample()
+                        finally:
+                            segment = 'shutdown'
                     if receipt['measurements'] is not None:
                         _server_memory(resources, post.pid, 'after_ready')
             receipt['_phase'] = 'server_shutdown'
@@ -288,13 +311,15 @@ def _measured(receipt):
 
 def _finish(receipt):
     # A host read need not interrupt the quality probe, but disqualifies its timing.
-    if receipt['resources'].get('host_delta', {}).get('pswpin'):
+    functional = receipt.get('functional_only', False)
+    if not functional and receipt['resources'].get('host_delta', {}).get('pswpin'):
         _fail(receipt, 'host swap-in', receipt['resources'].get('swap_in_phase'))
     if not _measured(receipt):
         _fail(receipt, 'missing or malformed measurements', 'measurement_validation')
         receipt['measurements'] = None
     receipt.pop('_phase', None)
-    receipt['timing_valid'] = 'failure' not in receipt
+    receipt['timing_valid'] = not functional and 'failure' not in receipt
+    return int('failure' in receipt)
 
 
 def _directory(root, run):
@@ -315,6 +340,8 @@ def _arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--target', choices=('glimmer', 'qwen4-iq4-xs'), default='glimmer')
     parser.add_argument('--loading', choices=('auto', 'mmap', 'dio'), default='auto')
+    parser.add_argument('--functional-only', action='store_true',
+                        help='quality only, never timing eligible; allow up to 8 MiB total host paging')
     for name in ('exe', 'weights', 'run'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--mode', choices=('plain', 'ngram', 'dflash'), required=True)
@@ -350,11 +377,11 @@ def main():
     except Exception as error:
         _fail(receipt, _reason(error))
     receipt['elapsed_s'] = monotonic() - start
-    _finish(receipt)
+    exit_code = _finish(receipt)
     with (args.run / 'receipt.json').open('x') as out:
         json.dump(receipt, out, allow_nan=False, indent=2)
         out.write('\n')
-    return int(not receipt['timing_valid'])
+    return exit_code
 
 
 if __name__ == '__main__':

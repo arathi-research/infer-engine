@@ -43,7 +43,7 @@ def arm(mode, seconds, misses=None):
                      worker_events=dict(host, max=0, oom=0, swap_max=0, swap_fail=0))
     return dict(target='glimmer', mode=mode, loading='auto', probe='panel', slots=2, threads=8, batch_threads=16,
                 kv='q8_0', window=32768, seed=173, rounds=2, draft_max=16, timeout=600,
-                timing_valid=True, elapsed_s=seconds+3, measurements=measurements, resources=resources)
+                timing_valid=True, functional_only=False, elapsed_s=seconds+3, measurements=measurements, resources=resources)
 
 
 class Bracket(unittest.TestCase):
@@ -74,6 +74,17 @@ class Bracket(unittest.TestCase):
         self.assertEqual(result['lost_fixes'], 1)
         self.assertEqual(result['new_errors'], 2)
         self.assertFalse(result['screen_passed'])
+
+    def test_diagnostics_cannot_be_relabelled_as_valid_timing(self):
+        for i in range(3):
+            receipts = [self.a.copy(), self.b.copy(), self.c.copy()]
+            for flag in (True, 0, None):
+                receipts[i]['functional_only'] = flag
+                with self.subTest(arm=i, flag=flag), self.assertRaises(ValueError):
+                    score(*receipts)
+            del receipts[i]['functional_only']
+            with self.subTest(arm=i, missing=True), self.assertRaises(ValueError):
+                score(*receipts)
 
     def test_loading_must_be_explicit_valid_and_matched(self):
         for loading in ('mmap', 'dio'):

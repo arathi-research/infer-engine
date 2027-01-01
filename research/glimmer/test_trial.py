@@ -1,5 +1,6 @@
 from contextlib import redirect_stderr
 from io import StringIO
+import os
 from pathlib import Path
 import stat
 import tempfile
@@ -81,6 +82,50 @@ class Trial(unittest.TestCase):
             _record(resources, sample())
             with self.subTest(change=change), self.assertRaises(Stop):
                 _record(resources, sample(host=sample()['host'] | change))
+
+    def test_functional_budget_combines_directions_and_segments(self):
+        pages = (8 << 20) // os.sysconf('SC_PAGE_SIZE')
+        resources = {}
+        host = sample()['host']
+        _record(resources, sample(), functional_only=True)
+        host['pswpout'] += pages - 1
+        _record(resources, sample(host=host.copy()), functional_only=True)
+        host['pswpin'] += 1
+        _record(resources, sample(host=host.copy()), functional_only=True, segment='request')
+        self.assertEqual(resources['host_paging_bytes'], 8 << 20)
+        self.assertEqual(resources['host_segments']['before_ready']['pswpout'], pages - 1)
+        self.assertEqual(resources['host_segments']['request'], dict(pswpin=1, pswpout=0, oom_kill=0))
+        receipt = measured(resources) | {'functional_only': True}
+        self.assertEqual(_finish(receipt), 0)
+        self.assertFalse(receipt['timing_valid'])
+        host['pswpout'] += 1
+        with self.assertRaisesRegex(Stop, 'paging limit'):
+            _record(resources, sample(host=host), functional_only=True, segment='shutdown')
+
+    def test_functional_never_qualifies_even_clean_and_requires_completed_probe(self):
+        receipt = measured({}) | {'functional_only': True}
+        self.assertEqual(_finish(receipt), 0)
+        self.assertFalse(receipt['timing_valid'])
+        for change in ({'measurements': None}, {'failure': 'timeout'}):
+            aborted = receipt | change
+            self.assertEqual(_finish(aborted), 1)
+            self.assertFalse(aborted['timing_valid'])
+
+    def test_functional_cannot_waive_rollbacks_or_worker_safety(self):
+        for key in ('pswpin', 'pswpout'):
+            resources = {}
+            host = sample()['host']
+            _record(resources, sample(), functional_only=True)
+            _record(resources, sample(host=host | {key: host[key] + 2}), functional_only=True)
+            with self.assertRaisesRegex(Stop, 'counter reset'):
+                _record(resources, sample(host=host | {key: host[key] + 1}),
+                        functional_only=True, segment='request')
+        for change in (dict(swap=1), dict(events={'oom_kill': 1}), dict(available=8 * GIB - 1),
+                       dict(free=16 * GIB - 1), dict(host=sample()['host'] | {'oom_kill': 2})):
+            resources = {}
+            _record(resources, sample(), functional_only=True)
+            with self.subTest(change=change), self.assertRaises(Stop):
+                _record(resources, sample(**change), functional_only=True)
 
     def test_private_immutable_run_path(self):
         with tempfile.TemporaryDirectory() as directory:
