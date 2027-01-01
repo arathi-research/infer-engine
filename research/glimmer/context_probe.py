@@ -41,14 +41,25 @@ def _tokens(post, text, *, special=False):
     return ids
 
 
-def _render(post, messages):
-    prompt = post('/apply-template', dict(messages=messages, chat_template_kwargs={
-        'reasoning_strength': 'low',
-    }))['prompt']
-    # The Glimmer template ends *before* recipient selection. Prefill the
-    # final-answer channel; /completion does not parse ATEM or separate thoughts.
-    if not prompt.endswith('<|start|>assistant'):
+def _render(post, text, *, previous=None):
+    messages = [dict(role='system', content='Answer from the supplied repository snapshot.'),
+                dict(role='user', content=text)]
+    prompt = post('/apply-template', dict(messages=messages, reasoning_effort='low'))['prompt']
+    user = prompt.find('<|start|>user<|message|>')
+    if user < 0 or prompt.find(text, user) < 0 or not prompt.endswith('<|start|>assistant'):
         raise ValueError('unexpected Glimmer generation prompt')
+    # Glimmer 1.5 defaults to xhigh (512) if the effort binding is lost.
+    system = prompt[:user]
+    if system.count('Reasoning strength:') != 1 or 'Reasoning strength: 8.' not in system:
+        raise ValueError('Glimmer low reasoning effort not rendered')
+    # Prefill the final-answer channel. The native /completion route does not
+    # parse ATEM. b13559 drops assistant end_turn on the Glimmer template path,
+    # so retain the exact previous transcript and explicitly end the user reply.
+    if previous is not None:
+        initial, answer = previous
+        if not initial.startswith(system):
+            raise ValueError('follow-up changed the system prompt')
+        return ''.join((initial, answer, '<|eot|>', prompt[user:], ' to=user<|message|>'))
     return prompt + ' to=user<|message|>'
 
 
@@ -66,15 +77,11 @@ def _fixture(post, window, seed, facts):
         for depth, fact in reversed(list(zip(_DEPTHS, facts, strict=True))):
             rows.insert(count * depth // 100, f'config/releases.toml:{fact}\n')
         text = 'Repository snapshot:\n' + ''.join(rows) + _question(_FIRST)
-        messages = [dict(role='system', content='Answer from the supplied repository snapshot.'),
-                    dict(role='user', content=text)]
-        prompt = _render(post, messages)
-        if text not in prompt:
-            raise ValueError('repository lost during rendering')
+        prompt = _render(post, text)
         ids = _tokens(post, prompt, special=True)
         error = target - len(ids)
         if abs(error) <= window // 125:
-            return messages, prompt, ids, count
+            return prompt, ids, count
         count += round(error * 64 / sample_n)
     raise ValueError('could not calibrate repository to requested window')
 
@@ -155,15 +162,10 @@ def run_context(post, *, window, seed=173) -> dict:
     rng = Random((seed << 32) | window)
     values = [str(n) for n in rng.sample(range(10000000, 100000000), len(_NAMES))]
     facts = [f' {key} = {value}' for key, value in zip(_NAMES, values, strict=True)]
-    messages, prompt, ids, count = _fixture(post, window, seed, facts)
+    prompt, ids, count = _fixture(post, window, seed, facts)
     offsets = [_position(post, ids, fact, d) for fact, d in zip(facts, _DEPTHS, strict=True)]
     answer, first = _turn(post, window, seed, prompt, ids, [values[i] for i in _FIRST])
-    follow_question = _question(_FOLLOW)
-    history = messages + [dict(role='assistant', content=answer), dict(role='user', content=follow_question)]
-    next_prompt = _render(post, history)
-    if (not next_prompt.startswith(prompt) or not next_prompt.startswith(answer + '<|eot|>', len(prompt))
-            or next_prompt.find(follow_question, len(prompt) + len(answer)) < 0):
-        raise ValueError('follow-up did not preserve original transcript')
+    next_prompt = _render(post, _question(_FOLLOW), previous=(prompt, answer))
     next_ids = _tokens(post, next_prompt, special=True)
     if len(next_ids) <= len(ids) or any(a != b for a, b in zip(ids, next_ids)):
         raise ValueError('follow-up lost original token prefix')

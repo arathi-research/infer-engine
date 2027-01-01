@@ -16,6 +16,7 @@ class Server:
         self.answers = []
         self.edits = [{}, {}]
         self.extra = ''
+        self.ignore_effort = None
 
     def tokenize(self, text):
         for piece in re.findall(r'<\|\w+\|>|[A-Za-z]+|[0-9]{1,3}|.', text, re.S):
@@ -29,12 +30,20 @@ class Server:
             bos = [0] if body['add_special'] else []
             return dict(tokens=bos + list(self.tokenize(body['content'])))
         if path == '/apply-template':
+            effort = body.get('reasoning_effort', 'xhigh')
+            if self.ignore_effort == len(self.turns):
+                effort = 'xhigh'
+            strength = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512}[effort]
             turns = []
             for msg in body['messages']:
-                role = msg['role']
+                role, text = msg['role'], msg['content']
+                if role == 'system':
+                    text += f'\n\nReasoning strength: {strength}.'
                 if role == 'assistant':
                     role += ' to=user'
-                turns.append(f"<|start|>{role}<|message|>{msg['content']}<|eot|>")
+                    turns.append(f'<|start|>{role}<|message|>{text}<|eom|>')
+                else:
+                    turns.append(f'<|start|>{role}<|message|>{text}<|eot|>')
             if self.turns:
                 turns.append(self.extra)
             return dict(prompt=''.join(turns) + '<|start|>assistant')
@@ -54,7 +63,7 @@ class Server:
         reply.update(self.edits[len(self.turns)])
         self.turns.append(dict(text=text, ids=ids, keys=keys, facts=facts, cap=body['n_predict']))
         self.answers.append(reply['content'])
-        return reply
+        return {key: reply[key] for key in body['response_fields']}
 
 
 class ContextProbeTest(unittest.TestCase):
@@ -66,7 +75,9 @@ class ContextProbeTest(unittest.TestCase):
                 self.assertTrue(result['solved'])
                 a, b = server.turns
                 self.assertTrue(set(a['keys']).isdisjoint(b['keys']))
-                self.assertTrue(b['text'].startswith(a['text'] + server.answers[0] + '<|eot|>'))
+                self.assertTrue(b['text'].startswith(a['text'] + server.answers[0] +
+                                                     '<|eot|><|start|>user<|message|>'))
+                self.assertEqual(b['text'].count('Reasoning strength: 8.'), 1)
                 self.assertLessEqual(abs(len(a['ids']) / window - .95), .01)
                 self.assertEqual(result['retrieval']['reused_tokens'], 0)
                 self.assertEqual(result['follow_up']['reused_tokens'], len(a['ids']))
@@ -81,6 +92,14 @@ class ContextProbeTest(unittest.TestCase):
                     for pos, key in zip(row['fact_start_tokens'], turn['keys'], strict=True):
                         marker = list(server.tokenize(f" {key} = {turn['facts'][key]}"))
                         self.assertEqual(turn['ids'][pos:pos + len(marker)], marker)
+
+    def test_rejects_silent_xhigh_default_before_either_completion(self):
+        for turn in (0, 1):
+            server = Server()
+            server.ignore_effort = turn
+            with self.assertRaisesRegex(ValueError, 'low reasoning effort'):
+                run_context(server, window=4096)
+            self.assertEqual(len(server.turns), turn)
 
     def test_missing_budget_never_sends_second_completion(self):
         server = Server()
