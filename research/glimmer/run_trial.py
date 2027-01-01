@@ -46,7 +46,13 @@ def _snapshot(group, run):
     if _group() != group:
         raise Stop('cgroup changed')
     with Path('/proc/meminfo').open() as stream:
-        available = next(int(line.split()[1]) * 1024 for line in stream if line.startswith('MemAvailable:'))
+        memory = {}
+        for line in stream:
+            if line.startswith(('MemFree:', 'MemAvailable:')):
+                key, value, _ = line.split()
+                memory[key] = int(value) * 1024
+                if len(memory) == 2:
+                    break
     host = ('pswpin', 'pswpout', 'oom_kill')
     vm = _fields(Path('/proc/vmstat'), host)
     stats = _fields(group / 'memory.stat', ('pswpin', 'pswpout'))
@@ -54,7 +60,8 @@ def _snapshot(group, run):
     swap = _fields(group / 'memory.swap.events')
     if not {'max', 'oom', 'oom_kill'} <= events.keys() or not {'max', 'fail'} <= swap.keys():
         raise Stop('incomplete cgroup events')
-    return dict(available=available, free=shutil.disk_usage(run).free, limit=_limits(group),
+    return dict(available=memory['MemAvailable:'], mem_free=memory['MemFree:'],
+                free=shutil.disk_usage(run).free, limit=_limits(group),
                 current=int((group / 'memory.current').read_text()),
                 peak=int((group / 'memory.peak').read_text()),
                 swap=int((group / 'memory.swap.current').read_text()),
@@ -66,7 +73,8 @@ def _snapshot(group, run):
 def _record(r, row):
     r['samples'] = r.get('samples', 0) + 1
     r['memory_limit_bytes'] = row['limit']
-    for key, field in (('available', 'min_mem_available_bytes'), ('free', 'min_disk_free_bytes')):
+    for key, field in (('available', 'min_mem_available_bytes'), ('mem_free', 'min_mem_free_bytes'),
+                       ('free', 'min_disk_free_bytes')):
         r[field] = min(r.get(field, row[key]), row[key])
     for key in ('current', 'peak', 'swap'):
         field = 'max_cgroup_' + key + '_bytes'
@@ -86,7 +94,7 @@ def _record(r, row):
         raise Stop('host swap-out, OOM or counter reset')
 
 
-def _resident(resources, status):
+def _resident(resources, status, period):
     # File-backed pages may still be charged to another cgroup.
     values = {}
     for line in status:
@@ -97,29 +105,44 @@ def _resident(resources, status):
             values[name] = int(count) * 1024
     if len(values) != 2:  # /proc still exists for an unreaped zombie.
         raise Stop('missing server resident memory')
-    for key, value in values.items():
-        field = 'max_server_' + key[:-1].lower() + '_bytes'
-        resources[field] = max(resources.get(field, 0), value)
-    resources['server_samples'] = resources.get('server_samples', 0) + 1
+    # VmHWM is cumulative since exec; VmRSS peaks distinguish the two periods.
+    for bucket in (resources, resources.setdefault(period, {})):
+        for key, value in values.items():
+            field = 'max_server_' + key[:-1].lower() + '_bytes'
+            bucket[field] = max(bucket.get(field, 0), value)
+        bucket['server_samples'] = bucket.get('server_samples', 0) + 1
 
 
-def _server_memory(resources, pid):
+def _server_memory(resources, pid, period):
     try:
         with Path(f'/proc/{pid}/status').open() as status:
-            _resident(resources, status)
+            _resident(resources, status, period)
     except (FileNotFoundError, ProcessLookupError):
-        raise Stop('server exited during probe') from None
+        raise Stop('server exited') from None
+
+
+def _children():
+    return Path(f'/proc/self/task/{os.getpid()}/children').read_text().split()
+
+
+def _loading_child(exe):
+    for pid in _children():
+        try:
+            if Path(f'/proc/{pid}/exe').samefile(exe):
+                return int(pid)
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return None
 
 
 def _interrupt(exe, server_pid):
     # Startup is blocking and post.pid is not yet available. Pin the direct
     # child before checking ownership and executable again to avoid PID reuse.
-    children = Path(f'/proc/self/task/{os.getpid()}/children')
-    for pid in children.read_text().split():
+    for pid in _children():
         try:
             fd = os.pidfd_open(int(pid))
             try:
-                if pid not in children.read_text().split():
+                if pid not in _children():
                     continue
                 if int(pid) == server_pid or (server_pid is None and Path(f'/proc/{pid}/exe').samefile(exe)):
                     signal.pidfd_send_signal(fd, signal.SIGKILL)
@@ -130,17 +153,20 @@ def _interrupt(exe, server_pid):
             pass  # Reaped concurrently by the owning context manager.
 
 
-def _probe(args, post, deadline):
+def _probe(args, post, deadline, receipt):
     if args.probe == 'panel':
         return run_panel(post, clients=args.slots, rounds=args.rounds, seed=args.seed)
     if args.probe == 'context':
         return run_context(post, window=args.window, seed=args.seed)
+    receipt['_phase'] = 'omp_bridge'
     work = args.run / 'omp'
     work.mkdir(mode=0o700)
     with bridge(post.sock, target=args.target) as (url, key):
+        receipt['_phase'] = 'omp_wave'
         result = run_wave(url, args.target, key, work, clients=args.slots, timeout=deadline - monotonic())
         if key in json.dumps(result, allow_nan=False):
             raise Stop('credential in wave output')
+        receipt['_phase'] = 'omp_shutdown'
         return result
 
 
@@ -156,6 +182,11 @@ def _reason(error):
     return f'{name} at {frame.tb_frame.f_code.co_name}:{frame.tb_lineno}'
 
 
+def _fail(receipt, reason, phase=None):
+    if 'failure' not in receipt:
+        receipt.update(failure=reason, failure_phase=phase or receipt.get('_phase', 'admission'))
+
+
 def _trial(args, receipt, deadline):
     group = _group()
     work = args.run / 'server'
@@ -164,11 +195,21 @@ def _trial(args, receipt, deadline):
     sampling = threading.Lock()
     server_pid = None
 
+    resources = receipt['resources']
+
     def sample():
-        _record(receipt['resources'], _snapshot(group, args.run))
+        row = _snapshot(group, args.run)
         with sampling:
-            if server_pid is not None:
-                _server_memory(receipt['resources'], server_pid)
+            phase = receipt['_phase']
+            period = 'before_ready' if phase in ('admission', 'server_start') else 'after_ready'
+            bucket = resources.setdefault(period, {})
+            bucket['min_mem_free_bytes'] = min(bucket.get('min_mem_free_bytes', row['mem_free']), row['mem_free'])
+            _record(resources, row)
+            if resources['host_delta']['pswpin']:
+                resources.setdefault('swap_in_phase', phase)
+            pid = _loading_child(args.exe) if phase == 'server_start' else server_pid
+            if pid is not None:
+                _server_memory(resources, pid, period)
         if monotonic() >= deadline:
             raise Stop('timeout')
 
@@ -177,38 +218,41 @@ def _trial(args, receipt, deadline):
             try:
                 sample()
             except Exception as error:
-                receipt.setdefault('failure', _reason(error))
+                _fail(receipt, _reason(error))
             if 'failure' in receipt:
                 _interrupt(args.exe, server_pid)
 
     sample()  # Admission and host paging baseline before even launching the server.
     if 'failure' in receipt:
         return
+    receipt['_phase'] = 'server_start'
     watcher = threading.Thread(target=watch)
     watcher.start()
     try:
         with server(args.exe, args.weights, work, slots=args.slots, window=args.window,
                     mode=args.mode, threads=args.threads, batch_threads=args.batch_threads,
                     draft_max=args.draft_max, kv=args.kv, target=args.target,
-                    request_timeout=args.timeout) as post:
+                    loading=args.loading, request_timeout=args.timeout) as post:
             if _group(post.pid) != group:
                 raise Stop('server outside trial cgroup')
             # Bracket even very short probes. Never race a status read against
             # teardown, which reaps the child and permits PID reuse.
             with sampling:
-                _server_memory(receipt['resources'], post.pid)
+                _server_memory(resources, post.pid, 'after_ready')
                 server_pid = post.pid
+                receipt['_phase'] = args.probe
             try:
                 if 'failure' not in receipt:
-                    receipt['measurements'] = _probe(args, post, deadline)
+                    receipt['measurements'] = _probe(args, post, deadline, receipt)
             finally:
                 with sampling:
                     server_pid = None
                     if receipt['measurements'] is not None:
-                        _server_memory(receipt['resources'], post.pid)
+                        _server_memory(resources, post.pid, 'after_ready')
+            receipt['_phase'] = 'server_shutdown'
     finally:
         if not watcher.is_alive():
-            receipt.setdefault('failure', 'monitor exited')
+            _fail(receipt, 'monitor exited')
         done.set()
         watcher.join()
         sample()  # Includes teardown and sub-interval trials.
@@ -245,10 +289,11 @@ def _measured(receipt):
 def _finish(receipt):
     # A host read need not interrupt the quality probe, but disqualifies its timing.
     if receipt['resources'].get('host_delta', {}).get('pswpin'):
-        receipt.setdefault('failure', 'host swap-in')
+        _fail(receipt, 'host swap-in', receipt['resources'].get('swap_in_phase'))
     if not _measured(receipt):
-        receipt.setdefault('failure', 'missing or malformed measurements')
+        _fail(receipt, 'missing or malformed measurements', 'measurement_validation')
         receipt['measurements'] = None
+    receipt.pop('_phase', None)
     receipt['timing_valid'] = 'failure' not in receipt
 
 
@@ -269,6 +314,7 @@ def _positive(text):
 def _arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--target', choices=('glimmer', 'qwen4-iq4-xs'), default='glimmer')
+    parser.add_argument('--loading', choices=('auto', 'mmap', 'dio'), default='auto')
     for name in ('exe', 'weights', 'run'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--mode', choices=('plain', 'ngram', 'dflash'), required=True)
@@ -285,6 +331,8 @@ def _arguments(argv=None):
     args = parser.parse_args(argv)
     if args.target == 'qwen4-iq4-xs' and (args.mode == 'dflash' or args.probe == 'context'):
         parser.error('DFlash and the context template require --target glimmer')
+    if args.target == 'qwen4-iq4-xs' and args.loading == 'dio':
+        parser.error('direct I/O requires --target glimmer')
     return args
 
 
@@ -293,14 +341,14 @@ def main():
     os.umask(0o077)
     _directory(Path(os.environ['INFER_DATA_DIR']), args.run)
     receipt = {k: v for k, v in vars(args).items() if not isinstance(v, Path)}
-    receipt.update(resources={}, measurements=None)
+    receipt.update(resources={}, measurements=None, _phase='admission')
     for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: receipt.setdefault('failure', 'interrupted'))
+        signal.signal(sig, lambda *_: _fail(receipt, 'interrupted'))
     start = monotonic()
     try:
         _trial(args, receipt, start + args.timeout)
     except Exception as error:
-        receipt.setdefault('failure', _reason(error))
+        _fail(receipt, _reason(error))
     receipt['elapsed_s'] = monotonic() - start
     _finish(receipt)
     with (args.run / 'receipt.json').open('x') as out:

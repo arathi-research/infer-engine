@@ -68,6 +68,30 @@ class RuntimeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             command('dflash', target='qwen4-iq4-xs')
 
+    def test_mmap_avoids_repack_without_losing_lazy_ple(self):
+        for target in ('glimmer', 'qwen4-iq4-xs'):
+            with self.subTest(target=target):
+                args = command('ngram', loading='mmap', target=target)
+                self.assertEqual(value(args, '--alias'), target)
+                self.assertEqual(args.count('--load-mode'), 1)
+                self.assertEqual(value(args, '--load-mode'), 'mmap')
+                self.assertIn('--no-repack', args)
+                self.assertNotIn('--no-repack', command('ngram', target=target))
+                if target == 'qwen4-iq4-xs':
+                    self.assertEqual(value(args, '--lazy-mode'), 'on')
+
+    def test_direct_load_preserves_repack_and_draft(self):
+        args = command('dflash', loading='dio')
+        self.assertEqual(value(args, '--load-mode'), 'dio')
+        self.assertEqual(value(args, '--lazy-mode'), 'off')
+        self.assertNotIn('--no-repack', args)
+        self.assertEqual(value(args, '--spec-type'), 'draft-dflash2')
+        self.assertEqual(value(args, '--alias'), 'glimmer')
+        with self.assertRaises(ValueError):
+            command('plain', target='qwen4-iq4-xs', loading='dio')
+        with self.assertRaises(ValueError):
+            command('plain', loading='mlock')
+
     def test_history_local_ngram_proposal(self):
         args = command('ngram')
         self.assertEqual(value(args, '--spec-type'), 'ngram-simple')

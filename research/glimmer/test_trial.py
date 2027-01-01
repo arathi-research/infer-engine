@@ -5,11 +5,11 @@ import stat
 import tempfile
 import unittest
 
-from run_trial import GIB, Stop, _arguments, _directory, _finish, _limits, _reason, _record, _resident
+from run_trial import GIB, Stop, _arguments, _directory, _fail, _finish, _limits, _reason, _record, _resident
 
 
 def sample(**changes):
-    return dict(limit=23 * GIB, available=8 * GIB, free=16 * GIB,
+    return dict(limit=23 * GIB, available=8 * GIB, mem_free=GIB, free=16 * GIB,
                 current=18 * GIB, peak=19 * GIB, swap=0,
                 events={'oom_kill': 0, 'max': 0, 'pswpout': 0},
                 host={'pswpin': 100, 'pswpout': 20, 'oom_kill': 1}) | changes
@@ -31,6 +31,10 @@ class Trial(unittest.TestCase):
             with self.subTest(mode=mode, probe=probe), redirect_stderr(errors), self.assertRaises(SystemExit):
                 _arguments(reference + ['--mode', mode, '--probe', probe])
             self.assertIn('require --target glimmer', errors.getvalue())
+        errors = StringIO()
+        with redirect_stderr(errors), self.assertRaises(SystemExit):
+            _arguments(reference + ['--mode', 'plain', '--loading', 'dio'])
+        self.assertIn('direct I/O', errors.getvalue())
 
     def test_refuse_unbounded_or_swappable_cgroup(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -44,11 +48,12 @@ class Trial(unittest.TestCase):
     def test_keep_worst_samples_through_shutdown(self):
         resources = {}
         _record(resources, sample(available=11 * GIB, current=GIB))
-        _record(resources, sample(peak=22 * GIB))
+        _record(resources, sample(peak=22 * GIB, mem_free=GIB // 2))
         _record(resources, sample(available=29 * GIB, current=2 * GIB, free=30 * GIB))
         self.assertEqual(resources['max_cgroup_current_bytes'], 18 * GIB)
         self.assertEqual(resources['max_cgroup_peak_bytes'], 22 * GIB)
         self.assertEqual(resources['min_mem_available_bytes'], 8 * GIB)
+        self.assertEqual(resources['min_mem_free_bytes'], GIB // 2)
         self.assertEqual(resources['min_disk_free_bytes'], 16 * GIB)
         receipt = measured(resources)
         _finish(receipt)
@@ -93,12 +98,15 @@ class Trial(unittest.TestCase):
 
     def test_resident_peak_and_rss_are_distinct_and_in_bytes(self):
         resources = {}
-        _resident(resources, ['Name: server', 'VmHWM: 99 kB', 'VmRSS: 88 kB'])
-        _resident(resources, ['VmRSS: 44 kB', 'VmHWM: 110 kB'])
+        _resident(resources, ['Name: server', 'VmHWM: 99 kB', 'VmRSS: 88 kB'], 'before_ready')
+        _resident(resources, ['VmRSS: 44 kB', 'VmHWM: 110 kB'], 'after_ready')
+        self.assertEqual(resources['before_ready']['max_server_vmrss_bytes'], 88 * 1024)
+        self.assertEqual(resources['before_ready']['max_server_vmhwm_bytes'], 99 * 1024)
+        self.assertEqual(resources['after_ready']['max_server_vmrss_bytes'], 44 * 1024)
         self.assertEqual(resources['max_server_vmrss_bytes'], 88 * 1024)
         self.assertEqual(resources['max_server_vmhwm_bytes'], 110 * 1024)
         with self.assertRaises(Stop):
-            _resident(resources, ['State: Z (zombie)'])
+            _resident(resources, ['State: Z (zombie)'], 'after_ready')
         self.assertEqual(resources['server_samples'], 2)
 
     def test_missing_incomplete_and_nonfinite_results_fail_closed(self):
@@ -111,6 +119,17 @@ class Trial(unittest.TestCase):
                 _finish(receipt)
                 self.assertFalse(receipt['timing_valid'])
                 self.assertIsNone(receipt['measurements'])
+
+    def test_original_failure_phase_survives_teardown(self):
+        for phase in ('server_start', 'panel', 'omp_wave'):
+            receipt = {'resources': {}, '_phase': phase}
+            _fail(receipt, 'timeout')
+            receipt['_phase'] = 'server_shutdown'
+            _fail(receipt, 'server exited')
+            _finish(receipt)
+            self.assertEqual(receipt['failure'], 'timeout')
+            self.assertEqual(receipt['failure_phase'], phase)
+            self.assertFalse(receipt['timing_valid'])
 
     def test_client_failure_does_not_disclose_key(self):
         def client():

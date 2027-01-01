@@ -18,7 +18,7 @@ SOCKET = 'server.sock'
 
 
 def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
-         batch_threads, draft_max, kv='q8_0', target='glimmer') -> list[str]:
+         batch_threads, draft_max, kv='q8_0', target='glimmer', loading='auto') -> list[str]:
     """Build the exact command without starting a process or requiring the weights."""
     sock = work.absolute() / SOCKET
     # --host is a CSV list; a second field could inadvertently bind TCP.
@@ -47,9 +47,18 @@ def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
         '--cache-ram', '0', '--no-cache-idle-slots', '--no-cache-prompt',
         '--log-timestamps', '--log-colors', 'off', '--verbosity', '4',
     ]
-    if target == 'qwen4-iq4-xs':
-        # The PLE uses a lazy CPU mapping, independent of matmul repacking.
-        args += ['--load-mode', 'mmap', '--lazy-mode', 'on']
+    if loading not in ('auto', 'mmap', 'dio'):
+        raise ValueError('unknown loading profile')
+    if loading == 'dio':
+        if target != 'glimmer':
+            raise ValueError('Qwen4 requires a lazy memory mapping for the PLE')
+        args += ['--load-mode', 'dio', '--lazy-mode', 'off']
+    elif loading == 'mmap' or target == 'qwen4-iq4-xs':
+        args += ['--load-mode', 'mmap']
+        if target == 'qwen4-iq4-xs':
+            args += ['--lazy-mode', 'on']
+        if loading == 'mmap':
+            args += ['--no-repack']
     if mode == 'ngram':
         # ngram-simple searches just this sequence's history. A match must yield
         # at least N following tokens, so N > M would silently disable drafting.
@@ -132,7 +141,7 @@ def _environment(exe, work):
 
 @contextmanager
 def server(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
-           batch_threads, draft_max, kv='q8_0', target='glimmer', request_timeout=3600):
+           batch_threads, draft_max, kv='q8_0', target='glimmer', loading='auto', request_timeout=3600):
     """Yield a concurrent JSON POST client; retain only the private server log for review."""
     exe, work = exe.absolute(), work.absolute()
     info = work.lstat()
@@ -140,7 +149,7 @@ def server(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads
             or stat.S_IMODE(info.st_mode) != 0o700 or any(work.iterdir())):
         raise ValueError('expected an empty, owned 0700 work directory')
     args = argv(exe, weights, work, slots=slots, window=window, mode=mode, threads=threads,
-                batch_threads=batch_threads, draft_max=draft_max, kv=kv, target=target)
+                batch_threads=batch_threads, draft_max=draft_max, kv=kv, target=target, loading=loading)
     sock = work / SOCKET
     fd = os.open(work / 'server.log', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'wb') as log:

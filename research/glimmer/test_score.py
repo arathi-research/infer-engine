@@ -41,7 +41,7 @@ def arm(mode, seconds, misses=None):
                      max_server_vmrss_bytes=16*GIB, min_mem_available_bytes=9*GIB,
                      min_disk_free_bytes=32*GIB, host_start=host.copy(), host_delta=host.copy(),
                      worker_events=dict(host, max=0, oom=0, swap_max=0, swap_fail=0))
-    return dict(target='glimmer', mode=mode, probe='panel', slots=2, threads=8, batch_threads=16,
+    return dict(target='glimmer', mode=mode, loading='auto', probe='panel', slots=2, threads=8, batch_threads=16,
                 kv='q8_0', window=32768, seed=173, rounds=2, draft_max=16, timeout=600,
                 timing_valid=True, elapsed_s=seconds+3, measurements=measurements, resources=resources)
 
@@ -74,6 +74,18 @@ class Bracket(unittest.TestCase):
         self.assertEqual(result['lost_fixes'], 1)
         self.assertEqual(result['new_errors'], 2)
         self.assertFalse(result['screen_passed'])
+
+    def test_loading_must_be_explicit_valid_and_matched(self):
+        for loading in ('mmap', 'dio'):
+            with self.assertRaises(ValueError):
+                score(self.a, self.b | {'loading': loading}, self.c)
+            matched = [r | {'loading': loading} for r in (self.a, self.b, self.c)]
+            self.assertEqual(score(*matched)['loading'], loading)
+        with self.assertRaises(ValueError):
+            score(*(r | {'loading': 'unknown'} for r in (self.a, self.b, self.c)))
+        del self.c['loading']
+        with self.assertRaises(ValueError):
+            score(self.a, self.b, self.c)
 
     def test_no_drafts_or_reused_controls(self):
         for b in (arm('plain', 80) | {'mode': 'ngram'}, self.b | {'failure': 'timeout'},
