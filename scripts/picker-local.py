@@ -15,7 +15,8 @@ import subprocess
 import sys
 import time
 
-from picker_library import (LLAMACPP_MODELS, LOCAL_MODELS, QWEN4_MODELS,
+from picker_library import (GLIMMER_MODELS, GLIMMER_SPEC, GLIMMER_TARGET,
+                            LLAMACPP_MODELS, LOCAL_MODELS, QWEN4_MODELS,
                             QWEN4_STRATA_MODELS, STRATA_LOCAL_MODELS, local_available)
 
 UNIT = 'picker-local.service'
@@ -128,6 +129,15 @@ def model_identity(rt, model, invocation, key):
     elif model in LLAMACPP_MODELS:
         require(meta[0]['owned_by'] == 'llamacpp' and meta[0]['meta']['n_ctx'] == ctx,
                 'incorrect llama.cpp runtime or slot context')
+        if model in GLIMMER_MODELS:
+            props = api(rt, invocation, '/props', key)
+            require(props['build_info'].startswith('b13559-') and props['model_alias'] == model
+                    and props['model_path'] == str(GLIMMER_TARGET) and props['is_sleeping'] is False
+                    and props['ui'] is False and props['endpoint_slots'] is True
+                    and type(props['total_slots']) is int and props['total_slots'] == LOCAL_MODELS[model]['parallel']
+                    and props['default_generation_settings']['n_ctx'] == ctx
+                    and all(props['modalities'][kind] is False for kind in ('vision', 'video', 'audio')),
+                    'incorrect loaded Glimmer recipe')
     else:
         require(meta[0]['status']['value'] == 'loaded' and meta[0]['meta']['n_ctx'] == ctx,
                 'local engine not loaded at its advertised context')
@@ -163,6 +173,28 @@ def check_qwen4_slots(rt, model, invocation, key):
             'Qwen4 slots busy or inconsistent with the admitted arm')
 
 
+def _glimmer_slots_ready(model, rows):
+    recipe = LOCAL_MODELS[model]
+    if not isinstance(rows, list) or len(rows) != recipe['parallel']:
+        return False
+    # /props constructs default task params without the server's spec settings.
+    # /slots retains actual task params only on used slots (at least the warmup).
+    # --spec-type appends to b13559's initial "none" entry.
+    spec = GLIMMER_SPEC[model]
+    warmed = False
+    for i, slot in enumerate(rows):
+        if (not isinstance(slot, dict) or type(slot.get('id')) is not int or slot['id'] != i
+                or type(slot.get('n_ctx')) is not int or slot['n_ctx'] != recipe['context']
+                or slot.get('is_processing') is not False or slot.get('speculative') is not True):
+            return False
+        if 'params' in slot:
+            params = slot['params']
+            if not isinstance(params, dict) or params.get('speculative.types') not in (spec, 'none,' + spec):
+                return False
+            warmed = True
+    return warmed
+
+
 def verify(rt, model, invocation, key):
     status, _ = response(rt, invocation, '/v1/models', None)
     require(status == 401, 'local metadata accepted without the picker credential')
@@ -178,14 +210,22 @@ def verify(rt, model, invocation, key):
                 and all(r['n_ctx'] == ctx and r['is_processing'] is False for r in rows),
                 f'{model} did not admit {want_slots} idle {ctx}-token slots')
     payload=dict(model=model,messages=[dict(role='user',content='What is 6 times 7? Reply only with the integer.')],temperature=0,max_tokens=64,chat_template_kwargs={'enable_thinking':False})
-    if model=='hy4-flash': payload['reasoning_effort']='none'
+    if model == 'hy4-flash':
+        payload['reasoning_effort'] = 'none'
+    elif model in GLIMMER_MODELS:
+        payload.update(reasoning_effort='none', reasoning_budget_tokens=0)
     v=api(rt,invocation,'/v1/chat/completions',key,payload,timeout=120); c=v['choices'][0]
     require(v.get('model')==model and c['finish_reason']=='stop' and c['message']['content'].strip()=='42','incorrect local warm answer or identity')
+    if model in GLIMMER_MODELS:
+        require(_glimmer_slots_ready(model, api(rt, invocation, '/slots', key)),
+                'Glimmer slots busy, wrong size or incorrect proposal mode')
 
 
 def idle(rt,model,invocation,key):
     model_identity(rt,model,invocation,key)
-    if model in QWEN4_MODELS:
+    if model in GLIMMER_MODELS:
+        clean = _glimmer_slots_ready(model, api(rt, invocation, '/slots', key))
+    elif model in QWEN4_MODELS:
         check_qwen4_slots(rt, model, invocation, key)
         clean = True
     elif model.startswith('qwen36-exl3-'):

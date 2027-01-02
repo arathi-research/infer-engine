@@ -11,6 +11,8 @@ import tempfile
 from typing import NamedTuple
 
 from picker_library import _QWEN4_256K_FILES, _QWEN4_256K_MTP, _qwen4_256k_default
+from picker_library import (GLIMMER_CUDA, GLIMMER_DRAFT, GLIMMER_LLAMA, GLIMMER_MODELS,
+                            GLIMMER_SPEC, GLIMMER_TARGET)
 from picker_library import (LLAMACPP_MODELS, LOCAL_MODELS, QWEN4_GGUF, QWEN4_MODELS,
                             QWEN4_STRATA_MODELS, STRATA_LOCAL_MODELS, local_available)
 
@@ -156,6 +158,28 @@ def qwen4_args(arm, model_id='qwen4-35b-a3b'):
     return args
 
 
+def _glimmer_args(model_id):
+    recipe = LOCAL_MODELS[model_id]
+    slots, window = recipe['parallel'], recipe['context']
+    # b13559 takes a total context pool even with a per-slot cap. Reuse
+    # prefixes in the slots, without the separate host-side prompt cache.
+    args = ['--device', 'CUDA0', '--no-mmproj', '--load-mode', 'dio', '--lazy-mode', 'off',
+            '-t', '8', '-tb', '16', '-b', '2048', '-ub', '128', '-ctk', 'q8_0', '-ctv', 'q8_0',
+            '-np', str(slots), '-c', str(slots * window), '--no-kv-unified',
+            '--kv-unified-per-slot', str(window), '--cont-batching', '--no-context-shift',
+            '--cache-ram', '0', '--no-cache-idle-slots', '--cache-prompt',
+            '--timeout', '3600', '--log-disable', '--spec-type', GLIMMER_SPEC[model_id]]
+    if model_id == GLIMMER_MODELS[0]:
+        args += ['--spec-draft-model', GLIMMER_DRAFT, '--spec-draft-n-max', '15',
+                 '--spec-draft-device', 'CUDA0', '--spec-draft-ngl', 'all',
+                 '--spec-draft-n-ubatch', '128', '--spec-draft-threads', '8',
+                 '--spec-draft-threads-batch', '16', '--spec-draft-type-k', 'q8_0',
+                 '--spec-draft-type-v', 'q8_0']
+    else:
+        args += ['--spec-ngram-simple-size-n', '4', '--spec-ngram-simple-size-m', '8']
+    return args
+
+
 def _verify_qwen4_sidecar():
     fd = os.open(_QWEN4_SIDECAR, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as f:
@@ -184,6 +208,8 @@ def preflight(model_id):
         raise ValueError('unsupported native picker model')
     if not local_available(model_id):
         raise FileNotFoundError(f'{model_id}: incomplete model weights')
+    if model_id in GLIMMER_MODELS:
+        return  # Catalog admission also checks the entire b13559 loader tree.
     if model_id in LLAMACPP_MODELS:
         if model_id == 'qwen36-q8':
             runtime, weights = _LLAMA, _Q8
@@ -296,7 +322,14 @@ def launch(model_id, key, work):
     env = {'HOME': str(work), 'PATH': '/usr/bin:/bin', 'CUDA_VISIBLE_DEVICES': '0',
            'CUDA_DEVICE_ORDER': 'PCI_BUS_ID', 'HF_HUB_OFFLINE': '1'}
     if model_id in LLAMACPP_MODELS:
-        if model_id == 'qwen36-q8':
+        cuda, cwd = _CUDA, work
+        if model_id in GLIMMER_MODELS:
+            if key.startswith('#'):  # b13559 ignores comment lines in --api-key-file.
+                raise ValueError('invalid picker credential for llama.cpp')
+            runtime, weights, cuda = GLIMMER_LLAMA, GLIMMER_TARGET, GLIMMER_CUDA
+            cwd = runtime  # GGML also probes the current directory for backend plugins.
+            tuning = _glimmer_args(model_id)
+        elif model_id == 'qwen36-q8':
             # The Strata Q8 loader crossed the host rolling-paging limit. The CUDA
             # llama.cpp build keeps CPU experts file-backed instead of copying them.
             runtime, weights = _LLAMA, _Q8
@@ -307,12 +340,12 @@ def launch(model_id, key, work):
             tuning = qwen4_args(qwen4_selected_arm(model_id), model_id)
         with tempfile.NamedTemporaryFile(mode='w', dir=work, delete=False) as private:
             private.write(key + '\n')
-        env['LD_LIBRARY_PATH'] = f'{runtime}:{_CUDA}'
+        env['LD_LIBRARY_PATH'] = f'{runtime}:{cuda}'
         exe = runtime / 'llama-server'
         args = [exe, '-m', weights, '-a', model_id, '--api-key-file', private.name,
                 '--host', '127.0.0.1', '--port', '8080', '--offline', '--no-webui',
                 '--slots', '--jinja', '--fit', 'off', '-ngl', 'all', '-fa', 'on', *tuning]
-        os.chdir(work)
+        os.chdir(cwd)
         os.execve(exe, args, env)
     # Only the private config path travels in argv. Leave published presets alone
     # and let systemd, not Strata's orphan scavenger, own the worker lifetime.

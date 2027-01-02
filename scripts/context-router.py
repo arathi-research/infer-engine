@@ -34,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import List, Optional
 from urllib.parse import urlsplit
 
-from picker_library import LLAMACPP_MODELS, LOCAL_MODELS, local_available
+from picker_library import GLIMMER_MODELS, LLAMACPP_MODELS, LOCAL_MODELS, local_available
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 ENV_FILE = os.environ.get("ENV_FILE", os.path.join(ROOT_DIR, "infer-server.env"))
@@ -273,7 +273,10 @@ UI_PRESETS = (
 PRESET_BY_ID = {p["id"]: p for p in UI_PRESETS}
 
 # Clean short aliases -> canonical LOCAL_MODELS keys (100% backward compatible).
+GLIMMER_SOLO, GLIMMER_DUO = GLIMMER_MODELS
 LOCAL_MODEL_ALIASES = {
+    "glimmer-solo": GLIMMER_SOLO,
+    "glimmer-duo": GLIMMER_DUO,
     "qwen4-coder": "qwen4-strata-4x128k",
     "qwen4-duo": "qwen4-strata-2x128k",
     "qwen4-256k": "qwen4-strata-256k",
@@ -286,6 +289,22 @@ CANONICAL_TO_ALIAS = {
 }
 
 LOCAL_MODEL_META = {
+    GLIMMER_SOLO: {
+        "group": "glimmer",
+        "backend": "llama.cpp",
+        "badge": "Boot Default",
+        "summary": "Use one long coding session. Occasional subagents take turns on the same slot.",
+        "speed": "DFlash-2",
+        "best_for": "Coding and sequential subagents",
+    },
+    GLIMMER_DUO: {
+        "group": "glimmer",
+        "backend": "llama.cpp",
+        "badge": "Two sessions",
+        "summary": "Keep two conversations resident with separate prompt caches. Cold prompts can still queue.",
+        "speed": "n-gram 4/8",
+        "best_for": "Two independent long sessions",
+    },
     "qwen4-strata-4x128k": {
         "group": "qwen4",
         "badge": "Parallel · 4×128K",
@@ -302,7 +321,7 @@ LOCAL_MODEL_META = {
     },
     "qwen4-strata-256k": {
         "group": "qwen4",
-        "badge": "Recommended · Boot Default",
+        "badge": "256K fallback",
         "summary": "Single 256K context window on Strata UD-IQ4_XS + MTP Q4_0 (Dec 7) · spec 4 for large repos & long sessions",
         "speed": "Strata UD-IQ4_XS + MTP Q4_0 (Dec 7) · spec 4",
         "best_for": "Deep 256K repo context",
@@ -737,11 +756,7 @@ def ui_presets_payload() -> list:
                 row["alias"] = short_alias
             meta = LOCAL_MODEL_META.get(p["id"])
             if meta:
-                row["group"] = meta["group"]
-                row["badge"] = meta["badge"]
-                row["summary"] = meta["summary"]
-                row["speed"] = meta["speed"]
-                row["best_for"] = meta["best_for"]
+                row.update(meta)
         rows.append(row)
     return rows
 
@@ -922,7 +937,7 @@ def status_payload() -> dict:
         local_meta = LOCAL_MODELS.get(strata_preset, {})
         payload.update(
             profile=None,
-            family="local",
+            family="glimmer" if strata_preset in GLIMMER_MODELS else "local",
             model=strata_preset,
             model_id=strata_preset,
             n_ctx=local_meta.get("context"),
@@ -1649,7 +1664,9 @@ def selected_response(data, path, headers, verify_generation, verify_model, *, d
             }
             if body is not None:
                 request_headers["Content-Length"] = str(len(body))
-            bound_socket.settimeout(600)
+            # Two cold 249K Glimmer prompts took 607s before both could answer.
+            # Allow for queued prefill without relaxing metadata or client timeouts.
+            bound_socket.settimeout(1200 if local and data is not None and model_id in GLIMMER_MODELS else 600)
             cancellation.check()
             connection.request(
                 "GET" if data is None else "POST", upstream.path.rstrip("/") + path,
@@ -1698,10 +1715,11 @@ def models_payload() -> bytes:
             seen.add(mid)
             data.append(row)
 
-    # Clean short Qwen4 aliases FIRST (for available models).
+    # Alias and canonical entries must reflect the same availability snapshot.
+    available = {mid: meta for mid, meta in LOCAL_MODELS.items() if local_available(mid)}
     for alias, canonical in LOCAL_MODEL_ALIASES.items():
-        meta = LOCAL_MODELS.get(canonical)
-        if meta and local_available(canonical):
+        meta = available.get(canonical)
+        if meta:
             add({
                 "id": alias,
                 "object": "model",
@@ -1713,19 +1731,18 @@ def models_payload() -> bytes:
             })
 
     # Canonical local model IDs.
-    for model_id, meta in LOCAL_MODELS.items():
-        if local_available(model_id):
-            row = {
-                "id": model_id,
-                "object": "model",
-                "created": created,
-                "owned_by": "local",
-                "max_model_len": meta["context"],
-                "parallel": int(meta.get("parallel", 1)),
-            }
-            if model_id in CANONICAL_TO_ALIAS:
-                row["alias"] = CANONICAL_TO_ALIAS[model_id]
-            add(row)
+    for model_id, meta in available.items():
+        row = {
+            "id": model_id,
+            "object": "model",
+            "created": created,
+            "owned_by": "local",
+            "max_model_len": meta["context"],
+            "parallel": int(meta.get("parallel", 1)),
+        }
+        if model_id in CANONICAL_TO_ALIAS:
+            row["alias"] = CANONICAL_TO_ALIAS[model_id]
+        add(row)
 
     # Strata, SGLang, and legacy infer router entries.
     add({

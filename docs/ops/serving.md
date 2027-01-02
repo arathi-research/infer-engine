@@ -1,4 +1,4 @@
-# Serving Qwen4 on the serving host
+# Serving Glimmer and Qwen4
 
 | Endpoint | Service | Use |
 |---|---|---|
@@ -22,8 +22,8 @@ jq -er '"Authorization: Bearer " + (.api_key | select(type == "string" and lengt
   jq -e '{engine, active_preset, active_alias, slots, n_ctx, busy, switching_to, switch_error}'
 ```
 
-For the boot preset, expect `engine: "local"`, `active_preset: "qwen4-strata-256k"`,
-`active_alias: "qwen4-256k"`, `slots: 1` and `n_ctx: 262144`. `busy` tracks
+For the boot preset, expect `engine: "local"`, `active_preset: "glimmer-30b-dflash-256k"`,
+`active_alias: "glimmer-solo"`, `slots: 1` and `n_ctx: 262144`. `busy` tracks
 router switches, **not** active generations. The slot count is preset metadata,
 not an idle check. Neither the persisted `.engine-state` nor `GET /v1/models`
 proves a model is running.
@@ -33,11 +33,11 @@ proves a model is running.
 With the [infer OMP provider](tailscale-omp.md) configured and the default active:
 
 ```bash
-omp --model infer/qwen4-256k --thinking off -p 'Reply with pong only.'
+omp --model infer/glimmer-solo --thinking low -p 'Reply with pong only.'
 ```
 
 Other clients use `http://127.0.0.1:8090/v1` as the local base URL. Send
-`POST /v1/chat/completions` with `model: "qwen4-256k"` or its canonical ID.
-The router forwards the canonical ID. An inactive or unavailable Qwen4 preset
+`POST /v1/chat/completions` with `model: "glimmer-solo"` or its canonical ID.
+The router forwards the canonical ID. An inactive or unavailable local preset
 returns **503** `upstream_unavailable` without switching or replaying the
 request. Check status and [switch explicitly](switching.md) only if needed.

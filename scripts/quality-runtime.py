@@ -2597,6 +2597,20 @@ def picker_deployed(root):
         prev_boot, selector = selector, load(successor/'release.json')['boot_selector']
         require(digest(staged) == 'e10b19384881a236732b6e487402b3dba287378e8f47ff5009b90d4a7333bece' and selector == {
             'before_sha256': prev_boot['sha256'], 'sha256': digest(staged)}, 'invalid 256K selector successor')
+        parent = sglang_evidence.BASE/'picker-qwen4-metrics-v1'/'release.json'
+        require(digest(parent) == '8dbf502e2a0931b3ce7547ca3b204266237802d1922bbe129859143d1f10d9e8', 'unexpected 256K boot predecessor')
+        successor = sglang_evidence.BASE/'picker-glimmer-v1'
+        files = ('context-router.py', 'picker-local.py', 'picker.html', 'picker_library.py', 'picker_local_native.py', 'quality-runtime.py')
+        installed = picker_release_rows(installed, parent, successor, files)
+        staged = successor/'staging'/BOOT_SELECTOR_UNIT
+        require(all(p.resolve(strict=True) == p and p.stat().st_uid == os.getuid() and
+                    stat.S_IMODE(p.stat().st_mode) == 0o700 for p in (successor, staged.parent)) and
+                all(p.is_file() and p.resolve(strict=True) == p and p.stat().st_uid == os.getuid() and
+                    stat.S_IMODE(p.stat().st_mode) == 0o400
+                    for p in (staged, *(staged.parent/n for n in files))), 'unsealed 256K stage')
+        prev_boot, selector = selector, load(successor/'release.json')['boot_selector']
+        require(digest(staged) == '72a684d6c6cb6293b58d7b5689dd720f5edd5f5a5177c94d3494c9a89c4469cc' and selector == {
+            'before_sha256': prev_boot['sha256'], 'sha256': digest(staged)}, 'invalid 256K selector successor')
         for directory in (SOURCE/'systemd', APP/'systemd', UNITS):
             installed.append(dict(path=str(directory/BOOT_SELECTOR_UNIT), mode=0o644, sha256=selector['sha256']))
     expected = set()

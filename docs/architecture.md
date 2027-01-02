@@ -1,15 +1,15 @@
 # infer-engine architecture
 
 On the serving host, clients talk to the picker on **`:8090`**, not to the GPU worker.
-For Qwen4 the picker resolves an alias, checks the selected worker and forwards
-the request to **`127.0.0.1:8080`**. A chat request never loads another Qwen4
-preset. See [serving and status](ops/serving.md).
+For Glimmer and Qwen4 the picker resolves an alias, checks the selected worker
+and forwards the request to **`127.0.0.1:8080`**. A chat request never loads
+a different local preset. See [serving and status](ops/serving.md).
 
 ## Boot, live selection and deployment
 
 - **Boot:** [`strata-default.service`](../systemd/strata-default.service) selects
-  `qwen4-strata-256k` (`qwen4-256k`) before the router starts. Release
-  `picker-qwen4-boot-256k-v1` provides one 262,144-token slot.
+  `glimmer-30b-dflash-256k` (`glimmer-solo`) before the router starts.
+  Release `picker-glimmer-v1` provides one 262,144-token slot by default.
 - **Live:** [switching](ops/switching.md) replaces the shared worker without
   changing boot. `qwen4-coder` is an optional **four-slot** preset, not a
   synonym for the default. See the [preset catalog](qualified/presets.md).
@@ -28,12 +28,13 @@ The GitHub repository is named **infer-engine**. Keep the local directory name
 | `~/dev/infer-deploy` | Separately managed deployment tooling, not included in this repository |
 | `~/app/infer-server` | Sealed install and local state, not a checkout |
 | `$INFER_DATA_DIR/models` | Model weights, packs and tokenizer assets |
+| `$INFER_DATA_DIR/glimmer-trial` | Glimmer target and DFlash weights under `weights/`; measured llama.cpp and CUDA libraries under `runtime/b13559/` |
 | `$INFER_DATA_DIR/qwen4-trial/strata` | Pinned Qwen4 Strata engine, server bundle and converted 256K draft |
 | `$INFER_DATA_DIR/inference-skill-20261117` | Release chain (`picker-*/release.json`), also exposed as `a local releases alias` |
 | `$INFER_DATA_DIR/qwen4-trial/optimization` | Campaign runs and reports, also exposed as `a local research alias` |
 
 Weights, run outputs and release receipts stay outside both repositories.
-The `qwen4-trial` tree contains **live dependencies**; it is not scratch space.
+Both `glimmer-trial` and `qwen4-trial` contain **live dependencies**; do not treat them as scratch space.
 See the [research index](research/INDEX.md) for published summaries. Set
 `INFER_DATA_DIR` to the canonical data root used by the deployment when following
 the paths above.

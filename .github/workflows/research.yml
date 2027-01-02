@@ -24,9 +24,9 @@ jobs:
           persist-credentials: false
       - name: Test native generation without CUDA
         run: make -C engine OUT="$RUNNER_TEMP/infer-engine" test
-      - name: Test local canary input validation and private listener
+      - name: Test native canary, Glimmer picker and local routing
         working-directory: scripts
-        run: python3 -B -m unittest -v test_native_chat test_native_canary
+        run: python3 -B -m unittest -v test_native_chat test_native_canary test_glimmer_picker test_glimmer_router
       - name: Test private Glimmer trials without a model or GPU
         working-directory: research/glimmer
         run: python3 -B -m unittest discover -v

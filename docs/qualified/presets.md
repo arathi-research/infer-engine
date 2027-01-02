@@ -1,13 +1,17 @@
-# Qwen4 presets on the serving host
+# Glimmer and Qwen4 presets on the serving host
 
-**Use `qwen4-256k` for one coding session.** It is the boot default in
-`picker-qwen4-boot-256k-v1`: Strata `UD-IQ4_XS` with the Dec 7 MTP draft
-converted to `Q4_0`, spec 4. The 262,144-token window includes the rendered
-prompt, conversation and generated output.
+**Use `glimmer-solo` for coding and occasional subagents.** It is the boot
+default in `picker-glimmer-v1`. Concurrent requests queue on its one slot.
+Use Duo if two long sessions must progress independently. Both load Muse
+Glimmer 1.5 30B Q4_K; each 262,144-token window includes the rendered prompt,
+conversation and generated output. Duo reuses prompts within each slot, not
+through a shared cross-session cache.
 
 | Client alias | Canonical ID for switching | Slots × context | Use |
 |---|---|---|---|
-| `qwen4-256k` | `qwen4-strata-256k` | **1 × 256K** | Default, long sessions |
+| `glimmer-solo` | `glimmer-30b-dflash-256k` | **1 × 256K** | Default, DFlash-2 |
+| `glimmer-duo` | `glimmer-30b-ngram-2x256k` | **2 × 256K** | Parallel sessions, n-gram 4/8 |
+| `qwen4-256k` | `qwen4-strata-256k` | 1 × 256K | Strata UD-IQ4_XS, MTP spec 4 |
 | `qwen4-duo` | `qwen4-strata-2x128k` | 2 × 128K | Main agent and one subagent |
 | `qwen4-coder` | `qwen4-strata-4x128k` | 4 × 128K | Optional parallel workers |
 | `qwen4-solo` | `qwen4-strata` | 1 × 128K | Shorter single-session Strata workload |
@@ -15,8 +19,7 @@ prompt, conversation and generated output.
 | `qwen4-fallback-256k` | `qwen4-35b-a3b-256k` | 1 × 256K | Long-context llama.cpp `Q4_K_M` |
 
 Parallel slots do **not** combine into a larger window. Each 128K session has
-131,072 tokens. The llama.cpp presets are explicit alternatives, not automatic
-failover targets.
+131,072 tokens. Switching is explicit; there is no automatic failover.
 
 [Check the active selection](../ops/serving.md) before using an alias in
 [OMP](../ops/tailscale-omp.md). The catalog includes inactive models. If

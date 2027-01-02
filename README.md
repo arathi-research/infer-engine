@@ -113,23 +113,25 @@ Passing that panel alone is not a production release.
 
 ## Use the separately managed server
 
-OpenAI-compatible inference on **infer** (RTX 3090, 24 GiB VRAM, 64 GiB RAM). The picker serves one model at a time. The boot preset is **`qwen4-256k`**, a single 262,144-token Strata session with Qwen4 35B-A3B IQ4_XS and an MTP draft.
+OpenAI-compatible inference on **infer** (RTX 3090, 24 GiB VRAM, 64 GiB RAM). The picker serves one model at a time. **`glimmer-solo`** boots Muse Glimmer 1.5 30B Q4_K with a DFlash-2 draft and one 262,144-token slot.
 
 1. Open the picker on [this host](http://127.0.0.1:8090/) or at `http://<your-tailnet-host>:8090/`, substituting your own host. Check the active preset before sending work.
 2. Use the matching alias in your client. For OpenAI-compatible clients append `/v1` to the picker URL and configure the bearer in the client's credential store. Don't connect directly to the private backend on `:8080`.
-3. For parallel agents, select **`qwen4-coder`** in the picker first. A switch reloads the model and does not change the boot default.
+3. Occasional subagents can queue on Solo. For two concurrent long histories select **`glimmer-duo`**; for four independent 128K slots use **`qwen4-coder`**. A switch reloads the worker and does not change the boot default.
 
 ```bash
 # On the serving host: inspect the service without printing credentials.
 ~/dev/infer-deploy/bin/status
 
 # On a client with the infer provider configured, while the default is active:
-omp --model infer/qwen4-256k --thinking high
+omp --model infer/glimmer-solo --thinking low
 ```
 
 | Client alias | Picker preset | Slots × context | Use |
 | --- | --- | --- | --- |
-| `qwen4-256k` | `qwen4-strata-256k` | 1 × 256K | Boot default, long conversations |
+| `glimmer-solo` | `glimmer-30b-dflash-256k` | 1 × 256K | Default, DFlash-2 |
+| `glimmer-duo` | `glimmer-30b-ngram-2x256k` | 2 × 256K | Concurrent sessions, n-gram 4/8 |
+| `qwen4-256k` | `qwen4-strata-256k` | 1 × 256K | Strata, MTP draft |
 | `qwen4-coder` | `qwen4-strata-4x128k` | 4 × 128K | Parallel agents |
 | `qwen4-duo` | `qwen4-strata-2x128k` | 2 × 128K | Main session and one worker |
 | `qwen4-solo` | `qwen4-strata` | 1 × 128K | Shorter single sessions |
