@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import stat
+import struct
 import subprocess
 import time
 
@@ -21,6 +22,13 @@ def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
          batch_threads, draft_max, kv='q8_0', target='glimmer', loading='auto',
          cache_prompt=False, ubatch=512) -> list[str]:
     """Build the exact command without starting a process or requiring the weights."""
+    return _argv(exe, weights, work, slots=slots, window=window, mode=mode, threads=threads,
+                 batch_threads=batch_threads, draft_max=draft_max, kv=kv, target=target,
+                 loading=loading, cache_prompt=cache_prompt, ubatch=ubatch, cuda=False)
+
+
+def _argv(exe, weights, work, *, slots, window, mode, threads, batch_threads, draft_max,
+          kv, target, loading, cache_prompt, ubatch, cuda):
     sock = work.absolute() / SOCKET
     # --host is a CSV list; a second field could inadvertently bind TCP.
     if any(c in str(sock) for c in ',"\r\n') or len(os.fsencode(sock)) >= 108:
@@ -39,10 +47,12 @@ def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
         raise ValueError('DFlash2 requires the Glimmer target')
     weights = weights.absolute()
     model = TARGET if target == 'glimmer' else QWEN
+    device, layers = ('CUDA0', 'all') if cuda else ('none', '0')
     args = [
         str(exe.absolute()), '--model', str(weights / model), '--alias', target,
         '--offline', '--host', str(sock), '--no-webui', '--no-mmproj',
-        '--device', 'none', '-ngl', '0', '--no-kv-offload', '--no-op-offload', '--fit', 'off',
+        '--device', device, '-ngl', layers, *(() if cuda else ('--no-kv-offload', '--no-op-offload')),
+        '--fit', 'off',
         '-t', str(threads), '-tb', str(batch_threads), '--ubatch-size', str(ubatch), '--flash-attn', 'on',
         '--cache-type-k', kv, '--cache-type-v', kv,
         '--slots', '-np', str(slots), '-c', str(slots * window), '--no-kv-unified',
@@ -69,29 +79,36 @@ def argv(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
                  '--spec-ngram-simple-size-m', str(draft_max)]
     elif mode == 'dflash':
         args += ['--spec-type', 'draft-dflash2', '--spec-draft-model', str(weights / DRAFT),
-                 '--spec-draft-n-max', str(draft_max), '--spec-draft-device', 'none',
-                 '--spec-draft-ngl', '0', '--spec-draft-n-ubatch', str(ubatch),
+                 '--spec-draft-n-max', str(draft_max), '--spec-draft-device', device,
+                 '--spec-draft-ngl', layers, '--spec-draft-n-ubatch', str(ubatch),
                  '--spec-draft-threads', str(threads),
                  '--spec-draft-threads-batch', str(batch_threads)]
+        if cuda:
+            args += ['--spec-draft-type-k', kv, '--spec-draft-type-v', kv]
     else:
         args += ['--spec-type', 'none']
     return args
 
 
 class _UnixHTTP(HTTPConnection):
-    def __init__(self, path, timeout):
+    def __init__(self, path, timeout, peer=None):
         super().__init__('localhost', timeout=timeout)
         self.path = path
+        self.peer = peer
 
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(os.fspath(self.path))
+        if self.peer is not None:
+            creds = self.sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('iII'))
+            if struct.unpack('iII', creds)[:2] != (self.peer, os.geteuid()):
+                raise RuntimeError('unexpected Unix server peer')
 
 
-def _request(sock, method, path, payload, timeout):
+def _request(sock, method, path, payload, timeout, peer=None):
     # One connection per call: callers submit both slots concurrently.
-    with closing(_UnixHTTP(sock, timeout)) as conn:
+    with closing(_UnixHTTP(sock, timeout, peer)) as conn:
         conn.request(method, path, payload, {'Content-Type': 'application/json'})
         with conn.getresponse() as response:
             if method == 'GET' and response.status == 503:  # model still loading
@@ -106,10 +123,12 @@ class _Post:
     sock: Path
     pid: int
     request_timeout: float = 3600
+    verify_peer: bool = False
 
     def __call__(self, path, body):
         payload = json.dumps(body, ensure_ascii=False, allow_nan=False).encode()
-        return _request(self.sock, 'POST', path, payload, self.request_timeout)
+        return _request(self.sock, 'POST', path, payload, self.request_timeout,
+                        self.pid if self.verify_peer else None)
 
 
 def _check_slots(rows, slots, window, mode):
@@ -143,16 +162,21 @@ def _environment(exe, work):
             'CUDA_VISIBLE_DEVICES': ''}
 
 
+def _private_dir(work):
+    info = work.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o700 or any(work.iterdir())):
+        raise ValueError('expected an empty, owned 0700 work directory')
+    return info
+
+
 @contextmanager
 def server(exe: Path, weights: Path, work: Path, *, slots, window, mode, threads,
            batch_threads, draft_max, kv='q8_0', target='glimmer', loading='auto',
            cache_prompt=False, ubatch=512, request_timeout=3600):
     """Yield a concurrent JSON POST client; retain only the private server log for review."""
     exe, work = exe.absolute(), work.absolute()
-    info = work.lstat()
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) != 0o700 or any(work.iterdir())):
-        raise ValueError('expected an empty, owned 0700 work directory')
+    _private_dir(work)
     args = argv(exe, weights, work, slots=slots, window=window, mode=mode, threads=threads,
                 batch_threads=batch_threads, draft_max=draft_max, kv=kv, target=target,
                 loading=loading, cache_prompt=cache_prompt, ubatch=ubatch)

@@ -115,8 +115,11 @@ class _Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length)
         if len(body) != length or not _allowed(body, self.server.target):
             return self.send_error(400)
+        self._forward(body)
+
+    def _forward(self, body):
         # Rebuild the request, never passing through authorization, proxy or routing headers.
-        with closing(_UnixHTTP(self.server.path, 5)) as conn:
+        with closing(_UnixHTTP(self.server.path, 5, self.server.peer)) as conn:
             try:
                 conn.request('POST', _CHAT, body, {'Content-Type': 'application/json', 'Connection': 'close'})
                 conn.sock.settimeout(90)  # CPU prefill; idle timeout, not a limit on the full stream.
@@ -125,7 +128,7 @@ class _Handler(BaseHTTPRequestHandler):
                     self.server.watch(self.connection, cancel)
                     with conn.getresponse() as response:
                         self._relay(response)
-            except (HTTPException, OSError):
+            except (HTTPException, OSError, RuntimeError):
                 if not self.started:
                     self.send_error(502)
 
@@ -154,8 +157,9 @@ def _interrupt(sock):
 
 
 class _Server(ThreadingTCPServer):
-    def __init__(self, path, key, target):
+    def __init__(self, path, key, target, peer=None):
         self.path = path
+        self.peer = peer
         self.target = target
         self.bearer = f'Bearer {key}'.encode()
         self.lock = Lock()
@@ -200,7 +204,7 @@ class _Server(ThreadingTCPServer):
 
 
 @contextmanager
-def bridge(sock: Path, *, target='glimmer'):
+def bridge(sock: Path, *, target='glimmer', peer=None):
     if type(target) is not str or target not in ('glimmer', 'qwen4-iq4-xs'):
         raise ValueError('unsupported local model alias')
     path = sock.absolute()
@@ -210,7 +214,7 @@ def bridge(sock: Path, *, target='glimmer'):
             or parent.st_uid != os.geteuid() or endpoint.st_uid != os.geteuid()):
         raise ValueError('expected an owned Unix .sock in a private directory')
     key = secrets.token_urlsafe(32)
-    with _Server(path, key, target) as server:
+    with _Server(path, key, target, peer) as server:
         thread = Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
         try:

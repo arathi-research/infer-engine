@@ -2,6 +2,7 @@ from contextlib import closing, contextmanager
 from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler
 import json
+import os
 from pathlib import Path
 from queue import Queue
 import socket
@@ -84,6 +85,13 @@ class Bridge(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(self.server.shutdown)
         self.addCleanup(self.server.finish.set)
+
+    def test_replaced_same_uid_server_receives_no_prompt(self):
+        with bridge(self.path, peer=os.getpid()+1) as (url, key), _post(url, key) as response:
+            self.assertEqual(response.status, 502)
+            self.assertTrue(self.server.requests.empty())
+        with bridge(self.path, peer=os.getpid()) as (url, key), _post(url, key) as response:
+            self.assertEqual(response.read(), b'{}')
 
     def test_scoped_key_and_only_one_route(self):
         with bridge(self.path) as (url, old_key):

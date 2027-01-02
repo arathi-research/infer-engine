@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import socket
 import stat
 import sys
 import tempfile
@@ -175,6 +176,19 @@ class RuntimeTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
             self.assertIn(b'--model', log.read_bytes())
             self.assertFalse(os.path.lexists(work / 'server.sock'))
+
+    def test_guarded_post_verifies_peer_before_sending_a_payload(self):
+        with tempfile.TemporaryDirectory() as work, socket.socket(socket.AF_UNIX) as listener:
+            sock = Path(work)/runtime.SOCKET
+            listener.bind(str(sock))
+            listener.listen()
+            listener.settimeout(1)
+            post = runtime._Post(sock, os.getpid()+1, 1, verify_peer=True)
+            with self.assertRaisesRegex(RuntimeError, 'unexpected Unix server peer'):
+                post('/completion', {'prompt': 'private'})
+            with listener.accept()[0] as peer:
+                peer.settimeout(1)
+                self.assertEqual(peer.recv(1), b'')
 
     def test_refuse_wrong_capacity_and_silent_speculation_fallback(self):
         first = dict(id=0, n_ctx=8192, speculative=True, is_processing=False)

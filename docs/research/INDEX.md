@@ -156,6 +156,7 @@
 | [Public 225 · Native chat through a private loopback API](epochs/public-225.md) | All 14 API checks and 13 project/reset traces matched. Same 11/12 fixes passed. Verified clean return; not a public release. |
 | [Public 227 · Control repeatability after a placement change](epochs/public-227.md) | Cold and restored winners repeated within each map. One host swap read during B2 blocked qualification. No 8,192 promotion. |
 | [Public 231 · Two Glimmer coding sessions on one model](epochs/public-231.md) | Four workers and a coordinator passed on two 32K slots in 16.46 GiB. Single-slot 256K retrieval passed; no mixed n-gram throughput win. Retain Qwen4 256K. |
+| [Public 233 · Glimmer coding and retained contexts on one RTX 3090](epochs/public-233.md) | One shared Glimmer target passed 1 × 256K, 2 × 256K and 4 × 128K, including 42/42 long-context facts. Both Qwen4 controls missed the required merge format. No speed ranking or deployment. |
 
 [Strata CUDA sources](https://github.com/arathi-research/Strata/tree/main/engine/src/kernels/cuda) · [Frozen experiment tags](https://github.com/arathi-research/Strata/tags) · [Wave164 scorer](https://github.com/arathi-research/Strata/blob/archive/cuda/rows-wave164/engine/src/kernels/cuda/qsa_select.cu) · [Four-cell attention](https://github.com/arathi-research/Strata/blob/archive/cuda/k8v4-nc4/engine/src/kernels/cuda/qsa_decode_attn.cu). These are research snapshots, not the picker deployment.
 
