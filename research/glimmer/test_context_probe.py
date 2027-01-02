@@ -17,6 +17,9 @@ class Server:
         self.edits = [{}, {}]
         self.extra = ''
         self.ignore_effort = None
+        self.dates = ['2027-01-01', '2027-01-01']
+        self.ignore_date = False
+        self.next_system = ''
 
     def tokenize(self, text):
         for piece in re.findall(r'<\|\w+\|>|[A-Za-z]+|[0-9]{1,3}|.', text, re.S):
@@ -34,11 +37,16 @@ class Server:
             if self.ignore_effort == len(self.turns):
                 effort = 'xhigh'
             strength = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512}[effort]
+            date = self.dates[len(self.turns)]
+            if not self.ignore_date:
+                date = body.get('chat_template_kwargs', {}).get('current_date', date)
             turns = []
             for msg in body['messages']:
                 role, text = msg['role'], msg['content']
                 if role == 'system':
-                    text += f'\n\nReasoning strength: {strength}.'
+                    text += f'\n\nCurrent date: {date}.\n\nReasoning strength: {strength}.'
+                    if self.turns:
+                        text += self.next_system
                 if role == 'assistant':
                     role += ' to=user'
                     turns.append(f'<|start|>{role}<|message|>{text}<|eom|>')
@@ -92,6 +100,32 @@ class ContextProbeTest(unittest.TestCase):
                     for pos, key in zip(row['fact_start_tokens'], turn['keys'], strict=True):
                         marker = list(server.tokenize(f" {key} = {turn['facts'][key]}"))
                         self.assertEqual(turn['ids'][pos:pos + len(marker)], marker)
+
+    def test_midnight_does_not_change_the_transcript_or_rerun(self):
+        baseline = run_context(Server(), window=4096)
+        for days in (['2027-01-01', '2027-01-02'], ['2027-01-02', '2027-01-02']):
+            with self.subTest(days=days):
+                server = Server()
+                server.dates = days
+                result = run_context(server, window=4096)
+                self.assertTrue(result['solved'])
+                for turn in ('retrieval', 'follow_up'):
+                    self.assertEqual(result[turn]['prompt_sha256'], baseline[turn]['prompt_sha256'])
+                self.assertEqual(result['follow_up']['reused_tokens'], len(server.turns[0]['ids']))
+
+    def test_ignored_date_and_unrelated_header_changes_are_not_accepted(self):
+        server = Server()
+        server.dates = ['2027-01-02', '2027-01-02']
+        server.ignore_date = True
+        with self.assertRaisesRegex(ValueError, 'snapshot date'):
+            run_context(server, window=4096)
+        self.assertFalse(server.turns)
+
+        server = Server()
+        server.next_system = ' Different instructions.'
+        with self.assertRaisesRegex(ValueError, 'changed the system prompt'):
+            run_context(server, window=4096)
+        self.assertEqual(len(server.turns), 1)
 
     def test_rejects_silent_xhigh_default_before_either_completion(self):
         for turn in (0, 1):

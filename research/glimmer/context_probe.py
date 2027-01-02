@@ -12,6 +12,9 @@ _DEPTHS = (5, 14, 45, 54, 84, 94)
 _FIRST = (2, 5, 0)
 _FOLLOW = (4, 1, 3)
 _CAP = 40
+# The model otherwise inserts the server's wall date on each template call.
+# Keep the original synthetic snapshot date through midnight and across reruns.
+_SNAPSHOT_DATE = '2027-01-01'
 
 
 def _record(i, seed):
@@ -44,12 +47,15 @@ def _tokens(post, text, *, special=False):
 def _render(post, text, *, previous=None):
     messages = [dict(role='system', content='Answer from the supplied repository snapshot.'),
                 dict(role='user', content=text)]
-    prompt = post('/apply-template', dict(messages=messages, reasoning_effort='low'))['prompt']
+    prompt = post('/apply-template', dict(messages=messages, reasoning_effort='low',
+                                          chat_template_kwargs={'current_date': _SNAPSHOT_DATE}))['prompt']
     user = prompt.find('<|start|>user<|message|>')
     if user < 0 or prompt.find(text, user) < 0 or not prompt.endswith('<|start|>assistant'):
         raise ValueError('unexpected Glimmer generation prompt')
     # Glimmer 1.5 defaults to xhigh (512) if the effort binding is lost.
     system = prompt[:user]
+    if system.count('Current date:') != 1 or f'Current date: {_SNAPSHOT_DATE}.' not in system:
+        raise ValueError('Glimmer snapshot date not rendered')
     if system.count('Reasoning strength:') != 1 or 'Reasoning strength: 8.' not in system:
         raise ValueError('Glimmer low reasoning effort not rendered')
     # Prefill the final-answer channel. The native /completion route does not
