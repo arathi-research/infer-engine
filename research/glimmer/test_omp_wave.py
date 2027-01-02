@@ -78,7 +78,8 @@ class Grading(unittest.TestCase):
     def test_worker_and_coordinator_must_use_selected_model_on_both_turns(self):
         merge = _handoff(['kite:12', 'reed:8', 'pine:15', 'elm:10'])
         for task in (_REVIEWS[0], merge):
-            for selected, other in [('glimmer', 'qwen4-iq4-xs'), ('qwen4-iq4-xs', 'glimmer')]:
+            for selected, other in [('glimmer', 'qwen4-iq4-xs'), ('qwen4-iq4-xs', 'glimmer'),
+                                    ('qwen4-strata-256k', 'qwen4-iq4-xs')]:
                 events = _events(task, task.answer, selected)
                 self.assertEqual(_grade(_stream(events), task, selected), ('ok', task.answer))
                 self.assertEqual(_grade(_stream(events), task, other), ('wrong_model', None))

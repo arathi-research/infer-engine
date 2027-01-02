@@ -229,8 +229,8 @@ def _score(model, clients, workers, answers, worker_wall, coordinator, answer, w
 def run_wave(base_url, model, key, work, *, clients=2, timeout=360) -> dict:
     """Measure one fixed workload, including all OMP startups, under a single wall deadline."""
     port = _port(base_url)
-    if model not in ('glimmer', 'qwen4-iq4-xs'):
-        raise ValueError('expected glimmer or qwen4-iq4-xs')
+    if model not in ('glimmer', 'qwen4-iq4-xs', 'qwen4-strata-256k'):
+        raise ValueError('expected glimmer, qwen4-iq4-xs or qwen4-strata-256k')
     if not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9._~+/-]+=*', key):
         raise ValueError('expected a transient bearer token')
     if type(clients) is not int or clients not in (1, 2, 4):

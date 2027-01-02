@@ -59,6 +59,7 @@ FIXED_PLACEMENTS = (NATIVE_FIRST, NATIVE_QUALIFY, NATIVE_RELEASE, NATIVE_TAIL)
 NATIVE_LONG = 'native-long'
 NATIVE_SESSIONS = (NATIVE_SESSION, NATIVE_REPAIRS, NATIVE_PAYBACK, NATIVE_GDN, *FIXED_PLACEMENTS, NATIVE_LONG)
 NATIVE_CANARY = 'native-canary'
+GLIMMER_CUDA = 'glimmer-cuda'
 NATIVE_COMPARISONS = (NATIVE_PARITY, NATIVE_PREFILL, NATIVE_CANARY, *NATIVE_SESSIONS)
 ENGINE_CAPS = {ENGINE: ENGINE_CAP, REVISION: ENGINE_CAP, HARD: 900, ARENA: 900, NATIVE_CLI: 420,
                NATIVE_PARITY: 1080, NATIVE_PREFILL: 1080, NATIVE_CANARY: 600,
@@ -67,6 +68,8 @@ ENGINE_CAPS = {ENGINE: ENGINE_CAP, REVISION: ENGINE_CAP, HARD: 900, ARENA: 900, 
 
 
 def limit(track):
+    if track == GLIMMER_CUDA:
+        return 5400
     if track in ENGINE_CAPS:
         return ENGINE_CAPS[track]
     if track in PROJECTIONS:
@@ -159,7 +162,8 @@ class Ledger:
     def _append(self, event, at, **fields):
         row = dict(event=event, at=at, boot=self.boot, prev=self.prev, **fields)
         # An unsafe finish must remain durable even though it prohibits replay.
-        first = event == 'reserve' and (row['track'] in (STUDY, *ENGINE_CAPS, *PROJECTIONS) or row['track'] in CHAIN_CAPS)
+        first = event == 'reserve' and (row['track'] in (STUDY, GLIMMER_CUDA, *ENGINE_CAPS, *PROJECTIONS)
+                                        or row['track'] in CHAIN_CAPS)
         if event == 'reserve':
             self._apply(row)
         if first:
