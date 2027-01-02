@@ -209,11 +209,16 @@ def verify(rt, model, invocation, key):
                 and {r['id'] for r in rows} == set(range(want_slots))
                 and all(r['n_ctx'] == ctx and r['is_processing'] is False for r in rows),
                 f'{model} did not admit {want_slots} idle {ctx}-token slots')
-    payload=dict(model=model,messages=[dict(role='user',content='What is 6 times 7? Reply only with the integer.')],temperature=0,max_tokens=64,chat_template_kwargs={'enable_thinking':False})
-    if model == 'hy4-flash':
-        payload['reasoning_effort'] = 'none'
-    elif model in GLIMMER_MODELS:
-        payload.update(reasoning_effort='none', reasoning_budget_tokens=0)
+    payload = dict(model=model, messages=[dict(role='user', content='What is 6 times 7? Reply only with the integer.')],
+                   temperature=0)
+    if model in GLIMMER_MODELS:
+        # Glimmer still reasons with "none" and can exhaust 64 tokens before
+        # emitting any answer. Use the same effort as the qualified OMP client.
+        payload.update(reasoning_effort='low', max_tokens=256)
+    else:
+        payload.update(max_tokens=64, chat_template_kwargs={'enable_thinking': False})
+        if model == 'hy4-flash':
+            payload['reasoning_effort'] = 'none'
     v=api(rt,invocation,'/v1/chat/completions',key,payload,timeout=120); c=v['choices'][0]
     require(v.get('model')==model and c['finish_reason']=='stop' and c['message']['content'].strip()=='42','incorrect local warm answer or identity')
     if model in GLIMMER_MODELS:
