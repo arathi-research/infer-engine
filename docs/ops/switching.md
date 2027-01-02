@@ -1,4 +1,4 @@
-# Switch the live Qwen4 preset
+# Switch the live Glimmer or Qwen4 preset
 
 A switch replaces the **shared** GPU worker. It does not change the [sealed
 boot selection](../architecture.md) or anyone's OMP configuration.
@@ -15,12 +15,12 @@ boot selection](../architecture.md) or anyone's OMP configuration.
 ## Select the boot preset now
 
 Run as the operator on the serving host using the installed scripts. The example selects
-`qwen4-256k` (one 262,144-token slot). For four independent 128K slots, change
-only `preset` to `qwen4-strata-4x128k` and use `qwen4-coder` in clients.
+`glimmer-solo` (one 262,144-token slot). Use `glimmer-30b-ngram-2x256k`
+for Duo or `qwen4-strata-256k` for the previous Qwen4 default.
 
 ```bash
 scripts=~/app/infer-server/scripts
-preset=qwen4-strata-256k
+preset=glimmer-30b-dflash-256k
 env -u QWEN4_TRIAL_ARM -u QWEN4_STRATA_ARM \
   "$scripts/switch-engine.sh" local "$preset" &&
   python3 -B "$scripts/picker-local.py" idle "$preset"
@@ -34,6 +34,6 @@ restart, edit `.engine-state`, wrap the command in `flock` or pass the
 internal `--switch-lease` option.
 
 The authenticated picker also accepts `POST /switch-preset` with
-`{"preset":"qwen4-strata-256k"}`. HTTP **202** means accepted, not ready:
+`{"preset":"glimmer-30b-dflash-256k"}`. HTTP **202** means accepted, not ready:
 check the switch result and idle state as above. Sending chat with a different
 alias does **not** perform a switch.

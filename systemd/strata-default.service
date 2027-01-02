@@ -1,5 +1,5 @@
 [Unit]
-Description=Select Qwen4 Strata 1x256K (qwen4-256k) through the guarded picker at boot
+Description=Select Glimmer Solo 1x256K DFlash-2 (glimmer-solo) through the guarded picker at boot
 After=network.target
 Before=infer-context-router.service
 
@@ -7,7 +7,7 @@ Before=infer-context-router.service
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=%h/app/infer-server
-ExecStart=%h/app/infer-server/scripts/switch-engine.sh local qwen4-strata-256k
+ExecStart=%h/app/infer-server/scripts/switch-engine.sh local glimmer-30b-dflash-256k
 TimeoutStartSec=16min
 UMask=0077
 

@@ -37,7 +37,7 @@ admission check rejects the changed launcher rather than bypassing that seal.
 For client access, start with [serving and status](../docs/ops/serving.md).
 For a live change, follow the [guarded switch procedure](../docs/ops/switching.md)
 using `~/app/infer-server/scripts`, **not** this checkout. The boot
-preset is `qwen4-strata-256k` (`qwen4-256k`); switching does not change boot.
+preset is `glimmer-30b-dflash-256k` (`glimmer-solo`); switching does not change boot.
 
 ## Sealed entry points
 

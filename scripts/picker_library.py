@@ -3,7 +3,8 @@
 import json
 import os
 from pathlib import Path
-from stat import S_ISREG
+import re
+from stat import S_IMODE, S_ISDIR, S_ISREG
 
 
 _DATA = Path(os.environ['INFER_DATA_DIR'])
@@ -12,7 +13,83 @@ QWEN4_GGUF = (Path('models/Qwen4-35B-A3B') / '139730111990ae9f6dee8c4660d15a3b7a
 QWEN4_MODELS = ('qwen4-35b-a3b', 'qwen4-35b-a3b-256k')
 QWEN4_STRATA_MODELS = ('qwen4-strata', 'qwen4-strata-256k', 'qwen4-strata-2x128k', 'qwen4-strata-4x128k')
 STRATA_LOCAL_MODELS = ('flash-iq3-s', *QWEN4_STRATA_MODELS)
-LLAMACPP_MODELS = ('qwen36-q8', *QWEN4_MODELS)
+GLIMMER_MODELS = ('glimmer-30b-dflash-256k', 'glimmer-30b-ngram-2x256k')
+LLAMACPP_MODELS = ('qwen36-q8', *QWEN4_MODELS, *GLIMMER_MODELS)
+
+_GLIMMER = _DATA / 'glimmer-trial'
+GLIMMER_TARGET = _GLIMMER / 'weights/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf'
+GLIMMER_DRAFT = GLIMMER_TARGET.with_name('dflash-' + GLIMMER_TARGET.name)
+GLIMMER_RUNTIME = _GLIMMER / 'runtime/b13559'
+GLIMMER_LLAMA = GLIMMER_RUNTIME / 'llama-b13559'
+GLIMMER_CUDA = GLIMMER_RUNTIME / 'cuda'
+GLIMMER_SPEC = {GLIMMER_MODELS[0]: 'draft-dflash2', GLIMMER_MODELS[1]: 'ngram-simple'}
+_GLIMMER_PINS = {
+    GLIMMER_TARGET: 'ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91',
+    GLIMMER_DRAFT: 'f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2',
+    GLIMMER_LLAMA / 'llama-server': '120794d30a818015521ed1f0022858a465a823bb0127427486e673d04fe419b3',
+    GLIMMER_LLAMA / 'libggml-cuda.so': '4a7455f7ca9cfa269439b9a5962b06bbf570088ce794915eb2a911303ec533bd',
+    GLIMMER_LLAMA / 'libllama-server-impl.so': '864a2af799286d1bec523a8137a4f1d3d31c40e03d2314597ded37439e8358f8',
+}
+_GLIMMER_SONAMES = {f'lib{name}.so.1': f'lib{name}.so.1.{minor}.0' for name, minor in (
+    ('ggml', 3), ('ggml-base', 3), ('llama', 2), ('llama-common', 2), ('mtmd', 2))}
+_GLIMMER_LINKS = {**_GLIMMER_SONAMES, **{name[:-2]: name for name in _GLIMMER_SONAMES}}
+_GLIMMER_LIBS = {
+    GLIMMER_LLAMA: {
+        'llama-server', 'libggml-cuda.so', 'libggml-rpc.so', *_GLIMMER_SONAMES.values(),
+        *(f'libggml-cpu-{cpu}.so' for cpu in (
+            'alderlake', 'cannonlake', 'cascadelake', 'cooperlake', 'haswell', 'icelake', 'ivybridge',
+            'piledriver', 'sandybridge', 'sapphirerapids', 'skylakex', 'sse42', 'x64', 'zen4')),
+        *(f'libllama-{tool}-impl.so' for tool in (
+            'batched-bench', 'bench', 'cli', 'completion', 'fit-params', 'perplexity', 'quantize', 'server')),
+    },
+    GLIMMER_CUDA: {'libcublas.so.12', 'libcublasLt.so.12', 'libcudart.so.12'},
+}
+
+
+def _glimmer_file(path, files):
+    row = files[str(path.relative_to(_GLIMMER))]
+    st = path.lstat()
+    mode = 0o500 if path.name == 'llama-server' else 0o400
+    return (S_ISREG(st.st_mode) and st.st_uid == os.getuid() and S_IMODE(st.st_mode) == mode
+            and st.st_size > 0 and re.fullmatch('[0-9a-f]{64}', row['sha256'])
+            and row['sha256'] == _GLIMMER_PINS.get(path, row['sha256'])
+            and all(type(row[k]) is int and row[k] == value for k, value in (
+                ('bytes', st.st_size), ('dev', st.st_dev), ('ino', st.st_ino),
+                ('mtime_ns', st.st_mtime_ns), ('ctime_ns', st.st_ctime_ns))))
+
+
+def _glimmer_present(model_id):
+    # The installer hashes the real files once. Bind that receipt to the exact
+    # installed inodes and both loader search directories without paging weights in.
+    try:
+        if _GLIMMER.resolve(strict=True) != _GLIMMER or re.search(r'[:;$]', str(_GLIMMER)):
+            return False
+        for directory in (_GLIMMER, GLIMMER_TARGET.parent, GLIMMER_RUNTIME.parent, GLIMMER_RUNTIME, *_GLIMMER_LIBS):
+            st = directory.lstat()
+            if (not S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022
+                    or (directory in (GLIMMER_RUNTIME, *_GLIMMER_LIBS) and S_IMODE(st.st_mode) != 0o500)):
+                return False
+        receipt = GLIMMER_RUNTIME / 'verified.json'
+        st = receipt.lstat()
+        if (not S_ISREG(st.st_mode) or st.st_uid != os.getuid() or S_IMODE(st.st_mode) != 0o400
+                or st.st_size > 65536):
+            return False
+        data = json.loads(receipt.read_bytes())
+        if data['version'] != 'b13559' or data['verified'] is not True:
+            return False
+        files = data['files']
+        if not _glimmer_file(GLIMMER_TARGET, files) or (
+                model_id == GLIMMER_MODELS[0] and not _glimmer_file(GLIMMER_DRAFT, files)):
+            return False
+        for directory, names in _GLIMMER_LIBS.items():
+            links = _GLIMMER_LINKS if directory == GLIMMER_LLAMA else {}
+            if (set(os.listdir(directory)) != names.union(links)
+                    or any(os.readlink(directory / name) != dest for name, dest in links.items())
+                    or not all(_glimmer_file(directory / name, files) for name in names)):
+                return False
+        return os.access(GLIMMER_LLAMA / 'llama-server', os.X_OK)
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError):
+        return False
 
 
 def _present(path, size=None):
@@ -56,6 +133,8 @@ LOCAL_MODELS = {r['id']: r for r in (
     _recipe('qwen36-q8', 'Qwen3.6 35B-A3B · Q8_0', 'Native GGUF · CPU/GPU offload · 128K', 131072),
     _recipe('qwen4-35b-a3b', 'Qwen4 35B-A3B · Q4_K_M', 'Native GGUF · CPU/GPU offload · text · 128K', 131072),
     _recipe('qwen4-35b-a3b-256k', 'Qwen4 35B-A3B · Q4_K_M · 256K', 'Native GGUF · CPU/GPU offload · text · 256K', 262144),
+    _recipe(GLIMMER_MODELS[0], 'Glimmer Solo', 'Muse Glimmer 1.5 30B Q4_K · 1×256K DFlash-2 · text', 262144),
+    _recipe(GLIMMER_MODELS[1], 'Glimmer Duo', 'Muse Glimmer 1.5 30B Q4_K · 2×256K n-gram 4/8 · text', 262144, parallel=2),
     _recipe('qwen4-strata', 'Qwen4 35B-A3B · Strata UD-IQ4_XS', 'Strata · Q4_Lite + MTP · text · 128K', 131072),
     _recipe('qwen4-strata-256k', 'Qwen4 35B-A3B · Strata UD-IQ4_XS · 256K', 'Strata UD-IQ4_XS + MTP Q4_0 (Dec 7) · spec 4 · 256K', 262144),
     _recipe('qwen4-strata-2x128k', 'Qwen4 35B-A3B · Strata 2×128K', 'Strata · UD-IQ4_XS + MTP · 2 concurrent 128K slots', 131072, parallel=2),
@@ -126,6 +205,8 @@ def _qwen4_strata_present(mtp=None):
 
 
 def local_available(model_id):
+    if model_id in GLIMMER_MODELS:
+        return _glimmer_present(model_id)
     if model_id == 'hy4-flash':
         return _hy4_present()
     # Strata's IQ3_S release needs both native GGUF shards and the unpacked pack.

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>infer · Qwen4 Inference Control</title>
+<title>infer · Glimmer &amp; Qwen4 Inference Control</title>
 <style>
   :root {
     --bg: #0b1015;
@@ -253,8 +253,8 @@
     font-size: .88rem; overflow-wrap: anywhere;
   }
 
-  /* Primary Qwen4 Section */
-  .section { margin-top: 1.65rem; }
+  /* Featured presets */
+  .section { margin-top: 1.65rem; scroll-margin-top: 6rem; }
   .section-head {
     display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
     gap: .35rem 1rem; margin-bottom: .85rem;
@@ -262,7 +262,7 @@
   .section-head h2 { font-size: 1.18rem; font-weight: 720; letter-spacing: -.02em; }
   .section-sub { font-size: .86rem; color: var(--muted); }
 
-  .qwen4-grid {
+  .featured-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: .85rem;
@@ -284,11 +284,10 @@
     transition: border-color .16s ease, background .16s ease, box-shadow .16s ease;
   }
   .model-card:hover { border-color: var(--border-hi); }
+  #preset-buttons > :first-child { grid-column: 1 / -1; }
   .model-card.hero {
-    grid-column: 1 / -1;
     background: linear-gradient(135deg, rgba(16, 185, 129, 0.08), rgba(18, 26, 34, 0.96) 52%);
     border-color: rgba(16, 185, 129, 0.34);
-    padding: 1.2rem 1.35rem;
   }
   .model-card.active {
     border-color: var(--emerald);
@@ -306,7 +305,7 @@
     font-family: var(--mono); font-size: 1.1rem; font-weight: 750; letter-spacing: -.02em;
     color: var(--text); overflow-wrap: anywhere;
   }
-  .model-card.hero .card-short { font-size: 1.32rem; }
+  #glimmer-buttons .card-short { font-size: 1.32rem; }
   .card-canon {
     font-family: var(--mono); font-size: .77rem; color: var(--dim);
     margin-top: .12rem; overflow-wrap: anywhere;
@@ -428,12 +427,12 @@
     .cmd-strip { grid-template-columns: 1fr; }
     .telemetry-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .telemetry-row .vram-cell { grid-column: 1 / -1; }
-    .qwen4-grid { grid-template-columns: 1fr; }
+    .featured-grid { grid-template-columns: 1fr; }
   }
 </style>
 </head>
 <body>
-<a class="skip" href="#main">Skip to Qwen4 models</a>
+<a class="skip" href="#main">Skip to model picker</a>
 <header>
   <div class="wrap topbar">
     <span class="brand">
@@ -442,6 +441,7 @@
       <span class="brand-sub">/ infer-server :8090</span>
     </span>
     <nav class="topnav" aria-label="Picker sections">
+      <a href="#glimmer">Glimmer</a>
       <a href="#presets">Qwen4 Coding</a>
       <a href="#more">Other Presets</a>
       <a href="#api">API &amp; Tailscale</a>
@@ -458,7 +458,7 @@
           <span class="gpu-tag">RTX 3090 · 24 GiB · Single-GPU Router</span>
         </div>
         <div class="active-identity">
-          <h1 class="active-title" id="selection-heading">qwen4-256k</h1>
+          <h1 class="active-title" id="selection-heading">glimmer-solo</h1>
           <span class="active-canonical" id="selection-canonical">connect to inspect live GPU preset</span>
         </div>
         <div class="busy-line" id="busy-row">
@@ -513,7 +513,7 @@
       <div class="cmd-box">
         <div class="cmd-content">
           <span class="cmd-tag">OMP</span>
-          <code class="cmd-code" id="cmd-omp">omp --model infer/qwen4-256k --thinking low</code>
+          <code class="cmd-code" id="cmd-omp">omp --model infer/glimmer-solo --thinking low</code>
         </div>
         <button type="button" class="btn-copy" id="copy-omp">Copy</button>
       </div>
@@ -530,12 +530,20 @@
   <p id="err" role="alert"></p>
   <noscript><p style="margin-top:.85rem;padding:.72rem 1rem;border-radius:10px;color:#fecaca;background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.4);">Enable JavaScript to connect, view live GPU telemetry, and switch presets.</p></noscript>
 
+  <section class="section" id="glimmer" aria-labelledby="glimmer-heading">
+    <div class="section-head">
+      <h2 id="glimmer-heading">Muse Glimmer 1.5</h2>
+      <span class="section-sub">30B Q4_K · 256K per session · Select a preset before starting OMP</span>
+    </div>
+    <div id="glimmer-buttons" class="featured-grid"></div>
+  </section>
+
   <section class="section" id="presets" aria-labelledby="preset-heading">
     <div class="section-head">
       <h2 id="preset-heading">Qwen4 Coding Models</h2>
       <span class="section-sub">Clean short IDs &amp; canonical IDs both work on <code>:8090/v1</code> · Switching reloads the GPU (~15–55s)</span>
     </div>
-    <div id="preset-buttons" class="qwen4-grid"></div>
+    <div id="preset-buttons" class="featured-grid"></div>
   </section>
 
   <details class="extra" id="more">
@@ -564,12 +572,22 @@
   <details class="extra" id="api">
     <summary>
       <span>API &amp; Tailscale Quick Reference</span>
-      <span class="summary-meta">OMP thinking levels · OpenAI /v1 · curl</span>
+      <span class="summary-meta">OMP · OpenAI /v1 · curl</span>
     </summary>
     <div class="inside">
       <div class="ref-grid">
         <div class="ref-card">
-          <h3>OMP Thinking Efforts (no reload needed)</h3>
+          <h3>OMP · Glimmer</h3>
+          <div class="ref-line">
+            <code id="ref-omp-solo">omp --model infer/glimmer-solo --thinking low</code>
+            <button type="button" class="btn-copy" data-copy-target="ref-omp-solo">Copy</button>
+          </div>
+          <div class="ref-line">
+            <code id="ref-omp-duo">omp --model infer/glimmer-duo --thinking low</code>
+            <button type="button" class="btn-copy" data-copy-target="ref-omp-duo">Copy</button>
+          </div>
+          <p class="ref-note">Configure an OMP provider named <code>infer</code>, or substitute your provider name. Use the alias for the active preset.</p>
+          <h3>Qwen4 only · Thinking efforts</h3>
           <div class="ref-line">
             <code id="ref-omp-low">omp --model infer/qwen4-256k --thinking low</code>
             <button type="button" class="btn-copy" data-copy-target="ref-omp-low">Copy</button>
@@ -582,7 +600,7 @@
             <code id="ref-omp-off">omp --model infer/qwen4-256k --thinking off</code>
             <button type="button" class="btn-copy" data-copy-target="ref-omp-off">Copy</button>
           </div>
-          <p class="ref-note">Configure an OMP provider named <code>infer</code>, or substitute your provider name. Effort is per-request via Qwen4 chat template (<code>off</code>, <code>low</code>, <code>high</code>, <code>xhigh</code>).</p>
+          <p class="ref-note">The Qwen4 chat template accepts per-request effort (<code>off</code>, <code>low</code>, <code>high</code>, <code>xhigh</code>) without a reload.</p>
         </div>
 
         <div class="ref-card">
@@ -595,13 +613,13 @@
             <code id="ref-local-url">http://127.0.0.1:8090/v1</code>
             <button type="button" class="btn-copy" data-copy-target="ref-local-url">Copy</button>
           </div>
-          <p class="ref-note">Aliases: <code>qwen4-coder</code>, <code>qwen4-duo</code>, <code>qwen4-256k</code>, <code>qwen4-solo</code>, <code>qwen4-fallback</code>, <code>qwen4-fallback-256k</code>. Requests to an inactive local model return HTTP 503 without auto-switching.</p>
+          <p class="ref-note">Aliases: <code>glimmer-solo</code>, <code>glimmer-duo</code>, <code>qwen4-coder</code>, <code>qwen4-duo</code>, <code>qwen4-256k</code>, <code>qwen4-solo</code>, <code>qwen4-fallback</code>, <code>qwen4-fallback-256k</code>. Requests to an inactive local model return HTTP 503 without auto-switching.</p>
         </div>
 
         <div class="ref-card">
           <h3>curl Quick Test</h3>
           <div class="ref-line">
-            <code id="ref-curl">curl -s /v1/chat/completions -H "Authorization: Bearer $INFER_KEY" -H "Content-Type: application/json" -d '{"model":"qwen4-256k","messages":[{"role":"user","content":"Reply OK"}],"max_tokens":32}'</code>
+            <code id="ref-curl">curl -s /v1/chat/completions -H "Authorization: Bearer $INFER_KEY" -H "Content-Type: application/json" -d '{"model":"glimmer-solo","messages":[{"role":"user","content":"Reply OK"}],"max_tokens":32}'</code>
             <button type="button" class="btn-copy" data-copy-target="ref-curl">Copy</button>
           </div>
           <p class="ref-note">Set <code>$INFER_KEY</code> from your LAN bearer config. Keys are never exposed by the router UI.</p>
@@ -617,6 +635,7 @@ const presetSeed = __UI_PRESETS_JSON__;
 const modelSeed = __UI_MODELS_JSON__;
 
 const SESSION_KEY = 'infer_router_bearer_v1';
+const DEFAULT_ALIAS = 'glimmer-solo';
 const PRIMARY_QWEN4_IDS = [
   'qwen4-strata-256k',
   'qwen4-strata-4x128k',
@@ -639,7 +658,6 @@ const CARD_CHIPS = {
   ],
   'qwen4-strata-256k': [
     ['1 × 256K Long Context', 'sky'],
-    ['Boot Default', 'emerald'],
     ['Strata UD-IQ4_XS + MTP Q4_0 (Dec 7) · spec 4', ''],
   ],
   'qwen4-strata': [
@@ -746,7 +764,8 @@ let revision = 0, timer;
 const signatures = new Map();
 
 function badgeTone(row) {
-  if (row.id === 'qwen4-strata-256k') return 'emerald';
+  if (row.alias === DEFAULT_ALIAS) return 'emerald';
+  if (row.group === 'glimmer' || row.id === 'qwen4-strata-256k') return 'sky';
   if (row.id === 'qwen4-strata-2x128k' || row.id === 'qwen4-strata-4x128k' || row.id === 'qwen4-strata') return 'sky';
   if (row.id === 'qwen4-35b-a3b' || row.id === 'qwen4-35b-a3b-256k' || row.id === 'strata-flash') return 'amber';
   return '';
@@ -767,10 +786,11 @@ function buildPresetCard(row, isHero) {
   const top = node('div', '', 'card-top');
   const ids = node('div', '', 'card-ids');
   const idRow = node('div', '', 'card-id-row');
-  idRow.append(node('span', shortId, 'card-short'));
+  const glimmer = row.group === 'glimmer';
+  idRow.append(node('span', glimmer ? row.label : shortId, 'card-short'));
   ids.append(idRow);
   if (showCanonical) {
-    ids.append(node('div', row.id, 'card-canon'));
+    ids.append(node('div', glimmer ? `${shortId} · ${row.id}` : row.id, 'card-canon'));
   } else if (row.label && row.label !== row.id) {
     ids.append(node('div', row.label, 'card-canon'));
   }
@@ -789,10 +809,10 @@ function buildPresetCard(row, isHero) {
   } else {
     const slots = Number(row.parallel || 1);
     if (row.context) {
-      chips.append(node('span', `${slots} × ${fmtCtx(row.context)}`, slots > 1 ? 'chip sky' : 'chip'));
+      chips.append(node('span', `${slots} × ${fmtCtx(row.context)}`, glimmer || slots > 1 ? 'chip sky' : 'chip'));
     }
     if (row.speed) chips.append(node('span', row.speed, 'chip'));
-    if (row.engine) chips.append(node('span', row.engine, 'chip'));
+    if (row.engine) chips.append(node('span', row.backend || row.engine, 'chip'));
   }
   if (chips.childNodes.length) article.append(chips);
 
@@ -840,20 +860,19 @@ function buildLegacyButton(kind, row) {
   return btn;
 }
 
-function renderPrimaryQwen4(presets) {
-  const rows = PRIMARY_QWEN4_IDS.map(id => presets.find(p => p.id === id)).filter(Boolean);
-  const sig = JSON.stringify(rows.map(r => [r.id, r.alias, r.badge, r.summary, r.parallel, r.context]));
-  if (signatures.get('preset-buttons') === sig) return;
-  signatures.set('preset-buttons', sig);
+function renderFeatured(id, rows) {
+  const sig = JSON.stringify(rows.map(r => [r.id, r.alias, r.label, r.badge, r.summary, r.speed, r.backend, r.parallel, r.context]));
+  if (signatures.get(id) === sig) return;
+  signatures.set(id, sig);
   const frag = document.createDocumentFragment();
   for (const row of rows) {
-    frag.append(buildPresetCard(row, row.id === 'qwen4-strata-256k'));
+    frag.append(buildPresetCard(row, row.alias === DEFAULT_ALIAS));
   }
-  byId('preset-buttons').replaceChildren(frag);
+  byId(id).replaceChildren(frag);
 }
 
 function renderMorePresets(presets) {
-  const rows = presets.filter(p => !PRIMARY_QWEN4_IDS.includes(p.id));
+  const rows = presets.filter(p => p.group !== 'glimmer' && !PRIMARY_QWEN4_IDS.includes(p.id));
   const sig = JSON.stringify(rows.map(r => [r.id, r.alias, r.group, r.engine, r.badge, r.hint, r.context, r.parallel]));
   if (signatures.get('more-presets') === sig) return;
   signatures.set('more-presets', sig);
@@ -921,7 +940,8 @@ function render() {
   const models = s ? s.models : modelSeed;
   const profiles = s ? s.profiles : [];
 
-  renderPrimaryQwen4(presets);
+  renderFeatured('glimmer-buttons', presets.filter(p => p.group === 'glimmer'));
+  renderFeatured('preset-buttons', PRIMARY_QWEN4_IDS.map(id => presets.find(p => p.id === id)).filter(Boolean));
   renderMorePresets(presets);
   renderLegacyGrid('model-buttons', models, 'alias');
   renderLegacyGrid('buttons', profiles, 'profile');
@@ -952,9 +972,9 @@ function render() {
   }
 
   // Active model headline + canonical subtitle
-  let headline = 'qwen4-256k';
+  let headline = DEFAULT_ALIAS;
   let canonicalSub = 'Unlock with LAN bearer key for live status & switching';
-  let cmdModel = 'qwen4-256k';
+  let cmdModel = DEFAULT_ALIAS;
 
   if (s) {
     if (busy) {
@@ -967,7 +987,7 @@ function render() {
       canonicalSub = shortAlias && shortAlias !== canonId
         ? `${canonId}${activePreset?.label ? ' · ' + activePreset.label : ''}`
         : (activePreset?.label && activePreset.label !== headline ? activePreset.label : `${eng} backend active`);
-      cmdModel = shortAlias || (s.preset || s.model_id || 'qwen4-256k');
+      cmdModel = shortAlias || s.preset || s.model_id || DEFAULT_ALIAS;
     } else {
       headline = 'No active engine';
       canonicalSub = 'Select a model card below to launch on GPU';
@@ -984,12 +1004,15 @@ function render() {
   const slotsVal = live ? (s.slots || activePreset?.parallel || 1) : null;
   const ctxVal = live ? (s.n_ctx || activePreset?.context || (str ? 131072 : null)) : null;
   text('cur-slots-ctx', live && ctxVal ? `${slotsVal} × ${fmtCtx(ctxVal)}` : '—');
-  text('cur-engine', live ? (str && s.strata_preset ? `strata · ${s.strata_preset}` : eng) : (s && !busy ? 'none' : '—'));
+  text('cur-engine', live ? (str && s.strata_preset ? `strata · ${s.strata_preset}` : activePreset?.backend || eng) : (s && !busy ? 'none' : '—'));
   text('cur-family', live ? (str ? 'strata' : (s.family || '—')) : '—');
   updateVram(s);
 
   // Dynamic command strip
-  text('cmd-omp', `omp --model infer/${cmdModel} --thinking low`);
+  const effort = !busy && ['glimmer', 'qwen4'].includes(activePreset?.group) ? ' --thinking low' : '';
+  text('cmd-omp', `omp --model infer/${cmdModel}${effort}`);
+  const curlModel = !busy && activePreset?.engine === 'local' ? displayId(activePreset) : DEFAULT_ALIAS;
+  text('ref-curl', `curl -s ${defaultApiUrl()}/chat/completions -H "Authorization: Bearer $INFER_KEY" -H "Content-Type: application/json" -d '{"model":"${curlModel}","messages":[{"role":"user","content":"Reply OK"}],"max_tokens":32}'`);
   text('cmd-url', defaultApiUrl());
 
   // Busy & Error lines
@@ -1050,7 +1073,7 @@ function render() {
     sw.disabled = Boolean(!s || busy || missing || active);
 
     const targetLabel = displayId(row);
-    const isTarget = busy && (pending === pid || s?.switching_to === pid || s?.switching_to === `local:${pid}`);
+    const isTarget = busy && (pending === pid || s?.switching_to === pid || s?.switching_to === `local:${pid}` || s?.switching_to === `engine:local:${pid}`);
     let btnLabel;
     if (missing) btnLabel = 'Weights unavailable';
     else if (active) btnLabel = 'Active on GPU';
@@ -1247,7 +1270,6 @@ byId('copy-url').addEventListener('click', function () {
 });
 text('cmd-url', defaultApiUrl());
 text('ref-ts-url', defaultApiUrl());
-text('ref-curl', `curl -s ${defaultApiUrl()}/chat/completions -H "Authorization: Bearer $INFER_KEY" -H "Content-Type: application/json" -d '{"model":"qwen4-256k","messages":[{"role":"user","content":"Reply OK"}],"max_tokens":32}'`);
 for (const btn of document.querySelectorAll('button[data-copy-target]')) {
   btn.addEventListener('click', () => {
     const target = byId(btn.dataset.copyTarget);
